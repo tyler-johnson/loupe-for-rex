@@ -217,6 +217,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const recentSavesRef = useRef<Record<string, number>>({});
+  const savingTabIdsRef = useRef<Set<string>>(new Set());
   const showIgnoredRef = useRef(showIgnored);
   const osNameRef = useRef(rexState.os);
   const rexStateRef = useRef(rexState);
@@ -1281,6 +1282,8 @@ export default function App() {
     async (tabId: string) => {
       const target = tabsRef.current.find((t) => t.id === tabId);
       if (!target || !isEditableKind(target.kind) || target.isTooLarge) return;
+      if (savingTabIdsRef.current.has(tabId)) return;
+      savingTabIdsRef.current.add(tabId);
       try {
         recentSavesRef.current[target.id] = Date.now();
         if (target.host) {
@@ -1308,6 +1311,8 @@ export default function App() {
         );
       } catch (err) {
         pushToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      } finally {
+        savingTabIdsRef.current.delete(tabId);
       }
     },
     [pushToast]
@@ -1708,6 +1713,7 @@ export default function App() {
           closeTab(activeTabId);
         }
       } else if (key === "s" && !e.shiftKey) {
+        if (e.defaultPrevented) return;
         if (activeTabId) {
           e.preventDefault();
           void saveTab(activeTabId);

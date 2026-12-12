@@ -98,7 +98,7 @@ function TreeNodes({
     return (
       <div
         className="text-xs text-[var(--text-muted)] py-1 select-none"
-        style={{ paddingLeft: `${depth * 12 + 22}px` }}
+        style={{ paddingLeft: `${depth * 12 + 26}px` }}
       >
         Loading...
       </div>
@@ -109,7 +109,7 @@ function TreeNodes({
     return (
       <div
         className="text-xs text-[var(--text-muted)] py-1 italic select-none"
-        style={{ paddingLeft: `${depth * 12 + 22}px` }}
+        style={{ paddingLeft: `${depth * 12 + 26}px` }}
       >
         Empty
       </div>
@@ -150,7 +150,7 @@ function TreeNodes({
                 }
               }}
               onContextMenu={(e) => onContextMenu(e, entry, rootPath, host, sessionId, blockId)}
-              style={{ paddingLeft: `${depth * 12 + 10}px` }}
+              style={{ paddingLeft: `${depth * 12 + 14}px` }}
               title={host ? `[${host}] ${entry.path}` : entry.path}
               className={`group flex items-center gap-1.5 h-[25px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
                 isActive
@@ -507,7 +507,7 @@ export function Sidebar({
                                 )
                               }
                               title={rootHost ? `[${rootHost}] ${root.path}` : root.path}
-                              className="flex items-center justify-between pl-2.5 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                              className="flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 {isRootExpanded ? (
@@ -652,7 +652,7 @@ export function Sidebar({
                         onContextMenu(e, makeRootEntry(root.path, root.name), root.path, "")
                       }
                       title={root.path}
-                      className="group flex items-center justify-between pl-2.5 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                      className="group flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {isRootExpanded ? (
