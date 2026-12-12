@@ -533,10 +533,20 @@ kbd {
 
 .hero-subtitle {
   margin: 0 0 32px;
-  max-width: 670px;
-  font-size: clamp(1.02rem, 1.8vw, 1.18rem);
+  max-width: 780px;
+  font-size: clamp(1.02rem, 1.8vw, 1.16rem);
   line-height: 1.65;
   color: var(--text-secondary);
+}
+
+.desktop-break {
+  display: inline;
+}
+
+@media (max-width: 768px) {
+  .desktop-break {
+    display: none;
+  }
 }
 
 .hero-subtitle strong {
