@@ -2411,3 +2411,218 @@ func TestUpdateServicePeriodicCheckRespectsToggle(t *testing.T) {
 		t.Fatalf("expected demo mode to make 0 background update requests, hits grew from %d to %d", hitsAfterShutdown, got)
 	}
 }
+
+func TestWindowServiceConsumeInitTab(t *testing.T) {
+	ws := NewWindowService()
+
+	if got := ws.ConsumeWindowInitTab(""); got != nil {
+		t.Fatalf("expected nil for empty windowId, got %+v", got)
+	}
+	if got := ws.ConsumeWindowInitTab("   "); got != nil {
+		t.Fatalf("expected nil for whitespace windowId, got %+v", got)
+	}
+	if got := ws.ConsumeWindowInitTab("unknown-id"); got != nil {
+		t.Fatalf("expected nil for unknown windowId, got %+v", got)
+	}
+
+	want := WindowInitTab{
+		Host:     "workstation",
+		Path:     "/home/dev/project/README.md",
+		RootPath: "/home/dev/project",
+		ViewMode: "split",
+		Line:     42,
+		Dirty:    true,
+		Content:  "# Unsaved edit\n",
+	}
+	winID := ws.storePendingInit(want)
+	if winID == "" {
+		t.Fatal("expected non-empty generated windowId")
+	}
+
+	got := ws.ConsumeWindowInitTab(winID)
+	if got == nil {
+		t.Fatalf("expected stored WindowInitTab for %q, got nil", winID)
+	}
+	if *got != want {
+		t.Fatalf("consumed tab mismatch:\n got: %+v\nwant: %+v", *got, want)
+	}
+
+	// Second consume must be atomic and return nil.
+	if again := ws.ConsumeWindowInitTab(winID); again != nil {
+		t.Fatalf("expected nil on second consume of %q, got %+v", winID, again)
+	}
+}
+
+func TestDefaultWindowOptionsChrome(t *testing.T) {
+	opts := defaultWindowOptions("loupe-win-1", "spec.md — Loupe for Rex", "/?windowId=1", 1120, 760)
+
+	if opts.Name != "loupe-win-1" {
+		t.Fatalf("expected Name=loupe-win-1, got %q", opts.Name)
+	}
+	if opts.Title != "spec.md — Loupe for Rex" {
+		t.Fatalf("expected Title='spec.md — Loupe for Rex', got %q", opts.Title)
+	}
+	if opts.URL != "/?windowId=1" {
+		t.Fatalf("expected URL='/?windowId=1', got %q", opts.URL)
+	}
+	if opts.Width != 1120 || opts.Height != 760 {
+		t.Fatalf("expected 1120x760, got %dx%d", opts.Width, opts.Height)
+	}
+	if opts.MinWidth != 760 || opts.MinHeight != 500 {
+		t.Fatalf("expected MinSize 760x500, got %dx%d", opts.MinWidth, opts.MinHeight)
+	}
+	wantFrameless := runtime.GOOS == "windows"
+	if opts.Frameless != wantFrameless {
+		t.Fatalf("expected Frameless=%v on %s, got %v", wantFrameless, runtime.GOOS, opts.Frameless)
+	}
+	if opts.Mac.TitleBar != application.MacTitleBarHiddenInset {
+		t.Fatalf("expected MacTitleBarHiddenInset, got %+v", opts.Mac.TitleBar)
+	}
+	if opts.Mac.Backdrop != application.MacBackdropNormal {
+		t.Fatalf("expected MacBackdropNormal, got %+v", opts.Mac.Backdrop)
+	}
+	if opts.Mac.InvisibleTitleBarHeight != 38 {
+		t.Fatalf("expected InvisibleTitleBarHeight=38, got %d", opts.Mac.InvisibleTitleBarHeight)
+	}
+	if opts.Mac.Appearance != application.NSAppearanceNameDarkAqua {
+		t.Fatalf("expected NSAppearanceNameDarkAqua, got %q", opts.Mac.Appearance)
+	}
+	if opts.BackgroundColour != application.NewRGB(15, 17, 21) {
+		t.Fatalf("unexpected BackgroundColour: %+v", opts.BackgroundColour)
+	}
+
+	// Verify sensible fallbacks when title/URL/dimensions are omitted.
+	fallback := defaultWindowOptions("main", "", "", 0, 0)
+	if fallback.Title != "Loupe for Rex" || fallback.URL != "/" || fallback.Width != 1120 || fallback.Height != 760 {
+		t.Fatalf("unexpected fallback options: %+v", fallback)
+	}
+}
+
+func TestParseSessionFilterFlagsAndMatching(t *testing.T) {
+	noEnv := func(string) string { return "" }
+
+	// 1. Space-separated --session implies NoRemotes=true
+	f1 := ParseDemoFlags([]string{"--session", "loupe-for-rex", "--size", "800x800"}, noEnv)
+	if f1.SessionFilter != "loupe-for-rex" || !f1.NoRemotes || f1.Width != 800 || f1.Height != 800 || f1.Demo {
+		t.Fatalf("unexpected f1: %+v", f1)
+	}
+
+	// 2. Equals-form --session=... also implies NoRemotes=true
+	f2 := ParseDemoFlags([]string{"--session=sess:01abc999"}, noEnv)
+	if f2.SessionFilter != "sess:01abc999" || !f2.NoRemotes {
+		t.Fatalf("unexpected f2: %+v", f2)
+	}
+
+	// 3. Explicit --no-remotes without --session
+	f3 := ParseDemoFlags([]string{"--no-remotes"}, noEnv)
+	if f3.SessionFilter != "" || !f3.NoRemotes {
+		t.Fatalf("unexpected f3: %+v", f3)
+	}
+	f4 := ParseDemoFlags([]string{"--no-remotes=false"}, noEnv)
+	if f4.NoRemotes {
+		t.Fatalf("expected --no-remotes=false to stay false, got %+v", f4)
+	}
+
+	// 4. ParseCLIArgs must skip --session <val>, --session=<val>, and --no-remotes cleanly
+	tmpDir := t.TempDir()
+	onlyFlags := ParseCLIArgs([]string{
+		"--session", "sess:01abc999",
+		"--no-remotes",
+		"--size", "800x800",
+		"--session=loupe-for-rex",
+		"--no-remotes=true",
+	}, tmpDir)
+	if len(onlyFlags) != 0 {
+		t.Fatalf("expected ParseCLIArgs to ignore session/no-remotes flags and values, got %+v", onlyFlags)
+	}
+
+	withTarget := ParseCLIArgs([]string{
+		"--session", "loupe-for-rex",
+		"--no-remotes",
+		"README.md",
+		"loupe://open?path=docs/guide.md&mode=preview",
+	}, tmpDir)
+	if len(withTarget) != 2 || filepath.Base(withTarget[0].Path) != "README.md" || withTarget[1].Path != "docs/guide.md" {
+		t.Fatalf("expected positional targets parsed cleanly alongside session flags, got %+v", withTarget)
+	}
+
+	// 5. Session matching: exact ID, ID suffix, and case-insensitive label
+	sessions := []RexSession{
+		{Host: "", SessionID: "sess:01jabc111111", Label: "Loupe-For-Rex"},
+		{Host: "", SessionID: "sess:01jdef222222", Label: "other-work"},
+	}
+
+	if !matchesSessionFilter("sess:01jabc111111", "sess:01jabc111111", "Loupe-For-Rex") {
+		t.Fatal("expected exact SessionID match")
+	}
+	if !matchesSessionFilter("111111", "sess:01jabc111111", "Loupe-For-Rex") {
+		t.Fatal("expected SessionID suffix match")
+	}
+	if !matchesSessionFilter("loupe-for-rex", "sess:01jabc111111", "Loupe-For-Rex") {
+		t.Fatal("expected case-insensitive Label match")
+	}
+	if matchesSessionFilter("loupe-for-rex", "sess:01jdef222222", "other-work") {
+		t.Fatal("expected non-matching session to return false")
+	}
+	if matchesSessionFilter("01jabc", "sess:01jabc111111", "Loupe-For-Rex") {
+		t.Fatal("expected non-suffix middle substring not to match")
+	}
+
+	byExact := filterRexSessions(sessions, "sess:01jabc111111")
+	if len(byExact) != 1 || byExact[0].SessionID != "sess:01jabc111111" {
+		t.Fatalf("expected 1 session by exact ID, got %+v", byExact)
+	}
+	bySuffix := filterRexSessions(sessions, "222222")
+	if len(bySuffix) != 1 || bySuffix[0].SessionID != "sess:01jdef222222" {
+		t.Fatalf("expected 1 session by suffix, got %+v", bySuffix)
+	}
+	byLabel := filterRexSessions(sessions, "LOUPE-FOR-REX")
+	if len(byLabel) != 1 || byLabel[0].SessionID != "sess:01jabc111111" {
+		t.Fatalf("expected 1 session by case-insensitive label, got %+v", byLabel)
+	}
+
+	// 6. RexService session filter disables remote hosts and filters url_clicked events
+	rs := NewRexService(NewRootRegistry(), nil, nil)
+	rs.SetSessionFilter("loupe-for-rex", false)
+
+	rs.mu.Lock()
+	rs.state.Hosts = []RexHost{
+		{ID: "h1", Label: "devbox", Enabled: true, Connected: true},
+	}
+	rs.state.Sessions = []RexSession{
+		{Host: "", SessionID: "sess:01jabc111111", Label: "Loupe-For-Rex"},
+	}
+	rs.mu.Unlock()
+
+	if rs.IsRemoteHostAllowed("devbox") {
+		t.Fatal("expected IsRemoteHostAllowed to return false when sessionFilter is active")
+	}
+
+	received := make(chan string, 2)
+	rs.setLoupeURLHandler(func(rawURL, host, sessionID, blockID string) {
+		received <- sessionID + "|" + rawURL
+	})
+
+	// Non-matching session click must be ignored
+	otherClick := `{"type":"session_event","payload":{"session_id":"sess:01jdef222222","event":{"type":"block_event","payload":{"block_id":"blk-2","name":"url_clicked","payload":{"url":"loupe://open?path=secret.md"}}}}}`
+	rs.handleEventLine("", otherClick)
+
+	// Matching session click must be delivered
+	matchClick := `{"type":"session_event","payload":{"session_id":"sess:01jabc111111","event":{"type":"block_event","payload":{"block_id":"blk-1","name":"url_clicked","payload":{"url":"loupe://open?path=README.md"}}}}}`
+	rs.handleEventLine("", matchClick)
+
+	select {
+	case got := <-received:
+		if got != "sess:01jabc111111|loupe://open?path=README.md" {
+			t.Fatalf("unexpected delivered url_clicked event: %q", got)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for matching session url_clicked event")
+	}
+
+	select {
+	case extra := <-received:
+		t.Fatalf("expected non-matching session url_clicked to be ignored, got %q", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+}

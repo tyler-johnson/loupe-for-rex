@@ -1,4 +1,5 @@
-import { Code2, Columns2, Eye, Save, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppWindow, Code2, Columns2, Eye, Save, X } from "lucide-react";
 import type { TabItem, ViewMode } from "../types";
 import { FileIcon } from "../lib/fileIcons";
 import { modKeyLabel } from "../lib/platform";
@@ -8,58 +9,294 @@ interface TabBarProps {
   activeTabId: string | null;
   osName: string;
   onSelectTab: (tabId: string) => void;
+  onPinTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onReorderTab: (fromIndex: number, toIndex: number) => void;
+  onDetachTabToNewWindow: (tabId: string, screenX: number, screenY: number) => void;
   onTabContextMenu: (e: React.MouseEvent, tab: TabItem, index: number) => void;
   onChangeViewMode: (tabId: string, mode: ViewMode) => void;
   onSaveActive: () => void;
 }
+
+interface TabDragState {
+  tab: TabItem;
+  fromIndex: number;
+  clientX: number;
+  clientY: number;
+  willTearOff: boolean;
+  insertSlot: number | null;
+  indicatorX: number | null;
+  indicatorTop: number;
+  indicatorHeight: number;
+}
+
+interface PendingDrag {
+  tab: TabItem;
+  fromIndex: number;
+  startX: number;
+  startY: number;
+}
+
+const DRAG_THRESHOLD_PX = 6;
 
 export function TabBar({
   tabs,
   activeTabId,
   osName,
   onSelectTab,
+  onPinTab,
   onCloseTab,
+  onReorderTab,
+  onDetachTabToNewWindow,
   onTabContextMenu,
   onChangeViewMode,
   onSaveActive,
 }: TabBarProps) {
+  const [dragState, setDragState] = useState<TabDragState | null>(null);
+
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingDragRef = useRef<PendingDrag | null>(null);
+  const activeDragRef = useRef<TabDragState | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const cleanupDragListenersRef = useRef<(() => void) | null>(null);
+
+  const tabsRef = useRef(tabs);
+  const onReorderTabRef = useRef(onReorderTab);
+  const onDetachTabRef = useRef(onDetachTabToNewWindow);
+  tabsRef.current = tabs;
+  onReorderTabRef.current = onReorderTab;
+  onDetachTabRef.current = onDetachTabToNewWindow;
+
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const mod = modKeyLabel(osName);
 
   const showMarkdownToggle = activeTab?.kind === "markdown";
   const showHtmlToggle = activeTab?.kind === "html" || activeTab?.kind === "svg";
 
+  const computeDragGeometry = useCallback(
+    (clientX: number, clientY: number, fromIndex: number) => {
+      const stripRect = tabStripRef.current?.getBoundingClientRect();
+      if (!stripRect) {
+        return {
+          willTearOff: true,
+          insertSlot: null as number | null,
+          indicatorX: null as number | null,
+          indicatorTop: 0,
+          indicatorHeight: 28,
+        };
+      }
+
+      const indicatorTop = stripRect.top + 4;
+      const indicatorHeight = Math.max(16, stripRect.height - 8);
+
+      const withinTabStrip =
+        clientY >= stripRect.top - 36 &&
+        clientY <= stripRect.bottom + 48 &&
+        clientX >= -24 &&
+        clientX <= window.innerWidth + 24;
+
+      if (!withinTabStrip) {
+        return {
+          willTearOff: true,
+          insertSlot: null as number | null,
+          indicatorX: null as number | null,
+          indicatorTop,
+          indicatorHeight,
+        };
+      }
+
+      const currentTabs = tabsRef.current;
+      const rects: DOMRect[] = [];
+      for (const t of currentTabs) {
+        const el = tabElsRef.current.get(t.id);
+        if (el) {
+          rects.push(el.getBoundingClientRect());
+        }
+      }
+
+      let insertSlot = rects.length;
+      for (let i = 0; i < rects.length; i++) {
+        const mid = rects[i].left + rects[i].width / 2;
+        if (clientX < mid) {
+          insertSlot = i;
+          break;
+        }
+      }
+
+      let indicatorX: number | null = null;
+      if (insertSlot !== fromIndex && insertSlot !== fromIndex + 1 && rects.length > 0) {
+        const rawX =
+          insertSlot < rects.length
+            ? rects[insertSlot].left - 1
+            : rects[rects.length - 1].right - 1;
+        indicatorX = Math.max(stripRect.left, Math.min(stripRect.right - 2, rawX));
+      }
+
+      return {
+        willTearOff: false,
+        insertSlot,
+        indicatorX,
+        indicatorTop,
+        indicatorHeight,
+      };
+    },
+    []
+  );
+
+  const stopDragSession = useCallback(() => {
+    if (cleanupDragListenersRef.current) {
+      cleanupDragListenersRef.current();
+      cleanupDragListenersRef.current = null;
+    }
+    pendingDragRef.current = null;
+    activeDragRef.current = null;
+    setDragState(null);
+  }, []);
+
+  useEffect(() => stopDragSession, [stopDragSession]);
+
+  const handleTabMouseDown = useCallback(
+    (e: React.MouseEvent, tab: TabItem, idx: number) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        onCloseTab(tab.id);
+        return;
+      }
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement).closest("[data-tab-close]")) return;
+
+      stopDragSession();
+
+      pendingDragRef.current = {
+        tab,
+        fromIndex: idx,
+        startX: e.clientX,
+        startY: e.clientY,
+      };
+
+      const handleMouseMove = (moveEv: MouseEvent) => {
+        const pending = pendingDragRef.current;
+        if (!pending) return;
+
+        if (!activeDragRef.current) {
+          const dist = Math.hypot(moveEv.clientX - pending.startX, moveEv.clientY - pending.startY);
+          if (dist <= DRAG_THRESHOLD_PX) return;
+        }
+
+        moveEv.preventDefault();
+        const geom = computeDragGeometry(moveEv.clientX, moveEv.clientY, pending.fromIndex);
+        const nextState: TabDragState = {
+          tab: pending.tab,
+          fromIndex: pending.fromIndex,
+          clientX: moveEv.clientX,
+          clientY: moveEv.clientY,
+          ...geom,
+        };
+        activeDragRef.current = nextState;
+        setDragState(nextState);
+      };
+
+      const handleMouseUp = (upEv: MouseEvent) => {
+        const finished = activeDragRef.current;
+        stopDragSession();
+
+        if (!finished) return;
+
+        suppressNextClickRef.current = true;
+        window.requestAnimationFrame(() => {
+          suppressNextClickRef.current = false;
+        });
+
+        const finalGeom = computeDragGeometry(upEv.clientX, upEv.clientY, finished.fromIndex);
+        if (finalGeom.willTearOff) {
+          onDetachTabRef.current(finished.tab.id, upEv.screenX, upEv.screenY);
+          return;
+        }
+
+        if (
+          finalGeom.insertSlot !== null &&
+          finalGeom.insertSlot !== finished.fromIndex &&
+          finalGeom.insertSlot !== finished.fromIndex + 1
+        ) {
+          const toIndex =
+            finalGeom.insertSlot > finished.fromIndex
+              ? finalGeom.insertSlot - 1
+              : finalGeom.insertSlot;
+          onReorderTabRef.current(finished.fromIndex, toIndex);
+        }
+      };
+
+      const handleKeyDown = (keyEv: KeyboardEvent) => {
+        if (keyEv.key === "Escape") {
+          keyEv.preventDefault();
+          stopDragSession();
+        }
+      };
+
+      window.addEventListener("mousemove", handleMouseMove);
+      window.addEventListener("mouseup", handleMouseUp);
+      window.addEventListener("keydown", handleKeyDown);
+      cleanupDragListenersRef.current = () => {
+        window.removeEventListener("mousemove", handleMouseMove);
+        window.removeEventListener("mouseup", handleMouseUp);
+        window.removeEventListener("keydown", handleKeyDown);
+      };
+    },
+    [computeDragGeometry, onCloseTab, stopDragSession]
+  );
+
   return (
     <div className="h-10 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0 select-none">
-      <div className="flex items-center min-w-0 flex-1 h-full overflow-x-auto no-scrollbar">
+      <div
+        ref={tabStripRef}
+        className="flex items-center min-w-0 flex-1 h-full overflow-x-auto no-scrollbar"
+      >
         {tabs.map((tab, idx) => {
           const isActive = tab.id === activeTabId;
+          const isDraggingThis = dragState?.tab.id === tab.id;
+          const baseTitle = tab.host ? `[${tab.host}] ${tab.path}` : tab.path;
+          const tabTitle = tab.preview
+            ? `${baseTitle} (Preview — double-click to keep open)`
+            : baseTitle;
+
           return (
             <div
               key={tab.id}
+              ref={(el) => {
+                if (el) tabElsRef.current.set(tab.id, el);
+                else tabElsRef.current.delete(tab.id);
+              }}
               role="tab"
               aria-selected={isActive}
-              title={tab.host ? `[${tab.host}] ${tab.path}` : tab.path}
-              onClick={() => onSelectTab(tab.id)}
-              onContextMenu={(e) => onTabContextMenu(e, tab, idx)}
-              onMouseDown={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  onCloseTab(tab.id);
+              title={tabTitle}
+              onClick={() => {
+                if (suppressNextClickRef.current) return;
+                onSelectTab(tab.id);
+              }}
+              onDoubleClick={(e) => {
+                if ((e.target as HTMLElement).closest("[data-tab-close]")) return;
+                if (tab.preview) {
+                  onPinTab(tab.id);
                 }
               }}
+              onContextMenu={(e) => onTabContextMenu(e, tab, idx)}
+              onMouseDown={(e) => handleTabMouseDown(e, tab, idx)}
               className={`group relative flex items-center gap-2 h-full px-3.5 max-w-[230px] border-r border-[var(--border-subtle)] cursor-pointer transition-colors shrink-0 ${
                 isActive
                   ? "bg-[var(--bg-base)] text-[var(--text-heading)] font-medium"
                   : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-heading)]"
-              }`}
+              } ${isDraggingThis ? "opacity-50" : ""}`}
             >
               {isActive && (
                 <span className="absolute top-0 left-0 right-0 h-[2px] bg-[var(--accent)]" />
               )}
               <FileIcon name={tab.name} ext={tab.ext} className="w-4 h-4 shrink-0" />
-              <span className="text-[13.5px] truncate">{tab.name}</span>
+              <span
+                className={`text-[13.5px] truncate ${tab.preview ? "italic" : "not-italic"}`}
+              >
+                {tab.name}
+              </span>
               {tab.host && (
                 <span className="text-[10px] font-mono leading-[1.3] px-1 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
                   {tab.host}
@@ -68,10 +305,12 @@ export function TabBar({
 
               <button
                 type="button"
+                data-tab-close="true"
                 onClick={(e) => {
                   e.stopPropagation();
                   onCloseTab(tab.id);
                 }}
+                onDoubleClick={(e) => e.stopPropagation()}
                 title={`Close (${mod}+W)`}
                 className="ml-1 w-5 h-5 rounded flex items-center justify-center hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
               >
@@ -178,6 +417,59 @@ export function TabBar({
                 <span>Source</span>
               </button>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Invisible drag overlay so iframes (HtmlPreview/PdfViewer) never swallow mouse events */}
+      {dragState && <div className="fixed inset-0 z-40 cursor-grabbing" />}
+
+      {/* Crisp 2px accent drop indicator when reordering inside the tab strip */}
+      {dragState && !dragState.willTearOff && dragState.indicatorX !== null && (
+        <div
+          style={{
+            left: `${dragState.indicatorX}px`,
+            top: `${dragState.indicatorTop}px`,
+            height: `${dragState.indicatorHeight}px`,
+          }}
+          className="fixed z-50 w-[2px] rounded-full bg-[var(--accent)] pointer-events-none shadow-[0_0_6px_var(--accent)]"
+        />
+      )}
+
+      {/* Floating drag ghost pill near cursor */}
+      {dragState && (
+        <div
+          style={{
+            left: `${Math.max(
+              8,
+              Math.min(
+                window.innerWidth - (dragState.willTearOff ? 290 : 210),
+                dragState.clientX + 14
+              )
+            )}px`,
+            top: `${Math.max(8, Math.min(window.innerHeight - 44, dragState.clientY + 14))}px`,
+          }}
+          className={`fixed z-50 pointer-events-none flex items-center gap-2 px-3 py-1.5 rounded-lg border shadow-2xl text-[13px] select-none transition-colors ${
+            dragState.willTearOff
+              ? "bg-[var(--bg-panel)] border-[var(--accent)] text-[var(--text-heading)]"
+              : "bg-[var(--bg-panel)]/95 border-[var(--border-strong)] text-[var(--text-heading)]"
+          }`}
+        >
+          <FileIcon
+            name={dragState.tab.name}
+            ext={dragState.tab.ext}
+            className="w-4 h-4 shrink-0"
+          />
+          <span
+            className={`max-w-[160px] truncate ${dragState.tab.preview ? "italic" : "not-italic"}`}
+          >
+            {dragState.tab.name}
+          </span>
+          {dragState.willTearOff && (
+            <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[11px] font-medium text-[var(--accent-text)] whitespace-nowrap">
+              <AppWindow className="w-3 h-3 shrink-0" />
+              <span>Open in New Window</span>
+            </span>
           )}
         </div>
       )}

@@ -59,6 +59,10 @@ import {
 } from "../bindings/loupe-for-rex/settingsservice";
 import { GetStatus as GetAgentIntegrationStatus } from "../bindings/loupe-for-rex/agentintegrationservice";
 import { GetLatestUpdateInfo } from "../bindings/loupe-for-rex/updateservice";
+import {
+  ConsumeWindowInitTab,
+  OpenTabInNewWindow,
+} from "../bindings/loupe-for-rex/windowservice";
 import type {
   ContextMenuState,
   PromptDialogState,
@@ -147,6 +151,14 @@ const DEFAULT_SETTINGS: AppSettings = {
 const ZOOM_STEPS = [85, 90, 100, 110, 115, 125, 135, 150];
 
 export default function App() {
+  const windowId = useMemo(
+    () =>
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("windowId")?.trim() || ""
+        : "",
+    []
+  );
+
   const [rexState, setRexState] = useState<RexState>(INITIAL_REX_STATE);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
@@ -599,10 +611,19 @@ export default function App() {
       filePath: string,
       rootPath: string,
       forceSource = false,
-      options?: { mode?: ViewMode; line?: number; toastOnError?: boolean }
+      options?: {
+        mode?: ViewMode;
+        line?: number;
+        toastOnError?: boolean;
+        preview?: boolean;
+        initialDirtyContent?: string;
+      }
     ) => {
       const requestedMode = options?.mode;
       const requestedLine = options?.line && options.line > 0 ? Math.floor(options.line) : undefined;
+      const hasInitialDirty = options?.initialDirtyContent !== undefined;
+      const initialDirtyContent = options?.initialDirtyContent ?? "";
+      const wantPreview = Boolean(options?.preview) && !hasInitialDirty;
       const resolveModeForKind = (kind: string, currentMode?: ViewMode): ViewMode => {
         const s = settingsRef.current;
         if (forceSource && isEditableKind(kind)) {
@@ -638,12 +659,14 @@ export default function App() {
         const nextMode = resolveModeForKind(existing.kind, existing.viewMode);
         const shouldUpdateJump = !!(requestedLine && isEditableKind(existing.kind));
         const shouldUpdateRoot = !!(rootPath && !existing.rootPath);
-        if (nextMode !== existing.viewMode || shouldUpdateJump || shouldUpdateRoot) {
+        const shouldPromote = !wantPreview && !!existing.preview;
+        if (nextMode !== existing.viewMode || shouldUpdateJump || shouldUpdateRoot || shouldPromote) {
           setTabs((prev) =>
             prev.map((t) =>
               t.id === key
                 ? {
                     ...t,
+                    preview: shouldPromote ? false : t.preview,
                     viewMode: nextMode,
                     rootPath: shouldUpdateRoot ? rootPath : t.rootPath,
                     jumpToLine: shouldUpdateJump ? requestedLine : t.jumpToLine,
@@ -676,8 +699,9 @@ export default function App() {
         modTime: 0,
         isTooLarge: false,
         diskContent: "",
-        content: "",
-        dirty: false,
+        content: hasInitialDirty ? initialDirtyContent : "",
+        dirty: hasInitialDirty,
+        preview: wantPreview,
         viewMode: forceSource ? "source" : requestedMode ?? "preview",
         externalChangePending: false,
         reloadNonce: 0,
@@ -686,12 +710,46 @@ export default function App() {
         loading: true,
       };
 
-      setTabs((prev) => [...prev, placeholder]);
+      let replacedPreviewPath: string | null = null;
+      if (wantPreview) {
+        const existingPreview = tabsRef.current.find((t) => t.preview && !t.dirty);
+        if (existingPreview && !existingPreview.host && existingPreview.id !== key) {
+          replacedPreviewPath = existingPreview.path;
+        }
+      }
+
+      setTabs((prev) => {
+        const already = prev.find((t) => t.id === key);
+        if (already) {
+          return prev.map((t) =>
+            t.id === key ? { ...t, preview: !wantPreview ? false : t.preview } : t
+          );
+        }
+        if (wantPreview) {
+          const previewIdx = prev.findIndex((t) => t.preview && !t.dirty);
+          if (previewIdx !== -1) {
+            const next = [...prev];
+            next[previewIdx] = placeholder;
+            return next;
+          }
+        }
+        return [...prev, placeholder];
+      });
       setActiveTabId(key);
+
+      if (replacedPreviewPath) {
+        void UnwatchFile(replacedPreviewPath);
+      }
 
       try {
         const fc = host ? await ReadFileRemote(host, filePath) : await ReadFile(filePath);
         if (!fc) throw new Error("Empty file response");
+        if (!tabsRef.current.some((t) => t.id === key)) {
+          if (!host) {
+            void UnwatchFile(fc.path);
+          }
+          return;
+        }
         const mode = resolveModeForKind(fc.kind);
 
         setTabs((prev) =>
@@ -709,7 +767,8 @@ export default function App() {
                   modTime: fc.modTime,
                   isTooLarge: fc.isTooLarge,
                   diskContent: fc.content,
-                  content: fc.content,
+                  content: hasInitialDirty ? initialDirtyContent : fc.content,
+                  dirty: hasInitialDirty ? initialDirtyContent !== fc.content : false,
                   viewMode: mode,
                   jumpToLine: requestedLine && isEditableKind(fc.kind) ? requestedLine : undefined,
                   jumpToLineNonce: requestedLine && isEditableKind(fc.kind) ? 1 : undefined,
@@ -776,8 +835,42 @@ export default function App() {
     [openFile, pushToast]
   );
 
-  // Listen to deep-link / CLI open-target events and drain any cold-start targets on mount.
+  // Bootstrap torn-off secondary windows with their initial tab payload.
   useEffect(() => {
+    if (!windowId) return;
+    let cancelled = false;
+    void ConsumeWindowInitTab(windowId)
+      .then((initTab) => {
+        if (cancelled || !initTab || !initTab.path) return;
+        const mode: ViewMode | undefined =
+          initTab.viewMode === "preview" ||
+          initTab.viewMode === "split" ||
+          initTab.viewMode === "source"
+            ? initTab.viewMode
+            : undefined;
+        const line = initTab.line && initTab.line > 0 ? initTab.line : undefined;
+        const fallbackRoot =
+          initTab.rootPath?.trim() ||
+          initTab.path.replace(/[\\/][^\\/]+$/, "") ||
+          initTab.path;
+        void openFile(initTab.host || "", initTab.path, fallbackRoot, false, {
+          mode,
+          line,
+          preview: false,
+          initialDirtyContent: initTab.dirty ? initTab.content : undefined,
+          toastOnError: true,
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [windowId, openFile]);
+
+  // Listen to deep-link / CLI open-target events and drain any cold-start targets on the main window only.
+  useEffect(() => {
+    if (windowId) return;
     const offOpenTarget = Events.On(UiOpenTarget, (ev) => {
       const req = ev.data as OpenTargetRequest;
       if (req) {
@@ -796,10 +889,11 @@ export default function App() {
     return () => {
       offOpenTarget();
     };
-  }, [handleOpenTarget]);
+  }, [windowId, handleOpenTarget]);
 
   // Auto-configure tabs, expanded directories, Settings tab, and context menu when launched with --demo.
   useEffect(() => {
+    if (windowId) return;
     let cancelled = false;
     void Promise.all([GetState().catch(() => null), GetDemoPreset().catch(() => null)]).then(
       async ([st, preset]) => {
@@ -941,7 +1035,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [expandDir, openFile]);
+  }, [windowId, expandDir, openFile]);
 
   const formatStatusBarPath = useCallback(
     (filePath: string, host: string) => {
@@ -962,9 +1056,9 @@ export default function App() {
     [demoPreset, rexState.os]
   );
 
-  const closeTab = useCallback((tabId: string) => {
+  const closeTab = useCallback((tabId: string, unwatch = true) => {
     const closing = tabsRef.current.find((t) => t.id === tabId);
-    if (closing && !closing.host) {
+    if (unwatch && closing && !closing.host) {
       void UnwatchFile(closing.path);
     }
 
@@ -980,6 +1074,57 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const pinTab = useCallback((tabId: string) => {
+    setTabs((prev) =>
+      prev.map((t) => (t.id === tabId && t.preview ? { ...t, preview: false } : t))
+    );
+  }, []);
+
+  const reorderTabs = useCallback((fromIndex: number, toIndex: number) => {
+    setTabs((prev) => {
+      if (
+        fromIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex < 0 ||
+        toIndex >= prev.length ||
+        fromIndex === toIndex
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
+  const detachTabToNewWindow = useCallback(
+    async (tabId: string, screenX = 0, screenY = 0) => {
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target) return;
+      try {
+        await OpenTabInNewWindow({
+          host: target.host,
+          path: target.path,
+          rootPath: target.rootPath,
+          viewMode: target.viewMode,
+          line: target.jumpToLine ?? 0,
+          dirty: target.dirty,
+          content: target.dirty ? target.content : "",
+          screenX: Math.round(screenX),
+          screenY: Math.round(screenY),
+        });
+        closeTab(target.id, false);
+      } catch (err) {
+        pushToast(
+          `Could not open new window: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [closeTab, pushToast]
+  );
 
   const closeAllTabs = useCallback(() => {
     for (const t of tabsRef.current) {
@@ -1027,15 +1172,16 @@ export default function App() {
 
   const handleEditorChange = useCallback((tabId: string, nextValue: string) => {
     setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId
-          ? {
-              ...t,
-              content: nextValue,
-              dirty: nextValue !== t.diskContent,
-            }
-          : t
-      )
+      prev.map((t) => {
+        if (t.id !== tabId) return t;
+        const isDirty = nextValue !== t.diskContent;
+        return {
+          ...t,
+          content: nextValue,
+          dirty: isDirty,
+          preview: isDirty ? false : t.preview,
+        };
+      })
     );
   }, []);
 
@@ -1616,7 +1762,9 @@ export default function App() {
       dirCache={dirCache}
       expandedDirs={expandedDirs}
       onToggleDir={handleToggleDir}
-      onSelectFile={(host, fp, rp) => void openFile(host, fp, rp, false)}
+      onSelectFile={(host, fp, rp, persistent) =>
+        void openFile(host, fp, rp, false, { preview: !persistent })
+      }
       onContextMenu={(e, entry, rootPath, host, sessionId, blockId) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1704,7 +1852,12 @@ export default function App() {
               activeTabId={activeTabId}
               osName={rexState.os}
               onSelectTab={(id) => setActiveTabId(id)}
+              onPinTab={pinTab}
               onCloseTab={closeTab}
+              onReorderTab={reorderTabs}
+              onDetachTabToNewWindow={(tabId, sx, sy) =>
+                void detachTabToNewWindow(tabId, sx, sy)
+              }
               onTabContextMenu={(e, tab, index) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2045,6 +2198,8 @@ export default function App() {
         fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
         hasTargetRexBlock={availableBlocks.length > 0}
         onClose={() => setTabContextMenu(null)}
+        onKeepOpen={pinTab}
+        onMoveToNewWindow={(tabId) => void detachTabToNewWindow(tabId, 0, 0)}
         onCloseTab={closeTab}
         onCloseOthers={closeOtherTabs}
         onCloseToRight={closeTabsToRight}

@@ -36,11 +36,13 @@ const (
 
 // CLIFlags holds startup CLI configuration parsed before launching Wails.
 type CLIFlags struct {
-	Demo       bool
-	Width      int
-	Height     int
-	DemoPreset string
-	DemoTheme  string
+	Demo          bool
+	Width         int
+	Height        int
+	DemoPreset    string
+	DemoTheme     string
+	SessionFilter string
+	NoRemotes     bool
 }
 
 // DemoExpandedDir describes a sidebar tree directory to pre-expand on demo startup.
@@ -77,10 +79,10 @@ type DemoPresetState struct {
 	OpenContextMenuSubmenu  bool              `json:"openContextMenuSubmenu"`
 }
 
-// isDemoFlagWithValue returns true for flags whose value is passed as the next CLI argument.
-func isDemoFlagWithValue(arg string) bool {
+// isCLIFlagWithValue returns true for Loupe startup flags whose value is passed as the next CLI argument.
+func isCLIFlagWithValue(arg string) bool {
 	switch strings.ToLower(strings.TrimSpace(arg)) {
-	case "--size", "--demo-preset", "--demo-theme":
+	case "--size", "--demo-preset", "--demo-theme", "--session":
 		return true
 	default:
 		return false
@@ -91,7 +93,7 @@ func parseCLIFlags(args []string) CLIFlags {
 	return ParseDemoFlags(args, os.Getenv)
 }
 
-// ParseDemoFlags parses --demo, --size WxH, --demo-preset, --demo-theme, and LOUPE_DEMO.
+// ParseDemoFlags parses --demo, --size WxH, --demo-preset, --demo-theme, --session, --no-remotes, and LOUPE_DEMO.
 func ParseDemoFlags(args []string, envLookup func(string) string) CLIFlags {
 	var flags CLIFlags
 
@@ -145,11 +147,26 @@ func ParseDemoFlags(args []string, envLookup func(string) string) CLIFlags {
 			}
 		case strings.HasPrefix(lower, "--demo-theme="):
 			flags.DemoTheme = strings.ToLower(strings.TrimSpace(trimmed[len("--demo-theme="):]))
+		case lower == "--session":
+			if i+1 < len(args) {
+				i++
+				flags.SessionFilter = strings.TrimSpace(args[i])
+			}
+		case strings.HasPrefix(lower, "--session="):
+			flags.SessionFilter = strings.TrimSpace(trimmed[len("--session="):])
+		case lower == "--no-remotes":
+			flags.NoRemotes = true
+		case strings.HasPrefix(lower, "--no-remotes="):
+			val := strings.TrimSpace(lower[len("--no-remotes="):])
+			flags.NoRemotes = val == "" || val == "1" || val == "true" || val == "yes"
 		}
 	}
 
 	if flags.Demo && flags.DemoPreset == "" {
 		flags.DemoPreset = "hero"
+	}
+	if flags.SessionFilter != "" {
+		flags.NoRemotes = true
 	}
 
 	return flags

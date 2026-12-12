@@ -20,6 +20,8 @@ export interface TabItem {
   /** Current buffer content in editor. */
   content: string;
   dirty: boolean;
+  /** True for VS Code-style transient preview tabs (replaced on next single-click). */
+  preview?: boolean;
   viewMode: ViewMode;
   /** Set when disk changes while dirty === true. */
   externalChangePending: boolean;

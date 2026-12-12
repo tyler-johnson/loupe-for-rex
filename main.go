@@ -4,7 +4,6 @@ import (
 	"embed"
 	"log"
 	"os"
-	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -50,6 +49,7 @@ func main() {
 	deepLinkService := NewDeepLinkService(rexService)
 	agentIntegrationService := NewAgentIntegrationService()
 	updateService := NewUpdateService(settingsService)
+	windowService := NewWindowService()
 
 	if demoBackend != nil {
 		settingsService.setDemo(demoBackend)
@@ -59,8 +59,20 @@ func main() {
 		updateService.setDemo(demoBackend)
 	}
 
+	isolatedSession := cliFlags.SessionFilter != ""
+	noRemotes := cliFlags.NoRemotes || isolatedSession
+	if isolatedSession || noRemotes {
+		rexService.SetSessionFilter(cliFlags.SessionFilter, noRemotes)
+	}
+	if isolatedSession {
+		// Isolated --session windows run cleanly alongside an existing Loupe instance
+		// without mutating persisted settings or running passive update checks.
+		settingsService.setReadOnly(true)
+		updateService.setDisableAutoChecks(true)
+	}
+
 	var singleInstance *application.SingleInstanceOptions
-	if demoBackend == nil {
+	if demoBackend == nil && !isolatedSession {
 		singleInstance = &application.SingleInstanceOptions{
 			UniqueID: "dev.loupe.rex",
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
@@ -80,6 +92,7 @@ func main() {
 			application.NewService(deepLinkService),
 			application.NewService(agentIntegrationService),
 			application.NewService(updateService),
+			application.NewService(windowService),
 		},
 		SingleInstance: singleInstance,
 		Assets: application.AssetOptions{
@@ -98,14 +111,17 @@ func main() {
 	settingsService.setApp(app)
 	deepLinkService.setApp(app)
 	updateService.setApp(app)
+	windowService.setApp(app)
 
 	rexService.setLoupeURLHandler(func(rawURL, host, sessionID, blockID string) {
 		deepLinkService.handleURL(rawURL, host, sessionID, blockID)
 	})
 
 	if demoBackend == nil {
-		// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux).
-		_ = registerURLScheme()
+		if !isolatedSession {
+			// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux).
+			_ = registerURLScheme()
+		}
 
 		// Queue any cold-start CLI arguments (`loupe path/to/file.md`, `loupe "loupe://..."`).
 		if len(os.Args) > 1 {
@@ -146,25 +162,9 @@ func main() {
 		winWidth, winHeight = cliFlags.Width, cliFlags.Height
 	}
 
-	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "Loupe for Rex",
-		Width:            winWidth,
-		Height:           winHeight,
-		MinWidth:         760,
-		MinHeight:        500,
-		Frameless:        runtime.GOOS == "windows",
-		BackgroundColour: application.NewRGB(15, 17, 21),
-		URL:              "/",
-		Windows: application.WindowsWindow{
-			Theme:       application.Dark,
-			DisableMenu: true,
-		},
-		Mac: application.MacWindow{
-			Appearance:              application.NSAppearanceNameDarkAqua,
-			TitleBar:                application.MacTitleBarHiddenInset,
-			InvisibleTitleBarHeight: 38,
-		},
-	})
+	mainWindow := app.Window.NewWithOptions(
+		defaultWindowOptions("main", "Loupe for Rex", "/", winWidth, winHeight),
+	)
 	deepLinkService.setMainWindow(mainWindow)
 
 	if err := app.Run(); err != nil {

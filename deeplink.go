@@ -316,12 +316,13 @@ func ParseCLIArgs(args []string, workingDir string) []OpenTargetRequest {
 				afterDashDash = true
 				continue
 			}
-			if isDemoFlagWithValue(trimmed) {
+			if isCLIFlagWithValue(trimmed) {
 				if i+1 < len(args) && !strings.HasPrefix(strings.TrimSpace(args[i+1]), "-") {
 					i++
 				}
 				continue
 			}
+			// Skip boolean/equals flags such as --demo, --no-remotes, --session=..., --size=...
 			if strings.HasPrefix(trimmed, "-") {
 				continue
 			}

@@ -314,7 +314,12 @@ namespace LoupeScreenCapture
     }
 }
 "@
-    Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies @("System.Drawing")
+    $drawingRefs = @(
+        [System.Drawing.Bitmap].Assembly.Location,
+        [System.Drawing.Point].Assembly.Location,
+        [System.Drawing.Imaging.ImageFormat].Assembly.Location
+    ) | Where-Object { $_ } | Select-Object -Unique
+    Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies $drawingRefs
 }
 
 [LoupeScreenCapture.NativeCapture]::EnableDpiAwareness()

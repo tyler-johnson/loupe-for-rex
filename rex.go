@@ -177,6 +177,8 @@ type RexService struct {
 	cancel             context.CancelFunc
 	hiddenHosts        map[string]struct{}
 	remoteStreams      map[string]context.CancelFunc
+	sessionFilter      string
+	noRemotes          bool
 	refreshTimer       *time.Timer
 	refreshMu          sync.Mutex
 	initialRefreshDone chan struct{}
@@ -210,6 +212,72 @@ func (rs *RexService) setDemo(demo *DemoBackend) {
 	rs.mu.Lock()
 	rs.demo = demo
 	rs.mu.Unlock()
+}
+
+// SetSessionFilter restricts Loupe to local Rex sessions matching filter (by exact
+// SessionID, SessionID suffix, or case-insensitive Label) and optionally disables
+// all remote Rex host discovery and streaming. A non-empty filter always disables remotes.
+func (rs *RexService) SetSessionFilter(filter string, noRemotes bool) {
+	trimmed := strings.TrimSpace(filter)
+	rs.mu.Lock()
+	rs.sessionFilter = trimmed
+	rs.noRemotes = noRemotes || trimmed != ""
+	rs.mu.Unlock()
+}
+
+// matchesSessionFilter returns true when a session matches a --session filter by exact
+// session ID, session ID suffix, or case-insensitive label.
+func matchesSessionFilter(filter, sessionID, label string) bool {
+	f := strings.TrimSpace(filter)
+	if f == "" {
+		return true
+	}
+	id := strings.TrimSpace(sessionID)
+	lbl := strings.TrimSpace(label)
+	if id != "" && (id == f || strings.HasSuffix(id, f)) {
+		return true
+	}
+	if lbl != "" && strings.EqualFold(lbl, f) {
+		return true
+	}
+	return false
+}
+
+// filterRexSessions returns only sessions matching filter (or all sessions if filter is empty).
+func filterRexSessions(sessions []RexSession, filter string) []RexSession {
+	f := strings.TrimSpace(filter)
+	if f == "" {
+		return sessions
+	}
+	out := make([]RexSession, 0, len(sessions))
+	for _, s := range sessions {
+		if matchesSessionFilter(f, s.SessionID, s.Label) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (rs *RexService) isSessionAllowedLocked(host string, sessionID string) bool {
+	if (rs.noRemotes || rs.sessionFilter != "") && host != "" {
+		return false
+	}
+	if rs.sessionFilter == "" {
+		return true
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	for _, s := range rs.state.Sessions {
+		if s.Host == "" && s.SessionID == sid && matchesSessionFilter(rs.sessionFilter, s.SessionID, s.Label) {
+			return true
+		}
+	}
+	if len(rs.state.Sessions) == 0 {
+		return matchesSessionFilter(rs.sessionFilter, sid, "")
+	}
+	return false
 }
 
 // GetDemoPreset returns the active demo workspace preset, or nil in normal mode.
@@ -448,6 +516,9 @@ func (rs *RexService) IsRemoteHostAllowed(host string) bool {
 	}
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
+	if rs.noRemotes || rs.sessionFilter != "" {
+		return false
+	}
 	if _, hidden := rs.hiddenHosts[host]; hidden {
 		return false
 	}
@@ -688,10 +759,12 @@ func (rs *RexService) syncRemoteStreams(hosts []RexHost) {
 	}
 
 	desired := make(map[string]struct{}, len(hosts))
-	for _, h := range hosts {
-		if h.Label != "" && h.Enabled {
-			if _, hidden := rs.hiddenHosts[h.Label]; !hidden {
-				desired[h.Label] = struct{}{}
+	if !rs.noRemotes && rs.sessionFilter == "" {
+		for _, h := range hosts {
+			if h.Label != "" && h.Enabled {
+				if _, hidden := rs.hiddenHosts[h.Label]; !hidden {
+					desired[h.Label] = struct{}{}
+				}
 			}
 		}
 	}
@@ -752,8 +825,9 @@ func (rs *RexService) handleEventLine(host string, line string) bool {
 	if rawURL, sessionID, blockID, ok := extractLoupeURLClickedEvent(line); ok {
 		rs.mu.RLock()
 		handler := rs.onLoupeURL
+		allowed := rs.isSessionAllowedLocked(host, sessionID)
 		rs.mu.RUnlock()
-		if handler != nil {
+		if allowed && handler != nil {
 			go handler(rawURL, host, sessionID, blockID)
 		}
 		return false
@@ -912,6 +986,8 @@ func cloneRexState(s RexState) RexState {
 func (rs *RexService) refreshInternal(ctx context.Context) RexState {
 	rs.mu.RLock()
 	rexBin := rs.rexBin
+	sessionFilter := rs.sessionFilter
+	noRemotes := rs.noRemotes || sessionFilter != ""
 	rs.mu.RUnlock()
 
 	if rexBin == "" {
@@ -943,7 +1019,7 @@ func (rs *RexService) refreshInternal(ctx context.Context) RexState {
 	)
 
 	var topWg sync.WaitGroup
-	topWg.Add(2)
+	topWg.Add(1)
 
 	go func() {
 		defer topWg.Done()
@@ -960,25 +1036,37 @@ func (rs *RexService) refreshInternal(ctx context.Context) RexState {
 			return
 		}
 		localConn = true
-		localSessions = rs.inspectSessionList(ctx, rexBin, "", listResp)
+		if sessionFilter != "" {
+			filteredResp := rexListResponse{}
+			for _, s := range listResp.Sessions {
+				if matchesSessionFilter(sessionFilter, s.SessionID, s.Label) {
+					filteredResp.Sessions = append(filteredResp.Sessions, s)
+				}
+			}
+			listResp = filteredResp
+		}
+		localSessions = filterRexSessions(rs.inspectSessionList(ctx, rexBin, "", listResp), sessionFilter)
 	}()
 
-	go func() {
-		defer topWg.Done()
-		hostsCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		hostsOut, err := runRexCmd(hostsCtx, rexBin, "--autostart=false", "hosts", "--json")
-		if err != nil {
-			return
-		}
-		if parsed, parseErr := parseRexHostsJSON(hostsOut, hiddenSet); parseErr == nil {
-			hosts = parsed
-		}
-	}()
+	if !noRemotes {
+		topWg.Add(1)
+		go func() {
+			defer topWg.Done()
+			hostsCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			hostsOut, err := runRexCmd(hostsCtx, rexBin, "--autostart=false", "hosts", "--json")
+			if err != nil {
+				return
+			}
+			if parsed, parseErr := parseRexHostsJSON(hostsOut, hiddenSet); parseErr == nil {
+				hosts = parsed
+			}
+		}()
+	}
 
 	topWg.Wait()
 
-	if hosts == nil {
+	if noRemotes || hosts == nil {
 		hosts = []RexHost{}
 	}
 

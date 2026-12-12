@@ -145,6 +145,21 @@ export interface DemoTabSpec {
     "viewMode": string;
 }
 
+/**
+ * DetachTabRequest describes a tab to open in a new Loupe window along with optional drop coordinates.
+ */
+export interface DetachTabRequest {
+    "host": string;
+    "path": string;
+    "rootPath": string;
+    "viewMode": string;
+    "line": number;
+    "dirty": boolean;
+    "content": string;
+    "screenX": number;
+    "screenY": number;
+}
+
 export interface DirChangedEvent {
     "dirPath": string;
 }
@@ -334,4 +349,17 @@ export interface UpdateProgressEvent {
     "total": number;
     "percent": number;
     "message": string;
+}
+
+/**
+ * WindowInitTab holds the initial tab state transferred to a newly detached Loupe window.
+ */
+export interface WindowInitTab {
+    "host": string;
+    "path": string;
+    "rootPath": string;
+    "viewMode": string;
+    "line": number;
+    "dirty": boolean;
+    "content": string;
 }

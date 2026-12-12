@@ -187,6 +187,7 @@ func sanitizeStringSlice(in []string) []string {
 type SettingsService struct {
 	app      *application.App
 	demo     *DemoBackend
+	readOnly bool
 	mu       sync.RWMutex
 	settings AppSettings
 }
@@ -207,6 +208,12 @@ func (ss *SettingsService) setDemo(demo *DemoBackend) {
 	if demo != nil {
 		ss.settings = demo.InitialSettings()
 	}
+	ss.mu.Unlock()
+}
+
+func (ss *SettingsService) setReadOnly(readOnly bool) {
+	ss.mu.Lock()
+	ss.readOnly = readOnly
 	ss.mu.Unlock()
 }
 
@@ -312,8 +319,9 @@ func (ss *SettingsService) load() {
 func (ss *SettingsService) persist(s AppSettings) error {
 	ss.mu.RLock()
 	demo := ss.demo
+	readOnly := ss.readOnly
 	ss.mu.RUnlock()
-	if demo != nil {
+	if demo != nil || readOnly {
 		return nil
 	}
 	p := settingsFilePath()

@@ -32,7 +32,7 @@ interface SidebarProps {
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
   onToggleDir: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
-  onSelectFile: (host: string, filePath: string, rootPath: string) => void;
+  onSelectFile: (host: string, filePath: string, rootPath: string, persistent?: boolean) => void;
   onContextMenu: (
     e: React.MouseEvent,
     entry: FileEntry,
@@ -63,7 +63,7 @@ interface TreeNodesProps {
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
   onToggleDir: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
-  onSelectFile: (host: string, filePath: string, rootPath: string) => void;
+  onSelectFile: (host: string, filePath: string, rootPath: string, persistent?: boolean) => void;
   onContextMenu: (
     e: React.MouseEvent,
     entry: FileEntry,
@@ -132,20 +132,25 @@ function TreeNodes({
                 if (entry.isDir) {
                   onToggleDir(host, entry.path, sessionId, blockId);
                 } else {
-                  onSelectFile(host, entry.path, rootPath);
+                  onSelectFile(host, entry.path, rootPath, false);
+                }
+              }}
+              onDoubleClick={() => {
+                if (!entry.isDir) {
+                  onSelectFile(host, entry.path, rootPath, true);
                 }
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   if (entry.isDir) onToggleDir(host, entry.path, sessionId, blockId);
-                  else onSelectFile(host, entry.path, rootPath);
+                  else onSelectFile(host, entry.path, rootPath, e.key === "Enter");
                 }
               }}
               onContextMenu={(e) => onContextMenu(e, entry, rootPath, host, sessionId, blockId)}
               style={{ paddingLeft: `${depth * 15 + 10}px` }}
               title={host ? `[${host}] ${entry.path}` : entry.path}
-              className={`group flex items-center gap-2 h-[30px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
+              className={`group flex items-center gap-2 h-[25px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
                 isActive
                   ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
                   : entry.isIgnored
@@ -491,7 +496,7 @@ export function Sidebar({
                                 )
                               }
                               title={rootHost ? `[${rootHost}] ${root.path}` : root.path}
-                              className="flex items-center justify-between pl-4 pr-2.5 h-[31px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                              className="flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 {isRootExpanded ? (
@@ -644,7 +649,7 @@ export function Sidebar({
                         onContextMenu(e, makeRootEntry(root.path, root.name), root.path, "")
                       }
                       title={root.path}
-                      className="group flex items-center justify-between pl-4 pr-2.5 h-[31px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                      className="group flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         {isRootExpanded ? (

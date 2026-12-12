@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  AppWindow,
   ChevronRight,
   Copy,
   Download,
   ExternalLink,
   FolderOpen,
+  Pin,
   RotateCw,
   Send,
   X,
@@ -20,6 +22,8 @@ interface TabContextMenuProps {
   fileManagerLabel: string;
   hasTargetRexBlock: boolean;
   onClose: () => void;
+  onKeepOpen: (tabId: string) => void;
+  onMoveToNewWindow: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onCloseOthers: (tabId: string) => void;
   onCloseToRight: (tabId: string) => void;
@@ -39,6 +43,8 @@ export function TabContextMenu({
   fileManagerLabel,
   hasTargetRexBlock,
   onClose,
+  onKeepOpen,
+  onMoveToNewWindow,
   onCloseTab,
   onCloseOthers,
   onCloseToRight,
@@ -171,6 +177,25 @@ export function TabContextMenu({
         onContextMenu={(e) => e.preventDefault()}
         className="fixed z-50 w-[248px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
       >
+        {tab.preview && (
+          <>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onKeepOpen(tab.id);
+                onClose();
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <Pin className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Keep Open</span>
+              </span>
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+          </>
+        )}
+
         <button
           type="button"
           className={itemCls}
@@ -231,6 +256,22 @@ export function TabContextMenu({
           }}
         >
           <span className="pl-[26px]">Close All</span>
+        </button>
+
+        <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onMoveToNewWindow(tab.id);
+            onClose();
+          }}
+        >
+          <span className="flex items-center gap-2.5">
+            <AppWindow className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+            <span>Move to New Window</span>
+          </span>
         </button>
 
         <div className="my-1 border-t border-[var(--border-subtle)]" />

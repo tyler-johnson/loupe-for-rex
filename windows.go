@@ -1,0 +1,230 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+// WindowInitTab holds the initial tab state transferred to a newly detached Loupe window.
+type WindowInitTab struct {
+	Host     string `json:"host"`
+	Path     string `json:"path"`
+	RootPath string `json:"rootPath"`
+	ViewMode string `json:"viewMode"`
+	Line     int    `json:"line"`
+	Dirty    bool   `json:"dirty"`
+	Content  string `json:"content"`
+}
+
+// DetachTabRequest describes a tab to open in a new Loupe window along with optional drop coordinates.
+type DetachTabRequest struct {
+	Host     string `json:"host"`
+	Path     string `json:"path"`
+	RootPath string `json:"rootPath"`
+	ViewMode string `json:"viewMode"`
+	Line     int    `json:"line"`
+	Dirty    bool   `json:"dirty"`
+	Content  string `json:"content"`
+	ScreenX  int    `json:"screenX"`
+	ScreenY  int    `json:"screenY"`
+}
+
+// defaultWindowOptions returns the shared cross-platform chrome options used for both
+// the main Loupe for Rex window and detached secondary windows.
+func defaultWindowOptions(name, title, targetURL string, width, height int) application.WebviewWindowOptions {
+	if strings.TrimSpace(title) == "" {
+		title = "Loupe for Rex"
+	}
+	if strings.TrimSpace(targetURL) == "" {
+		targetURL = "/"
+	}
+	if width <= 0 {
+		width = 1120
+	}
+	if height <= 0 {
+		height = 760
+	}
+
+	return application.WebviewWindowOptions{
+		Name:             name,
+		Title:            title,
+		Width:            width,
+		Height:           height,
+		MinWidth:         760,
+		MinHeight:        500,
+		Frameless:        runtime.GOOS == "windows",
+		BackgroundColour: application.NewRGB(15, 17, 21),
+		URL:              targetURL,
+		InitialPosition:  application.WindowCentered,
+		Windows: application.WindowsWindow{
+			Theme:       application.Dark,
+			DisableMenu: true,
+		},
+		Mac: application.MacWindow{
+			Appearance:              application.NSAppearanceNameDarkAqua,
+			TitleBar:                application.MacTitleBarHiddenInset,
+			Backdrop:                application.MacBackdropNormal,
+			InvisibleTitleBarHeight: 38,
+		},
+	}
+}
+
+// WindowService manages creating detached secondary windows and passing initial tab state to them.
+type WindowService struct {
+	app *application.App
+
+	mu          sync.Mutex
+	seq         uint64
+	pendingInit map[string]WindowInitTab
+}
+
+func NewWindowService() *WindowService {
+	return &WindowService{
+		pendingInit: make(map[string]WindowInitTab),
+	}
+}
+
+func (w *WindowService) setApp(app *application.App) {
+	w.mu.Lock()
+	w.app = app
+	w.mu.Unlock()
+}
+
+func (w *WindowService) storePendingInit(tab WindowInitTab) string {
+	w.mu.Lock()
+	w.seq++
+	windowID := fmt.Sprintf("%d-%d", w.seq, time.Now().UnixNano())
+	w.pendingInit[windowID] = tab
+	w.mu.Unlock()
+	return windowID
+}
+
+// ConsumeWindowInitTab atomically pops and returns the initial tab payload for windowId.
+// Returns nil if windowId is empty, unknown, or already consumed.
+func (w *WindowService) ConsumeWindowInitTab(windowId string) *WindowInitTab {
+	id := strings.TrimSpace(windowId)
+	if id == "" {
+		return nil
+	}
+
+	w.mu.Lock()
+	tab, ok := w.pendingInit[id]
+	if ok {
+		delete(w.pendingInit, id)
+	}
+	w.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+	return &tab
+}
+
+// OpenTabInNewWindow creates a new Loupe for Rex window preloaded with the requested tab.
+func (w *WindowService) OpenTabInNewWindow(req DetachTabRequest) error {
+	filePath := strings.TrimSpace(req.Path)
+	if filePath == "" {
+		return errors.New("missing file path for new window")
+	}
+
+	w.mu.Lock()
+	app := w.app
+	w.mu.Unlock()
+	if app == nil {
+		return errors.New("application window manager is not initialized")
+	}
+
+	initTab := WindowInitTab{
+		Host:     strings.TrimSpace(req.Host),
+		Path:     filePath,
+		RootPath: strings.TrimSpace(req.RootPath),
+		ViewMode: normalizeOpenMode(req.ViewMode),
+		Line:     req.Line,
+		Dirty:    req.Dirty,
+		Content:  req.Content,
+	}
+	if initTab.Line < 0 {
+		initTab.Line = 0
+	}
+	if !initTab.Dirty {
+		initTab.Content = ""
+	}
+
+	windowID := w.storePendingInit(initTab)
+
+	title := "Loupe for Rex"
+	if base := detachedWindowBaseName(filePath); base != "" {
+		title = base + " — Loupe for Rex"
+	}
+
+	opts := defaultWindowOptions(
+		"loupe-win-"+windowID,
+		title,
+		"/?windowId="+url.QueryEscape(windowID),
+		1120,
+		760,
+	)
+
+	if req.ScreenX != 0 || req.ScreenY != 0 {
+		if screen := app.Screen.ScreenNearestDipPoint(application.Point{X: req.ScreenX, Y: req.ScreenY}); screen != nil && !screen.WorkArea.IsEmpty() {
+			work := screen.WorkArea
+			relX := (req.ScreenX - 180) - work.X
+			relY := (req.ScreenY - 24) - work.Y
+
+			maxRelX := work.Width - opts.Width
+			if maxRelX < 0 {
+				maxRelX = 0
+			}
+			maxRelY := work.Height - opts.Height
+			if maxRelY < 0 {
+				maxRelY = 0
+			}
+
+			if relX < 0 {
+				relX = 0
+			} else if relX > maxRelX {
+				relX = maxRelX
+			}
+			if relY < 0 {
+				relY = 0
+			} else if relY > maxRelY {
+				relY = maxRelY
+			}
+
+			opts.Screen = screen
+			opts.InitialPosition = application.WindowXY
+			opts.X = relX
+			opts.Y = relY
+		}
+	}
+
+	win := app.Window.NewWithOptions(opts)
+	if win == nil {
+		w.mu.Lock()
+		delete(w.pendingInit, windowID)
+		w.mu.Unlock()
+		return errors.New("failed to create new window")
+	}
+
+	win.Focus()
+	return nil
+}
+
+func detachedWindowBaseName(filePath string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(filePath), `/\`)
+	if trimmed == "" {
+		return ""
+	}
+	idx := strings.LastIndexAny(trimmed, `/\`)
+	if idx >= 0 && idx+1 < len(trimmed) {
+		return trimmed[idx+1:]
+	}
+	return trimmed
+}

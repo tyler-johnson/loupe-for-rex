@@ -8,6 +8,7 @@ import * as RexService from "./rexservice.js";
 import * as SettingsService from "./settingsservice.js";
 import * as UpdateService from "./updateservice.js";
 import * as WatcherService from "./watcherservice.js";
+import * as WindowService from "./windowservice.js";
 export {
     AgentIntegrationService,
     DeepLinkService,
@@ -15,7 +16,8 @@ export {
     RexService,
     SettingsService,
     UpdateService,
-    WatcherService
+    WatcherService,
+    WindowService
 };
 
 export type {
@@ -27,6 +29,7 @@ export type {
     DemoExpandedDir,
     DemoPresetState,
     DemoTabSpec,
+    DetachTabRequest,
     DirChangedEvent,
     FileChangedEvent,
     FileContent,
@@ -42,5 +45,6 @@ export type {
     TopBarMenuRequest,
     TreeContextMenuRequest,
     UpdateInfo,
-    UpdateProgressEvent
+    UpdateProgressEvent,
+    WindowInitTab
 } from "./models.js";

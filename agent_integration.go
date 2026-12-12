@@ -141,11 +141,15 @@ func claudeSettingsPath(homeDir string) string {
 }
 
 func skillMarkdownContent() string {
-	return strings.TrimRight(embeddedLoupeSkillMD, "\r\n") + "\n"
+	lf := strings.ReplaceAll(embeddedLoupeSkillMD, "\r\n", "\n")
+	lf = strings.ReplaceAll(lf, "\r", "\n")
+	return strings.TrimRight(lf, "\n") + "\n"
 }
 
 func normalizeSkillContent(s string) string {
-	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	lf := strings.ReplaceAll(s, "\r\n", "\n")
+	lf = strings.ReplaceAll(lf, "\r", "\n")
+	return strings.TrimSpace(lf)
 }
 
 func isSkillFileOutdated(path string) bool {

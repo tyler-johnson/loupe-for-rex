@@ -49,3 +49,12 @@ export function SendToBlock(host: string, sessionID: string, blockID: string, te
 export function SetHiddenRemoteHosts(hosts: string[] | null): $CancellablePromise<$models.RexState> {
     return $Call.ByID(2428787719, hosts);
 }
+
+/**
+ * SetSessionFilter restricts Loupe to local Rex sessions matching filter (by exact
+ * SessionID, SessionID suffix, or case-insensitive Label) and optionally disables
+ * all remote Rex host discovery and streaming. A non-empty filter always disables remotes.
+ */
+export function SetSessionFilter(filter: string, noRemotes: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2540459444, filter, noRemotes);
+}

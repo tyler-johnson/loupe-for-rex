@@ -10,20 +10,27 @@
 .EXAMPLE
     .\scripts\arrange-demo-windows.ps1 -Preset 900p -Gap 8
     Snaps Rex + Loupe into an exact 1600x900 region with an 8px gap.
+
+.EXAMPLE
+    .\scripts\arrange-demo-windows.ps1 -Preset 800p -RexHwnd 123456 -LoupePid 4321
+    Snaps a specific Rex window HWND and a specific Loupe process PID.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("1080p", "900p", "720p")]
-    [string]$Preset = "1080p",
+    [ValidateSet("800p", "900p", "1080p", "720p")]
+    [string]$Preset = "800p",
 
     [int]$Width = 0,
     [int]$Height = 0,
 
     [ValidateRange(0.25, 0.75)]
-    [double]$LeftRatio = 0.45,
+    [double]$LeftRatio = 0.50,
 
     [ValidateRange(0, 64)]
-    [int]$Gap = 0
+    [int]$Gap = 0,
+
+    [long]$RexHwnd = 0,
+    [int]$LoupePid = 0
 )
 
 Set-StrictMode -Version Latest
@@ -31,18 +38,21 @@ $ErrorActionPreference = "Stop"
 
 Add-Type -AssemblyName System.Windows.Forms
 
-if (-not ("LoupeWinArrange.Native" -as [type])) {
+if (-not ("LoupeWinArrange.Native2" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 
 namespace LoupeWinArrange {
-    public static class Native {
+    public static class Native2 {
         [DllImport("user32.dll")]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -68,7 +78,7 @@ namespace LoupeWinArrange {
 "@
 }
 
-[LoupeWinArrange.Native]::EnableDpiAwareness()
+[LoupeWinArrange.Native2]::EnableDpiAwareness()
 
 if ([System.Windows.Forms.Screen]::PrimaryScreen.DeviceName -eq "WinDisc") {
     Write-Error "This shell is running in a non-interactive Windows session (WinDisc, e.g. inside a Rex background shell), which cannot access desktop windows or monitor bounds. Please run this script from a regular Windows Terminal or PowerShell window launched from the Start Menu."
@@ -77,8 +87,9 @@ if ([System.Windows.Forms.Screen]::PrimaryScreen.DeviceName -eq "WinDisc") {
 
 if ($Width -le 0 -or $Height -le 0) {
     switch ($Preset) {
-        "1080p" { $Width = 1920; $Height = 1080 }
+        "800p"  { $Width = 1600; $Height = 800 }
         "900p"  { $Width = 1600; $Height = 900 }
+        "1080p" { $Width = 1920; $Height = 1080 }
         "720p"  { $Width = 1280; $Height = 720 }
     }
 }
@@ -93,30 +104,79 @@ $leftW = [int][Math]::Round(($totalW - $Gap) * $LeftRatio)
 $rightW = $totalW - $Gap - $leftW
 $rightX = $originX + $leftW + $Gap
 
-$rexProc = Get-Process |
-    Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and ($_.ProcessName -match '^rex' -or $_.MainWindowTitle -match '(^|\s)Rex(\s|$)') } |
-    Select-Object -First 1
+$rexTargetHwnd = [IntPtr]::Zero
+$rexLabel = ""
 
-$loupeProc = Get-Process |
-    Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and ($_.ProcessName -match '^loupe' -or $_.MainWindowTitle -like '*Loupe for Rex*') } |
-    Select-Object -First 1
+if ($RexHwnd -ne 0) {
+    $candidateHwnd = New-Object System.IntPtr -ArgumentList ([int64]$RexHwnd)
+    if ([LoupeWinArrange.Native2]::IsWindow($candidateHwnd)) {
+        $rexTargetHwnd = $candidateHwnd
+        $rexLabel = "hwnd 0x{0:X}" -f $RexHwnd
+    } else {
+        Write-Warning ("Specified -RexHwnd {0} is not a valid window handle." -f $RexHwnd)
+    }
+} else {
+    $rexProc = Get-Process |
+        Where-Object {
+            $_.MainWindowHandle -ne [IntPtr]::Zero -and
+            $_.ProcessName -match '^(rexapp|rex)(\.|$|-)'
+        } |
+        Select-Object -First 1
+
+    if (-not $rexProc) {
+        $rexProc = Get-Process |
+            Where-Object {
+                $_.MainWindowHandle -ne [IntPtr]::Zero -and
+                $_.ProcessName -notmatch '^(firefox|chrome|msedge|brave|opera|loupe|code)$' -and
+                $_.MainWindowTitle -match '(^|\s)Rex(\s|$)'
+            } |
+            Select-Object -First 1
+    }
+
+    if ($rexProc) {
+        $rexTargetHwnd = $rexProc.MainWindowHandle
+        $rexLabel = $rexProc.ProcessName
+    }
+}
+
+$loupeTargetHwnd = [IntPtr]::Zero
+$loupeLabel = ""
+
+if ($LoupePid -gt 0) {
+    $loupeProc = Get-Process -Id $LoupePid -ErrorAction SilentlyContinue
+    if ($loupeProc -and $loupeProc.MainWindowHandle -ne [IntPtr]::Zero) {
+        $loupeTargetHwnd = $loupeProc.MainWindowHandle
+        $loupeLabel = "{0} pid {1}" -f $loupeProc.ProcessName, $LoupePid
+    } else {
+        Write-Warning ("Specified -LoupePid {0} has no visible main window." -f $LoupePid)
+    }
+} else {
+    $loupeProc = Get-Process |
+        Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and ($_.ProcessName -match '^loupe' -or $_.MainWindowTitle -like '*Loupe for Rex*') } |
+        Select-Object -First 1
+
+    if ($loupeProc) {
+        $loupeTargetHwnd = $loupeProc.MainWindowHandle
+        $loupeLabel = $loupeProc.ProcessName
+    }
+}
 
 $SW_RESTORE = 9
 $SWP_SHOWWINDOW = 0x0040
 
-if ($rexProc) {
-    [LoupeWinArrange.Native]::ShowWindow($rexProc.MainWindowHandle, $SW_RESTORE) | Out-Null
-    [LoupeWinArrange.Native]::SetWindowPos($rexProc.MainWindowHandle, [IntPtr]::Zero, $originX, $originY, $leftW, $totalH, $SWP_SHOWWINDOW) | Out-Null
-    Write-Host ("Snapped Rex   ({0}): {1}x{2} at ({3}, {4})" -f $rexProc.ProcessName, $leftW, $totalH, $originX, $originY) -ForegroundColor Green
+if ($rexTargetHwnd -ne [IntPtr]::Zero) {
+    [LoupeWinArrange.Native2]::ShowWindow($rexTargetHwnd, $SW_RESTORE) | Out-Null
+    [LoupeWinArrange.Native2]::SetWindowPos($rexTargetHwnd, [IntPtr]::Zero, $originX, $originY, $leftW, $totalH, $SWP_SHOWWINDOW) | Out-Null
+    Write-Host ("Snapped Rex   ({0}): {1}x{2} at ({3}, {4})" -f $rexLabel, $leftW, $totalH, $originX, $originY) -ForegroundColor Green
 } else {
     Write-Warning "No running Rex window found."
 }
 
-if ($loupeProc) {
-    [LoupeWinArrange.Native]::ShowWindow($loupeProc.MainWindowHandle, $SW_RESTORE) | Out-Null
-    [LoupeWinArrange.Native]::SetWindowPos($loupeProc.MainWindowHandle, [IntPtr]::Zero, $rightX, $originY, $rightW, $totalH, $SWP_SHOWWINDOW) | Out-Null
-    [LoupeWinArrange.Native]::SetForegroundWindow($loupeProc.MainWindowHandle) | Out-Null
-    Write-Host ("Snapped Loupe ({0}): {1}x{2} at ({3}, {4})" -f $loupeProc.ProcessName, $rightW, $totalH, $rightX, $originY) -ForegroundColor Green
+if ($loupeTargetHwnd -ne [IntPtr]::Zero) {
+    [LoupeWinArrange.Native2]::ShowWindow($loupeTargetHwnd, $SW_RESTORE) | Out-Null
+    [LoupeWinArrange.Native2]::SetWindowPos($loupeTargetHwnd, [IntPtr]::Zero, $rightX, $originY, $rightW, $totalH, $SWP_SHOWWINDOW) | Out-Null
+    [LoupeWinArrange.Native2]::SetForegroundWindow($loupeTargetHwnd) | Out-Null
+    Write-Host ("Snapped Loupe ({0}): {1}x{2} at ({3}, {4})" -f $loupeLabel, $rightW, $totalH, $rightX, $originY) -ForegroundColor Green
 } else {
     Write-Warning "No running Loupe for Rex window found."
 }

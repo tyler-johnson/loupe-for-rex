@@ -438,10 +438,11 @@ func verifyFileSHA256(filePath, expectedHex string) error {
 
 // UpdateService manages GitHub Releases update checks, verified downloads, and cross-platform install/swap.
 type UpdateService struct {
-	app             *application.App
-	settings        *SettingsService
-	demo            *DemoBackend
-	apiBaseURL      string
+	app               *application.App
+	settings          *SettingsService
+	demo              *DemoBackend
+	disableAutoChecks bool
+	apiBaseURL        string
 	versionOverride string
 	httpClient      *http.Client
 	exePathFn       func() (string, error)
@@ -482,6 +483,12 @@ func (u *UpdateService) setDemo(demo *DemoBackend) {
 	u.mu.Unlock()
 }
 
+func (u *UpdateService) setDisableAutoChecks(disabled bool) {
+	u.mu.Lock()
+	u.disableAutoChecks = disabled
+	u.mu.Unlock()
+}
+
 func (u *UpdateService) currentVersion() string {
 	if strings.TrimSpace(u.versionOverride) != "" {
 		return strings.TrimSpace(u.versionOverride)
@@ -506,10 +513,11 @@ func (u *UpdateService) GetLatestUpdateInfo() *UpdateInfo {
 func (u *UpdateService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	u.mu.Lock()
 	demo := u.demo
+	disableAuto := u.disableAutoChecks
 	alreadyRunning := u.loopDone != nil
 	u.mu.Unlock()
-	if demo != nil {
-		// Never run background update checks or touch network/files in --demo mode.
+	if demo != nil || disableAuto {
+		// Never run passive background update checks in --demo or isolated --session windows.
 		return nil
 	}
 
@@ -580,7 +588,7 @@ func (u *UpdateService) runAutomaticCheck(ctx context.Context) {
 	}
 
 	u.mu.Lock()
-	if u.demo != nil || u.updating {
+	if u.demo != nil || u.disableAutoChecks || u.updating {
 		u.mu.Unlock()
 		return
 	}
