@@ -545,6 +545,11 @@ func (d *DeepLinkService) handleSecondInstance(data application.SecondInstanceDa
 	}
 }
 
+// HandleURL parses and delivers a raw `loupe://` URL, focusing the main window.
+func (d *DeepLinkService) HandleURL(rawURL string) {
+	d.handleURL(rawURL, "", "", "")
+}
+
 // handleURL handles OS protocol launches (`ApplicationLaunchedWithUrl`) and Rex `url_clicked` events.
 func (d *DeepLinkService) handleURL(rawURL string, fallbackHost string, fallbackSessionID string, fallbackBlockID string) {
 	trimmed := strings.TrimSpace(rawURL)

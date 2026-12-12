@@ -63,7 +63,7 @@ AI coding agents live in the terminal, but the artifacts they produce — archit
 ## Highlights
 
 - **Live Local + Remote Rex Sync:** Automatically discovers active local and remote Rex sessions (`rex hosts`), deduplicates shared working directories across panes, streams instant updates via `rex events --all --json`, and lets you hide noisy hosts in one click. Gracefully falls back to pinned local folders when Rex is offline.
-- **Open Files Straight from AI Agents (`loupe://` + `rex open`):** Registers the `loupe://` URL scheme and runs as a single instance so shells or AI agents on **local or remote** Rex hosts can open any file (and jump to a line) in Loupe with zero remote setup.
+- **Open Files Straight from AI Agents (`loupe://` Deep Links):** Registers the `loupe://` URL scheme and runs as a single instance so shells or AI agents can open any local or remote Rex file (and jump to a line) in Loupe with zero remote setup.
 - **Send Context Back to Rex:** Right-click any file or folder to inject `@relative/path`, `relative/path`, or `absolute/path` straight into the focused Rex terminal block — **without** auto-submitting.
 - **All Your Dev Artifacts in One Tabbed Window:**
   - **Markdown (`.md`, `.mdx`):** GitHub-Flavored Markdown (tables, task lists, callouts, syntax highlighting, clickable relative links) with **Preview | Split | Source** toggle.
@@ -89,17 +89,20 @@ Grab the latest prebuilt release for **Windows** or **macOS** from [GitHub Relea
 
 ## Opening Files from Rex / AI Agents
 
-Loupe registers the `loupe://` URL scheme (user-level `HKCU` on Windows, `CFBundleURLTypes` on macOS) and runs as a single instance. Agents or shells inside **local or remote** Rex panes can open files directly via `rex open`:
+Loupe registers the `loupe://` URL scheme (user-level `HKCU` on Windows, `CFBundleURLTypes` on macOS) and runs as a single instance. Agents or shells inside Rex can open files directly via the OS URL handler (`open` on macOS, `Start-Process` on Windows, `xdg-open` on Linux) or print clickable `loupe://` links from **local or remote** Rex panes:
 
 ```bash
-# Open a file relative to the current Rex terminal block (works on local & remote hosts!)
-rex open "loupe://open?block=$REX_BLOCK&path=report.html"
+# macOS: open a file relative to the current Rex terminal block
+open "loupe://open?block=$REX_BLOCK&path=report.html"
 
-# Open a source file in a specific mode and jump straight to line 42
-rex open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=source&line=42"
+# macOS: jump straight to line 42 in source mode
+open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=source&line=42"
+
+# Windows (PowerShell): open a file relative to the current Rex terminal block
+Start-Process "loupe://open?block=$env:REX_BLOCK&path=report.html"
 
 # Open an absolute path on an explicit remote Rex host in split Markdown view
-rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"
+open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"
 ```
 
 Supported `loupe://open` (or `loupe://file`) query parameters:
@@ -125,7 +128,7 @@ Teach **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Antigravity**, **Gemin
   - **Claude Code `SessionStart` Hook** (`~/.claude/settings.json`) — injects a tiny ~35-token `loupe://` reminder **only** when `$REX_BLOCK` is set (zero token overhead outside Rex), preserving all existing settings and hooks.
 - **CLI setup:** Run `loupe skill setup` (or `--target claude|codex|opencode|pi|gemini|copilot|antigravity|agents|all`) to install the embedded `loupe` skill (`loupe skill status` to check, `loupe skill remove` to uninstall, `loupe skill print` to inspect it).
 
-Once enabled, agents print clickable `loupe://` links when listing files or referencing lines, and invoke `rex open "loupe://open?block=$REX_BLOCK&path=..."` directly when creating or previewing visual artifacts.
+Once enabled, agents print clickable `loupe://` links when listing files or referencing lines, and launch `loupe://open?block=$REX_BLOCK&path=...` via the OS URL handler (`open` / `Start-Process` / `xdg-open`) directly when creating or previewing visual artifacts.
 
 ### Local CLI Usage
 

@@ -873,11 +873,7 @@ export function SettingsModal({
                       <code className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[11.5px] text-[var(--text-heading)]">
                         loupe://
                       </code>{" "}
-                      links or open generated files directly with{" "}
-                      <code className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[11.5px] text-[var(--text-heading)]">
-                        rex open
-                      </code>
-                      .
+                      links and open generated files directly via the OS deep-link handler.
                     </div>
                   </div>
 

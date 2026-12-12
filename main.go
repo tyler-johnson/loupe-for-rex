@@ -31,6 +31,14 @@ func main() {
 
 	cliFlags := parseCLIFlags(os.Args[1:])
 
+	// Before launching Wails / SingleInstance, forward matching `loupe://` deep links to any
+	// running isolated `--session` window so they route directly without touching main Loupe.
+	if !cliFlags.Demo && cliFlags.SessionFilter == "" {
+		if tryForwardCLIArgsToIsolatedSession(os.Args[1:]) {
+			return
+		}
+	}
+
 	var demoBackend *DemoBackend
 	if cliFlags.Demo {
 		var err error
@@ -135,6 +143,9 @@ func main() {
 			return
 		}
 		if rawURL := event.Context().URL(); rawURL != "" {
+			if !isolatedSession && demoBackend == nil && tryForwardURLToIsolatedSession(rawURL) {
+				return
+			}
 			deepLinkService.handleURL(rawURL, "", "", "")
 		}
 	})
@@ -167,7 +178,33 @@ func main() {
 	)
 	deepLinkService.setMainWindow(mainWindow)
 
-	if err := app.Run(); err != nil {
+	var ipcServer *sessionIPCServer
+	if isolatedSession && demoBackend == nil {
+		var err error
+		ipcServer, err = startSessionIPCServer(
+			cliFlags.SessionFilter,
+			func(req OpenTargetRequest) bool {
+				if req.Host != "" {
+					return false
+				}
+				return rexService.MatchesIsolatedTarget(req.BlockID, req.SessionID)
+			},
+			func(rawURL string) {
+				deepLinkService.HandleURL(rawURL)
+			},
+		)
+		if err != nil {
+			log.Printf("loupe: warning: failed to start isolated session IPC server: %v", err)
+		} else {
+			defer ipcServer.Close()
+		}
+	}
+
+	err := app.Run()
+	if ipcServer != nil {
+		ipcServer.Close()
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }

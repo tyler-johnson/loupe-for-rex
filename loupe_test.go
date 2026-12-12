@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1700,6 +1701,18 @@ func TestAgentSnippetsNonEmpty(t *testing.T) {
 	if strings.TrimSpace(snips.RexOpenExample) == "" || !strings.Contains(snips.RexOpenExample, "loupe://open") {
 		t.Fatalf("unexpected RexOpenExample snippet: %q", snips.RexOpenExample)
 	}
+	if strings.Contains(snips.RexOpenExample, `rex open "loupe://`) {
+		t.Fatalf("RexOpenExample must not use rex open for loupe:// URLs: %q", snips.RexOpenExample)
+	}
+	if got := loupeOpenExampleForOS("windows"); !strings.Contains(got, "Start-Process") || !strings.Contains(got, "loupe://open") {
+		t.Fatalf("unexpected windows open example: %q", got)
+	}
+	if got := loupeOpenExampleForOS("darwin"); !strings.HasPrefix(got, `open "loupe://open`) {
+		t.Fatalf("unexpected darwin open example: %q", got)
+	}
+	if got := loupeOpenExampleForOS("linux"); !strings.HasPrefix(got, `xdg-open "loupe://open`) {
+		t.Fatalf("unexpected linux open example: %q", got)
+	}
 	if strings.TrimSpace(snips.ClaudeHookJson) == "" || !strings.Contains(snips.ClaudeHookJson, loupeSessionHookScriptMarker) {
 		t.Fatalf("unexpected ClaudeHookJson snippet: %q", snips.ClaudeHookJson)
 	}
@@ -1844,8 +1857,14 @@ func TestClaudeSessionHookScriptLifecycleAndExecution(t *testing.T) {
 	if got := loupeSessionHookCommandForPath("/Users/alice/.claude/hooks/loupe-session-start.sh", "darwin"); got != `sh "/Users/alice/.claude/hooks/loupe-session-start.sh"` {
 		t.Fatalf("unexpected Unix hook command: %q", got)
 	}
-	if shScript := loupeSessionHookScriptContentForOS("darwin"); !strings.HasPrefix(shScript, "#!/bin/sh\n") || !strings.Contains(shScript, "loupe://open?block=%s&path=<rel-path>") {
+	if shScript := loupeSessionHookScriptContentForOS("darwin"); !strings.HasPrefix(shScript, "#!/bin/sh\n") ||
+		!strings.Contains(shScript, `open "loupe://open?block=%s&path=<rel-path>"`) ||
+		!strings.Contains(shScript, `xdg-open "loupe://open?block=%s&path=<rel-path>"`) ||
+		strings.Contains(shScript, `rex open "loupe://`) {
 		t.Fatalf("unexpected Unix hook script:\n%s", shScript)
+	}
+	if linuxScript := loupeSessionHookScriptContentForOS("linux"); !strings.Contains(linuxScript, `xdg-open "loupe://open?block=%s&path=<rel-path>"`) {
+		t.Fatalf("unexpected Linux hook script:\n%s", linuxScript)
 	}
 
 	// 5. Execute the generated .ps1 script on Windows with powershell.exe and verify stdout.
@@ -1869,12 +1888,15 @@ func TestClaudeSessionHookScriptLifecycleAndExecution(t *testing.T) {
 			return string(out)
 		}
 
-		withBlock := runPSHook("block:test-abc")
-		if !strings.Contains(withBlock, "loupe://open?block=block:test-abc&path=") {
-			t.Fatalf("expected stdout to contain loupe://open?block=block:test-abc&path=, got:\n%s", withBlock)
+		withBlock := runPSHook("block:test-123")
+		if !strings.Contains(withBlock, "loupe://open?block=block:test-123&path=") {
+			t.Fatalf("expected stdout to contain loupe://open?block=block:test-123&path=, got:\n%s", withBlock)
 		}
-		if !strings.Contains(withBlock, `rex open "loupe://open?block=block:test-abc&path=<rel-path>"`) {
-			t.Fatalf("expected stdout to contain quoted rex open command, got:\n%s", withBlock)
+		if !strings.Contains(withBlock, `powershell -NoProfile -Command "Start-Process 'loupe://open?block=block:test-123&path=<rel-path>'"`) {
+			t.Fatalf("expected stdout to contain Start-Process launch command, got:\n%s", withBlock)
+		}
+		if strings.Contains(withBlock, `rex open "loupe://`) {
+			t.Fatalf("expected stdout NOT to mention rex open \"loupe://, got:\n%s", withBlock)
 		}
 
 		withoutBlock := runPSHook("")
@@ -3377,5 +3399,134 @@ func TestSkillTargetAliasesAndClaudeConfigDirOverride(t *testing.T) {
 	envSvc.homeDirFn = func() (string, error) { return overrideHome, nil }
 	if got := envSvc.GetStatus().ClaudeSkillPath; got != filepath.Join(envClaude, "skills", "loupe", "SKILL.md") {
 		t.Fatalf("NewAgentIntegrationService did not honor CLAUDE_CONFIG_DIR: got %q", got)
+	}
+}
+
+func TestIsolatedSessionLoopbackIPC(t *testing.T) {
+	listenersDir := filepath.Join(t.TempDir(), "session-listeners")
+
+	// Set up a RexService configured for an isolated session with a cached local session & block.
+	rexSvc := NewRexService(NewRootRegistry(), nil, nil)
+	rexSvc.SetSessionFilter("sess:promo-1", true)
+	rexSvc.mu.Lock()
+	rexSvc.state.Sessions = []RexSession{
+		{
+			Host:      "",
+			SessionID: "sess:promo-1",
+			Label:     "promo-demo",
+			Blocks: []RexBlock{
+				{BlockID: "block:promo-a", CWD: t.TempDir()},
+			},
+		},
+	}
+	rexSvc.mu.Unlock()
+
+	if !rexSvc.MatchesIsolatedTarget("block:promo-a", "") {
+		t.Fatal("expected MatchesIsolatedTarget to match tracked block in isolated session")
+	}
+	if !rexSvc.MatchesIsolatedTarget("", "sess:promo-1") {
+		t.Fatal("expected MatchesIsolatedTarget to match isolated session ID")
+	}
+	if rexSvc.MatchesIsolatedTarget("block:other-99", "") {
+		t.Fatal("expected MatchesIsolatedTarget not to match unrelated block")
+	}
+	if rexSvc.MatchesIsolatedTarget("", "") {
+		t.Fatal("expected MatchesIsolatedTarget not to match empty block and session")
+	}
+
+	var received []string
+	srv, err := startSessionIPCServerInDir(
+		listenersDir,
+		424242,
+		"sess:promo-1",
+		func(req OpenTargetRequest) bool {
+			if req.Host != "" {
+				return false
+			}
+			return rexSvc.MatchesIsolatedTarget(req.BlockID, req.SessionID)
+		},
+		func(rawURL string) {
+			received = append(received, rawURL)
+		},
+	)
+	if err != nil {
+		t.Fatalf("startSessionIPCServerInDir failed: %v", err)
+	}
+	defer srv.Close()
+
+	if !fileExists(srv.descPath) {
+		t.Fatalf("expected descriptor file %s to exist", srv.descPath)
+	}
+
+	// 1. Matching URL forwards (200 OK), returns true, and triggers callback.
+	matchURL := "loupe://open?block=block:promo-a&path=report.html&line=12"
+	if !tryForwardURLToIsolatedSessionInDir(listenersDir, matchURL) {
+		t.Fatalf("expected matching URL %q to forward to isolated listener", matchURL)
+	}
+	if len(received) != 1 || received[0] != matchURL {
+		t.Fatalf("expected callback with %q, got %v", matchURL, received)
+	}
+
+	// 2. Non-matching URL returns false (204 No Content) and does NOT trigger callback.
+	nonMatchURL := "loupe://open?block=block:other-session&path=README.md"
+	if tryForwardURLToIsolatedSessionInDir(listenersDir, nonMatchURL) {
+		t.Fatalf("expected non-matching URL %q not to be claimed", nonMatchURL)
+	}
+	if len(received) != 1 {
+		t.Fatalf("expected callback not to run for non-matching URL, got %v", received)
+	}
+
+	// 3. Invalid token returns 403 Forbidden and does NOT trigger callback.
+	badStatus, dialFailed, err := postToSessionIPCListener(sessionIPCDescriptor{
+		PID:   424242,
+		Port:  srv.port,
+		Token: "wrong-token",
+	}, matchURL)
+	if err != nil || dialFailed {
+		t.Fatalf("unexpected transport error on bad token request: err=%v dialFailed=%v", err, dialFailed)
+	}
+	if badStatus != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for invalid token, got %d", badStatus)
+	}
+	if len(received) != 1 {
+		t.Fatalf("expected callback not to run for invalid token, got %v", received)
+	}
+
+	// 4. Dead/unreachable stale descriptor file is cleaned up automatically.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := deadLn.Addr().(*net.TCPAddr).Port
+	_ = deadLn.Close()
+
+	stalePath := filepath.Join(listenersDir, "999999.json")
+	staleBytes, err := json.Marshal(sessionIPCDescriptor{
+		PID:           999999,
+		Port:          deadPort,
+		Token:         "dead-token",
+		SessionFilter: "sess:dead",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stalePath, staleBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if tryForwardURLToIsolatedSessionInDir(listenersDir, nonMatchURL) {
+		t.Fatalf("expected non-matching URL still not to be claimed with stale descriptor present")
+	}
+	if fileExists(stalePath) {
+		t.Fatalf("expected stale unreachable descriptor %s to be deleted automatically", stalePath)
+	}
+	if !fileExists(srv.descPath) {
+		t.Fatalf("expected live descriptor %s to remain intact", srv.descPath)
+	}
+
+	// 5. Closing the server removes its descriptor cleanly.
+	srv.Close()
+	if fileExists(srv.descPath) {
+		t.Fatalf("expected live descriptor %s to be removed on Close()", srv.descPath)
 	}
 }

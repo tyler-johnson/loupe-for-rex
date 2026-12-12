@@ -271,12 +271,20 @@ func (ss *SettingsService) ResetSettings() (AppSettings, error) {
 	return ss.SaveSettings(def)
 }
 
-func settingsFilePath() string {
+func appConfigDir() string {
 	cfgDir, err := os.UserConfigDir()
 	if err != nil || cfgDir == "" {
 		return ""
 	}
-	return filepath.Join(cfgDir, "loupe", "settings.json")
+	return filepath.Join(cfgDir, "loupe")
+}
+
+func settingsFilePath() string {
+	dir := appConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "settings.json")
 }
 
 func unmarshalSettingsJSON(raw []byte) (AppSettings, error) {

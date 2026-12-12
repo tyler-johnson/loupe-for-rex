@@ -673,7 +673,7 @@ const demoArchitectureMD = `# API Gateway — Edge Routing & Observability
 Zero-copy HTTP/2 edge gateway handling token verification, adaptive rate limiting, and upstream connection pooling across regional PoPs.
 
 > [!NOTE]
-> Launch live artifacts directly from any Rex terminal pane with ` + "`rex open`" + ` — Loupe for Rex resolves ` + "`$REX_BLOCK`" + ` automatically across both local and remote sessions.
+> Launch live artifacts directly from any Rex terminal pane with ` + "`loupe://`" + ` deep links — Loupe for Rex resolves ` + "`$REX_BLOCK`" + ` automatically across both local and remote sessions.
 
 ## Endpoint Latency Budget
 
@@ -705,8 +705,8 @@ router.Handle("POST /v2/tokens/verify", authHandler)
 ## Open Reports from Rex
 
 ` + "```bash" + `
-# Open the interactive HTML benchmark dashboard straight from your agent pane
-rex open "loupe://open?block=$REX_BLOCK&path=benchmark-report.html"
+# macOS / Linux (xdg-open) — on Windows PowerShell use: Start-Process "loupe://..."
+open "loupe://open?block=$REX_BLOCK&path=benchmark-report.html"
 ` + "```" + `
 `
 

@@ -237,7 +237,7 @@ func loupeSessionHookScriptContentForOS(goos string) string {
 			"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
 			"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
 			"$b = $env:REX_BLOCK",
-			`$msg = "Loupe for Rex is active (Rex block $b). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=$b&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly with: rex open ` + "`" + `"loupe://open?block=$b&path=<rel-path>` + "`" + `" (optional &line=N&mode=preview|split|source)."`,
+			`$msg = "Loupe for Rex is active (Rex block $b). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=$b&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly in Loupe for Rex using: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source; do NOT use rex open for loupe:// URLs)."`,
 			"Write-Output $msg",
 		}, "\n") + "\n"
 	}
@@ -245,7 +245,11 @@ func loupeSessionHookScriptContentForOS(goos string) string {
 		"#!/bin/sh",
 		"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
 		`[ -n "$REX_BLOCK" ] || exit 0`,
-		`printf 'Loupe for Rex is active (Rex block %s). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=%s&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %%20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly with: rex open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+		`if [ "$(uname -s)" = "Darwin" ]; then`,
+		`  printf 'Loupe for Rex is active (Rex block %s). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=%s&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %%20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly in Loupe for Rex using: open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source; do NOT use rex open for loupe:// URLs).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+		`else`,
+		`  printf 'Loupe for Rex is active (Rex block %s). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=%s&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %%20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly in Loupe for Rex using: xdg-open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source; do NOT use rex open for loupe:// URLs).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+		`fi`,
 	}, "\n") + "\n"
 }
 
@@ -732,6 +736,17 @@ func buildAgentSnippets(homeDir string) AgentSnippets {
 	return buildAgentSnippetsInDir(resolveClaudeConfigDir(homeDir, ""))
 }
 
+func loupeOpenExampleForOS(goos string) string {
+	switch goos {
+	case "windows":
+		return `Start-Process "loupe://open?block=$env:REX_BLOCK&path=report.html&line=42"`
+	case "darwin":
+		return `open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"`
+	default:
+		return `xdg-open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"`
+	}
+}
+
 func buildAgentSnippetsInDir(claudeDir string) AgentSnippets {
 	hookObj := map[string]any{
 		"hooks": map[string]any{
@@ -745,11 +760,11 @@ func buildAgentSnippetsInDir(claudeDir string) AgentSnippets {
 	return AgentSnippets{
 		SkillMarkdown: skillMarkdownContent(),
 		SessionContextPrompt: strings.Join([]string{
-			`When working inside Rex ($REX_BLOCK set), open generated visual artifacts (HTML, Markdown, PDF, images, media) in Loupe for Rex via ` + "`rex open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` (optional ` + "`&line=N&mode=preview|split|source`" + `).`,
+			`When working inside Rex ($REX_BLOCK set), open generated visual artifacts (HTML, Markdown, PDF, images, media) directly in Loupe for Rex via the OS URL handler (` + "`open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on macOS, ` + "`powershell -NoProfile -Command \"Start-Process 'loupe://open?block=$REX_BLOCK&path=<path>'\"`" + ` on Windows, or ` + "`xdg-open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on Linux; optional ` + "`&line=N&mode=preview|split|source`" + `; do not use ` + "`rex open`" + ` for ` + "`loupe://`" + ` URLs).`,
 			`When listing multiple files or referencing code inline, print clickable ` + "`loupe://open?block=$REX_BLOCK&path=<path>&line=N`" + ` URLs (forward slashes, ` + "`%20`" + ` for spaces).`,
 		}, "\n"),
 		ClaudeHookJson: strings.TrimRight(string(hookJSON), "\r\n"),
-		RexOpenExample: `rex open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"`,
+		RexOpenExample: loupeOpenExampleForOS(runtime.GOOS),
 	}
 }
 

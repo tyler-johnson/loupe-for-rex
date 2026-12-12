@@ -279,12 +279,12 @@
                         <div><span class="ln">4</span><span class="syn-t">and remote Rex workspaces over</span></div>
                         <div><span class="ln">5</span><span class="syn-k">/__local__/&lt;root-id&gt;/...</span></div>
                         <div><span class="ln">6</span></div>
-                        <div><span class="ln">7</span><span class="syn-c">&gt; [!NOTE] Deep-linked via rex open</span></div>
+                        <div><span class="ln">7</span><span class="syn-c">&gt; [!NOTE] Deep-linked via loupe://</span></div>
                       </div>
                       <div class="mock-preview-pane">
                         <div class="mock-md-h1">Request Pipeline</div>
                         <div class="mock-md-p">Zero-copy middleware streams local and remote Rex workspaces directly into native WebView2.</div>
-                        <div class="mock-md-callout">Deep-linked from Claude Code via <code>rex open</code></div>
+                        <div class="mock-md-callout">Deep-linked from Claude Code via <code>loupe://</code></div>
                       </div>
                     </div>
                     <div class="mock-statusbar">
@@ -521,24 +521,24 @@
                     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
                   </svg>
                 </div>
-                <span class="bento-pill">loupe:// + rex open</span>
+                <span class="bento-pill">loupe:// Deep Links</span>
               </div>
               <h3>Open Files Straight from AI Agents — Local &amp; Remote</h3>
               <p>
                 Loupe registers the <code>loupe://</code> URL scheme and runs as a single instance.
-                Your AI agent or shell runs <code>rex open</code> from <strong>either a local pane or a remote Rex host</strong>
-                with zero remote software installed — Loupe resolves <code>$REX_BLOCK</code>, opens the tab, and jumps straight to the line.
+                Your AI agent or shell opens <code>loupe://</code> deep links directly via the OS handler — or prints clickable links from <strong>any local or remote Rex pane</strong>
+                with zero remote software installed. Loupe resolves <code>$REX_BLOCK</code>, opens the tab, and jumps straight to the line.
               </p>
             </div>
             <div class="bento-agent-code">
               <div class="code-box">
                 <div class="code-box-header">
                   <span class="code-box-dots"><i></i><i></i><i></i></span>
-                  <span class="code-box-title">rex shell · local or remote host</span>
+                  <span class="code-box-title">agent shell · OS loupe:// handler</span>
                   <button
                     type="button"
                     class="copy-btn"
-                    data-copy='rex open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"'
+                    data-copy='open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"'
                   >
                     <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
@@ -547,7 +547,7 @@
                     <span>Copy</span>
                   </button>
                 </div>
-                <pre><code><span class="tok-prompt">$</span> <span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html&amp;line=42"</span></code></pre>
+                <pre><code><span class="tok-prompt">$</span> <span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html&amp;line=42"</span></code></pre>
               </div>
               <div class="agent-chips">
                 <span class="chip">Single-instance focus</span>
@@ -806,18 +806,18 @@
           <div class="cli-panel active" data-cli-panel="deeplinks">
             <div class="code-box">
               <div class="code-box-header">
-                <span class="code-box-title">bash · works from local &amp; remote Rex panes</span>
+                <span class="code-box-title">macOS / Windows / Linux · loupe:// deep links</span>
                 <button
                   type="button"
                   class="copy-btn"
-                  data-copy='# Open a file relative to the current Rex terminal block (local or remote!)
-rex open "loupe://open?block=$REX_BLOCK&path=report.html"
+                  data-copy='# macOS: open a file relative to the current Rex terminal block
+open "loupe://open?block=$REX_BLOCK&path=report.html"
 
-# Jump directly to line 42 in source mode
-rex open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=source&line=42"
+# Windows (PowerShell): jump directly to line 42 in source mode
+Start-Process "loupe://open?block=$env:REX_BLOCK&path=src/app.ts&mode=source&line=42"
 
 # Open a file on a specific remote Rex host in split Markdown view
-rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"'
+open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"'
                 >
                   <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
@@ -826,14 +826,14 @@ rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=sp
                   <span>Copy</span>
                 </button>
               </div>
-              <pre><code><span class="tok-comment"># Open a file relative to the current Rex terminal block (local or remote!)</span>
-<span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html"</span>
+              <pre><code><span class="tok-comment"># macOS: open a file relative to the current Rex terminal block</span>
+<span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html"</span>
 
-<span class="tok-comment"># Jump directly to line 42 in source mode</span>
-<span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=source&amp;line=42"</span>
+<span class="tok-comment"># Windows (PowerShell): jump directly to line 42 in source mode</span>
+<span class="tok-cmd">Start-Process</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$env:REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=source&amp;line=42"</span>
 
 <span class="tok-comment"># Open a file on a specific remote Rex host in split Markdown view</span>
-<span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?host=workstation&amp;path=/home/dev/project/README.md&amp;mode=split"</span></code></pre>
+<span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?host=workstation&amp;path=/home/dev/project/README.md&amp;mode=split"</span></code></pre>
             </div>
             <div class="param-strip">
               <span><code>path</code> file path</span>

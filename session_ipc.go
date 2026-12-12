@@ -1,0 +1,331 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+type sessionIPCDescriptor struct {
+	PID           int    `json:"pid"`
+	Port          int    `json:"port"`
+	Token         string `json:"token"`
+	SessionFilter string `json:"sessionFilter"`
+}
+
+type sessionIPCOpenRequest struct {
+	Token string `json:"token"`
+	URL   string `json:"url"`
+}
+
+type sessionIPCServer struct {
+	descPath   string
+	port       int
+	token      string
+	httpServer *http.Server
+	closeOnce  sync.Once
+}
+
+func sessionListenersDir() string {
+	dir := appConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "session-listeners")
+}
+
+func generateSessionIPCToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func startSessionIPCServer(
+	sessionFilter string,
+	matches func(OpenTargetRequest) bool,
+	onOpen func(rawURL string),
+) (*sessionIPCServer, error) {
+	return startSessionIPCServerInDir(sessionListenersDir(), os.Getpid(), sessionFilter, matches, onOpen)
+}
+
+func startSessionIPCServerInDir(
+	dir string,
+	pid int,
+	sessionFilter string,
+	matches func(OpenTargetRequest) bool,
+	onOpen func(rawURL string),
+) (*sessionIPCServer, error) {
+	if strings.TrimSpace(dir) == "" {
+		return nil, errors.New("session listeners directory is unavailable")
+	}
+	token, err := generateSessionIPCToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate session IPC token: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen on loopback: %w", err)
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.Port <= 0 {
+		_ = ln.Close()
+		return nil, errors.New("failed to determine bound loopback port")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		defer r.Body.Close()
+
+		body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		var payload sessionIPCOpenRequest
+		if err := json.Unmarshal(body, &payload); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if subtle.ConstantTimeCompare([]byte(payload.Token), []byte(token)) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
+		rawURL := strings.TrimSpace(payload.URL)
+		req, err := ParseLoupeURL(rawURL)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if matches == nil || !matches(req) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		if onOpen != nil {
+			onOpen(rawURL)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	httpSrv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 2 * time.Second,
+	}
+
+	desc := sessionIPCDescriptor{
+		PID:           pid,
+		Port:          tcpAddr.Port,
+		Token:         token,
+		SessionFilter: strings.TrimSpace(sessionFilter),
+	}
+	descBytes, err := json.Marshal(desc)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("marshal session IPC descriptor: %w", err)
+	}
+
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("create session listeners dir: %w", err)
+	}
+
+	descPath := filepath.Join(dir, fmt.Sprintf("%d.json", pid))
+	if err := atomicWriteFile(descPath, descBytes, 0600); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("write session IPC descriptor: %w", err)
+	}
+
+	srv := &sessionIPCServer{
+		descPath:   descPath,
+		port:       tcpAddr.Port,
+		token:      token,
+		httpServer: httpSrv,
+	}
+
+	go func() {
+		_ = httpSrv.Serve(ln)
+	}()
+
+	return srv, nil
+}
+
+func (s *sessionIPCServer) Close() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		if s.descPath != "" {
+			_ = os.Remove(s.descPath)
+		}
+		if s.httpServer != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = s.httpServer.Shutdown(ctx)
+			cancel()
+		}
+	})
+}
+
+func tryForwardURLToIsolatedSession(rawURL string) bool {
+	return tryForwardURLToIsolatedSessionInDir(sessionListenersDir(), rawURL)
+}
+
+func tryForwardURLToIsolatedSessionInDir(dir string, rawURL string) bool {
+	trimmedURL := strings.TrimSpace(rawURL)
+	if trimmedURL == "" || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	if _, err := ParseLoupeURL(trimmedURL); err != nil {
+		return false
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			continue
+		}
+
+		fullPath := filepath.Join(dir, name)
+		raw, err := os.ReadFile(fullPath)
+		if err != nil {
+			continue
+		}
+		var desc sessionIPCDescriptor
+		if err := json.Unmarshal(raw, &desc); err != nil {
+			continue
+		}
+		if desc.Port <= 0 || desc.Port > 65535 || strings.TrimSpace(desc.Token) == "" {
+			continue
+		}
+
+		statusCode, dialFailed, err := postToSessionIPCListener(desc, trimmedURL)
+		if err != nil {
+			if dialFailed {
+				_ = os.Remove(fullPath)
+			}
+			continue
+		}
+		if statusCode == http.StatusOK {
+			return true
+		}
+	}
+	return false
+}
+
+func postToSessionIPCListener(desc sessionIPCDescriptor, rawURL string) (statusCode int, dialFailed bool, err error) {
+	bodyBytes, err := json.Marshal(sessionIPCOpenRequest{
+		Token: desc.Token,
+		URL:   rawURL,
+	})
+	if err != nil {
+		return 0, false, err
+	}
+
+	dialer := &net.Dialer{Timeout: 350 * time.Millisecond}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, dErr := dialer.DialContext(ctx, network, addr)
+			if dErr != nil {
+				dialFailed = true
+			}
+			return conn, dErr
+		},
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   2 * time.Second,
+	}
+
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/open", desc.Port)
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return 0, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, dialFailed, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, false, nil
+}
+
+func extractLoupeURLArgs(args []string) (urls []string, hasOtherPositional bool) {
+	afterDashDash := false
+	for i := 0; i < len(args); i++ {
+		trimmed := strings.TrimSpace(args[i])
+		if trimmed == "" {
+			continue
+		}
+		if !afterDashDash {
+			if trimmed == "--" {
+				afterDashDash = true
+				continue
+			}
+			if isCLIFlagWithValue(trimmed) {
+				if i+1 < len(args) && !strings.HasPrefix(strings.TrimSpace(args[i+1]), "-") {
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "-") {
+				continue
+			}
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "loupe://") {
+			urls = append(urls, trimmed)
+		} else {
+			hasOtherPositional = true
+		}
+	}
+	return urls, hasOtherPositional
+}
+
+func tryForwardCLIArgsToIsolatedSession(args []string) bool {
+	urls, hasOther := extractLoupeURLArgs(args)
+	if len(urls) == 0 || hasOther {
+		return false
+	}
+	forwardedAll := true
+	for _, u := range urls {
+		if !tryForwardURLToIsolatedSession(u) {
+			forwardedAll = false
+		}
+	}
+	return forwardedAll
+}

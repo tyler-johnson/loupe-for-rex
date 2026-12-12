@@ -423,4 +423,4 @@ Write-Host ("  Rex Window    : 0x{0:X}" -f $newRexHwnd)
 Write-Host ("  Loupe PID     : {0}" -f $loupeProc.Id)
 Write-Host ("  Cleanup       : rex kill {0}" -f $sessionId) -ForegroundColor Yellow
 Write-Host ""
-Write-Host "Tip: If another main Loupe for Rex window is already open, close it (or click loupe:// links directly inside Rex) so 'rex open' routes straight to this promo Loupe window." -ForegroundColor DarkGray
+Write-Host "Tip: Matching loupe:// deep links for this promo session route automatically to this isolated Loupe window — even if another main Loupe window is open." -ForegroundColor DarkGray

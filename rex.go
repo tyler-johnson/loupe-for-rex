@@ -304,6 +304,62 @@ func (rs *RexService) isSessionAllowedLocked(host string, sessionID string) bool
 	return false
 }
 
+// MatchesIsolatedTarget reports whether a deep link targeting blockID and/or sessionID
+// belongs to this RexService's isolated --session filter.
+func (rs *RexService) MatchesIsolatedTarget(blockID, sessionID string) bool {
+	if rs == nil {
+		return false
+	}
+	targetBlock := strings.TrimSpace(blockID)
+	targetSession := strings.TrimSpace(sessionID)
+	if targetBlock == "" && targetSession == "" {
+		return false
+	}
+
+	checkCached := func() (matched bool, active bool) {
+		rs.mu.RLock()
+		defer rs.mu.RUnlock()
+		filter := strings.TrimSpace(rs.sessionFilter)
+		if filter == "" {
+			return false, false
+		}
+		if targetSession != "" && matchesSessionFilter(filter, targetSession, "") {
+			return true, true
+		}
+		for _, sess := range rs.state.Sessions {
+			if sess.Host != "" || !matchesSessionFilter(filter, sess.SessionID, sess.Label) {
+				continue
+			}
+			if targetSession != "" && sess.SessionID == targetSession {
+				return true, true
+			}
+			if targetBlock != "" {
+				for _, b := range sess.Blocks {
+					if b.BlockID == targetBlock {
+						return true, true
+					}
+				}
+			}
+		}
+		return false, true
+	}
+
+	matched, active := checkCached()
+	if !active || matched {
+		return matched
+	}
+
+	// Not found in cached state (e.g. newly created block or startup race): perform one
+	// quick bounded refresh before deciding.
+	if rs.isRunning() {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		rs.refreshInternal(ctx)
+		cancel()
+		matched, _ = checkCached()
+	}
+	return matched
+}
+
 // GetDemoPreset returns the active demo workspace preset, or nil in normal mode.
 func (rs *RexService) GetDemoPreset() *DemoPresetState {
 	rs.mu.RLock()

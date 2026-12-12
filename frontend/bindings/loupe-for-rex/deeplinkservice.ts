@@ -23,3 +23,10 @@ import * as $models from "./models.js";
 export function ConsumePendingOpenTargets(): $CancellablePromise<$models.OpenTargetRequest[] | null> {
     return $Call.ByID(149954188);
 }
+
+/**
+ * HandleURL parses and delivers a raw `loupe://` URL, focusing the main window.
+ */
+export function HandleURL(rawURL: string): $CancellablePromise<void> {
+    return $Call.ByID(2963303418, rawURL);
+}

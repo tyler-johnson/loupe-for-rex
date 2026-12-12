@@ -31,6 +31,14 @@ export function IsRemoteHostAllowed(host: string): $CancellablePromise<boolean> 
     return $Call.ByID(1922203846, host);
 }
 
+/**
+ * MatchesIsolatedTarget reports whether a deep link targeting blockID and/or sessionID
+ * belongs to this RexService's isolated --session filter.
+ */
+export function MatchesIsolatedTarget(blockID: string, sessionID: string): $CancellablePromise<boolean> {
+    return $Call.ByID(1956934989, blockID, sessionID);
+}
+
 export function Refresh(): $CancellablePromise<$models.RexState> {
     return $Call.ByID(1412850533);
 }
