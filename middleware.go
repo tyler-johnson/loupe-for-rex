@@ -278,7 +278,7 @@ func serveRemoteAsset(w http.ResponseWriter, r *http.Request, rex *RexService, r
 		return
 	}
 
-	if rex == nil || remoteCache == nil {
+	if rex == nil || (remoteCache == nil && rex.demo == nil) {
 		http.NotFound(w, r)
 		return
 	}
@@ -331,11 +331,28 @@ func serveRemoteAsset(w http.ResponseWriter, r *http.Request, rex *RexService, r
 		remotePath = joinRemotePath(remotePath, "index.html")
 	}
 
-	version := r.URL.Query().Get("v")
-	cachedPath, err := remoteCache.EnsureFetched(r.Context(), rex.GetRexBinary(), host, remotePath, false, version)
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	var cachedPath string
+	if rex.demo != nil {
+		localPath, ok := rex.demo.ResolveRemoteLocalPath(host, remotePath)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if st, statErr := os.Stat(localPath); statErr == nil && st.IsDir() {
+			indexPath := filepath.Join(localPath, "index.html")
+			if idxInfo, idxErr := os.Stat(indexPath); idxErr == nil && !idxInfo.IsDir() {
+				localPath = indexPath
+			}
+		}
+		cachedPath = localPath
+	} else {
+		version := r.URL.Query().Get("v")
+		var err error
+		cachedPath, err = remoteCache.EnsureFetched(r.Context(), rex.GetRexBinary(), host, remotePath, false, version)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
 	}
 
 	info, err := os.Stat(cachedPath)

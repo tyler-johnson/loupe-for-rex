@@ -28,6 +28,17 @@ func main() {
 		os.Exit(handleSkillCLI(os.Args[2:]))
 	}
 
+	cliFlags := parseCLIFlags(os.Args[1:])
+
+	var demoBackend *DemoBackend
+	if cliFlags.Demo {
+		var err error
+		demoBackend, err = NewDemoBackend(cliFlags.DemoPreset, cliFlags.DemoTheme)
+		if err != nil {
+			log.Fatalf("failed to initialize demo workspace: %v", err)
+		}
+	}
+
 	registry := NewRootRegistry()
 	remoteCache := NewRemoteCache()
 	watcherService := NewWatcherService()
@@ -36,6 +47,23 @@ func main() {
 	fileService := NewFileService(registry, watcherService, rexService, remoteCache, settingsService)
 	deepLinkService := NewDeepLinkService(rexService)
 	agentIntegrationService := NewAgentIntegrationService()
+
+	if demoBackend != nil {
+		settingsService.setDemo(demoBackend)
+		rexService.setDemo(demoBackend)
+		fileService.setDemo(demoBackend)
+		agentIntegrationService = newAgentIntegrationServiceWithHome(demoBackend.homeDir)
+	}
+
+	var singleInstance *application.SingleInstanceOptions
+	if demoBackend == nil {
+		singleInstance = &application.SingleInstanceOptions{
+			UniqueID: "dev.loupe.rex",
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				deepLinkService.handleSecondInstance(data)
+			},
+		}
+	}
 
 	app := application.New(application.Options{
 		Name:        "Loupe for Rex",
@@ -48,12 +76,7 @@ func main() {
 			application.NewService(deepLinkService),
 			application.NewService(agentIntegrationService),
 		},
-		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "dev.loupe.rex",
-			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				deepLinkService.handleSecondInstance(data)
-			},
-		},
+		SingleInstance: singleInstance,
 		Assets: application.AssetOptions{
 			Handler:        application.AssetFileServerFS(assets),
 			Middleware:     LocalAssetMiddleware(registry, rexService, remoteCache),
@@ -74,13 +97,15 @@ func main() {
 		deepLinkService.handleURL(rawURL, host, sessionID, blockID)
 	})
 
-	// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux).
-	_ = registerURLScheme()
+	if demoBackend == nil {
+		// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux).
+		_ = registerURLScheme()
 
-	// Queue any cold-start CLI arguments (`loupe path/to/file.md`, `loupe "loupe://..."`).
-	if len(os.Args) > 1 {
-		wd, _ := os.Getwd()
-		deepLinkService.enqueueColdStartArgs(os.Args[1:], wd)
+		// Queue any cold-start CLI arguments (`loupe path/to/file.md`, `loupe "loupe://..."`).
+		if len(os.Args) > 1 {
+			wd, _ := os.Getwd()
+			deepLinkService.enqueueColdStartArgs(os.Args[1:], wd)
+		}
 	}
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(event *application.ApplicationEvent) {
@@ -110,10 +135,15 @@ func main() {
 
 	configurePlatformMenu(app)
 
+	winWidth, winHeight := 1280, 820
+	if cliFlags.Width > 0 && cliFlags.Height > 0 {
+		winWidth, winHeight = cliFlags.Width, cliFlags.Height
+	}
+
 	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Loupe for Rex",
-		Width:            1280,
-		Height:           820,
+		Width:            winWidth,
+		Height:           winHeight,
 		MinWidth:         760,
 		MinHeight:        500,
 		Frameless:        runtime.GOOS == "windows",

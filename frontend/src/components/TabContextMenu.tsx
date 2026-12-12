@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ChevronRight,
   Copy,
@@ -12,6 +12,7 @@ import {
 import type { TabContextMenuState } from "../types";
 import { modKeyLabel } from "../lib/platform";
 import { DISMISS_MENUS_EVENT } from "../lib/editActions";
+import { computeCornerMenuPosition } from "./MenuPopup";
 
 interface TabContextMenuProps {
   menu: TabContextMenuState | null;
@@ -52,6 +53,12 @@ export function TabContextMenu({
 }: TabContextMenuProps) {
   const [rexSubOpen, setRexSubOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; ready: boolean }>({
+    left: 0,
+    top: 0,
+    ready: false,
+  });
 
   const clearCloseTimer = () => {
     if (closeTimerRef.current !== null) {
@@ -94,6 +101,15 @@ export function TabContextMenu({
     };
   }, [menu, onClose]);
 
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const rect = menuRef.current?.getBoundingClientRect();
+    const measuredW = rect?.width || 248;
+    const measuredH = rect?.height || 390;
+    const next = computeCornerMenuPosition(menu.x, menu.y, measuredW, measuredH, 6);
+    setPos({ left: next.left, top: next.top, ready: true });
+  }, [menu]);
+
   if (!menu) return null;
 
   const { tab, tabIndex, totalTabs, hasCleanTabs } = menu;
@@ -103,10 +119,7 @@ export function TabContextMenu({
   const mod = modKeyLabel(osName);
 
   const menuWidth = 248;
-  const menuHeight = 390;
-  const left = Math.min(menu.x, window.innerWidth - menuWidth - 12);
-  const top = Math.min(menu.y, window.innerHeight - menuHeight - 12);
-  const subMenuLeft = left + menuWidth + 195 > window.innerWidth;
+  const subMenuLeft = pos.left + menuWidth + 195 > window.innerWidth;
 
   const itemCls =
     "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded transition-colors cursor-pointer";
@@ -128,7 +141,12 @@ export function TabContextMenu({
       />
 
       <div
-        style={{ left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` }}
+        ref={menuRef}
+        style={{
+          left: `${pos.left}px`,
+          top: `${pos.top}px`,
+          visibility: pos.ready ? "visible" : "hidden",
+        }}
         onMouseDown={(e) => e.preventDefault()}
         onContextMenu={(e) => e.preventDefault()}
         className="fixed z-50 w-[248px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"

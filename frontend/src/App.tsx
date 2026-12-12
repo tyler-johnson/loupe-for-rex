@@ -11,6 +11,7 @@ import {
 import type {
   AppCommandEvent,
   AppSettings,
+  DemoPresetState,
   DirChangedEvent,
   FileChangedEvent,
   FileEntry,
@@ -41,7 +42,13 @@ import {
   WriteFile,
   WriteFileRemote,
 } from "../bindings/loupe-for-rex/fileservice";
-import { GetState, Refresh, SendToBlock, SetHiddenRemoteHosts } from "../bindings/loupe-for-rex/rexservice";
+import {
+  GetDemoPreset,
+  GetState,
+  Refresh,
+  SendToBlock,
+  SetHiddenRemoteHosts,
+} from "../bindings/loupe-for-rex/rexservice";
 import {
   GetSettings,
   ResetSettings,
@@ -76,7 +83,7 @@ import { ContextMenu } from "./components/ContextMenu";
 import { TabContextMenu } from "./components/TabContextMenu";
 import { QuickOpenModal } from "./components/QuickOpenModal";
 import { PromptModal } from "./components/PromptModal";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsCategory } from "./components/SettingsModal";
 import { CodeEditor } from "./components/viewers/CodeEditor";
 import { MarkdownViewer } from "./components/viewers/MarkdownViewer";
 import { HtmlPreview } from "./components/viewers/HtmlPreview";
@@ -161,6 +168,10 @@ export default function App() {
   const [selectedBlockKey, setSelectedBlockKey] = useState<string>("");
   const [quickOpenOpen, setQuickOpenOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory | undefined>(
+    undefined
+  );
+  const [demoPreset, setDemoPreset] = useState<DemoPresetState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [promptDialog, setPromptDialog] = useState<PromptDialogState | null>(null);
@@ -533,6 +544,16 @@ export default function App() {
     [loadDirectory]
   );
 
+  const expandDir = useCallback(
+    (host: string, dirPath: string, sessionId = "", blockId = "", osOverride?: string) => {
+      const key = scopedPathKey(host, dirPath, osOverride || osNameRef.current);
+      expandedDirMetaRef.current[key] = { host, path: dirPath, sessionId, blockId };
+      setExpandedDirs((prev) => ({ ...prev, [key]: true }));
+      void loadDirectory(host, dirPath, undefined, sessionId, blockId);
+    },
+    [loadDirectory]
+  );
+
   const openFile = useCallback(
     async (
       host: string,
@@ -737,6 +758,81 @@ export default function App() {
       offOpenTarget();
     };
   }, [handleOpenTarget]);
+
+  // Auto-configure tabs, expanded directories, and Settings tab when launched with --demo.
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([GetState().catch(() => null), GetDemoPreset().catch(() => null)]).then(
+      async ([st, preset]) => {
+        if (cancelled || !preset || !preset.active) return;
+
+        const effectiveOs = st?.os || osNameRef.current;
+        if (st?.os) {
+          osNameRef.current = st.os;
+        }
+        setDemoPreset(preset);
+
+        for (const dir of preset.expandedDirs ?? []) {
+          if (cancelled) return;
+          expandDir(dir.host || "", dir.path, dir.sessionId || "", dir.blockId || "", effectiveOs);
+        }
+
+        const tabSpecs = preset.tabs ?? [];
+        const openedKeys: string[] = [];
+        for (const spec of tabSpecs) {
+          if (cancelled) return;
+          const mode: ViewMode | undefined =
+            spec.viewMode === "preview" || spec.viewMode === "split" || spec.viewMode === "source"
+              ? spec.viewMode
+              : undefined;
+          openedKeys.push(scopedPathKey(spec.host || "", spec.path, effectiveOs));
+          await openFile(spec.host || "", spec.path, spec.rootPath || "", false, { mode });
+        }
+
+        if (!cancelled && openedKeys.length > 0) {
+          const targetIdx =
+            preset.activeTabIndex >= 0 && preset.activeTabIndex < openedKeys.length
+              ? preset.activeTabIndex
+              : 0;
+          setActiveTabId(openedKeys[targetIdx]);
+        }
+
+        if (
+          !cancelled &&
+          (preset.openSettingsTab === "editor" ||
+            preset.openSettingsTab === "appearance" ||
+            preset.openSettingsTab === "viewers" ||
+            preset.openSettingsTab === "rex")
+        ) {
+          setSettingsInitialTab(preset.openSettingsTab);
+          setSettingsOpen(true);
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [expandDir, openFile]);
+
+  const formatStatusBarPath = useCallback(
+    (filePath: string, host: string) => {
+      if (!demoPreset?.active || host || !demoPreset.localRootPath || !demoPreset.displayLocalRoot) {
+        return filePath;
+      }
+      const normRoot = normalizePathKey(demoPreset.localRootPath, rexState.os);
+      const normPath = normalizePathKey(filePath, rexState.os);
+      if (normPath === normRoot) {
+        return demoPreset.displayLocalRoot;
+      }
+      if (normPath.startsWith(normRoot + "\\") || normPath.startsWith(normRoot + "/")) {
+        const suffix = filePath.slice(demoPreset.localRootPath.length);
+        return demoPreset.displayLocalRoot + suffix;
+      }
+      return filePath;
+    },
+    [demoPreset, rexState.os]
+  );
 
   const closeTab = useCallback((tabId: string) => {
     const closing = tabsRef.current.find((t) => t.id === tabId);
@@ -1781,6 +1877,7 @@ export default function App() {
         onQuickSendActiveFile={() =>
           activeTab && void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath)
         }
+        formatDisplayPath={formatStatusBarPath}
       />
 
       {/* Custom VS Code-style Context Menu (with iframe click-shield & window blur auto-dismiss) */}
@@ -1837,9 +1934,13 @@ export default function App() {
       {/* Settings (Mod+,) */}
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         settings={settings}
         rexHosts={rexState.hosts ?? []}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialTab(undefined);
+        }}
         onUpdate={updateSettings}
         onToggleRemoteHost={handleToggleRemoteHost}
         onReset={handleResetSettings}

@@ -19,8 +19,46 @@ Both the **GitHub Pages landing site** (`site/index.html`) and **`README.md`** a
 | `remote-rex-windows.png` | Windows | `1600×1000` | Expanded **remote Rex host** in the sidebar with the right-click context menu open showing **Send to Rex** (`@relative/path`, `relative/path`, `absolute/path`). |
 | `themes-settings-macos.png` | macOS | `1600×1000` | **Settings modal** open over a colorful theme (e.g., **Catppuccin Mocha** or **Tokyo Night**) showing the 9 built-in theme swatches and editor preferences. |
 
+## Capturing with `--demo` Mode (Windows & macOS)
+
+Loupe for Rex includes a self-contained **`--demo`** mode that creates an isolated temporary workspace with sanitized local (`api-gateway`) and remote (`build-box` / `/srv/gpu-train`) Rex sessions, rich sample files, and automatic preset layout — without running `rex`, modifying your settings/pinned folders, or colliding with an already-open Loupe window.
+
+Supported flags:
+- `--demo` (or `LOUPE_DEMO=1`): enables isolated demo mode and cleans up the temp workspace on exit.
+- `--size <W>x<H>`: sets the exact initial window size (e.g. `1600x920` or `1600x1000`).
+- `--demo-preset <hero|markdown|html|remote|settings>`: selects the pre-opened tabs, expanded tree, and modal state (default: `hero`).
+- `--demo-theme <themeId>`: overrides the preset theme (`dark`, `tokyo-night`, `catppuccin-mocha`, `nord`, `gruvbox-dark`, `rose-pine`, `light`, `solarized-light`).
+
+### Windows (PowerShell)
+
+```powershell
+# 1. hero-windows.png (Obsidian Dark · local + remote sessions · Markdown split + tabs)
+.\bin\loupe.exe --demo --size 1600x920 --demo-preset hero
+
+# 2. markdown-split-windows.png (Markdown Split view with GFM table, checklist, callout & code)
+.\bin\loupe.exe --demo --size 1600x1000 --demo-preset markdown
+
+# 3. remote-rex-windows.png (Expanded build-box remote host; right-click eval_metrics.py for Send to Rex menu)
+.\bin\loupe.exe --demo --size 1600x1000 --demo-preset remote
+```
+
+### macOS (Terminal)
+
+```bash
+# 4. hero-macos.png (Obsidian Dark · native traffic lights · local + remote sessions)
+open -n -a "Loupe for Rex" --args --demo --size 1600x920 --demo-preset hero
+
+# 5. html-browser-macos.png (Interactive HTML benchmark dashboard + sanitized file:/// bar)
+open -n -a "Loupe for Rex" --args --demo --size 1600x1000 --demo-preset html
+
+# 6. themes-settings-macos.png (Settings → Appearance over Tokyo Night; swap --demo-theme to taste)
+open -n -a "Loupe for Rex" --args --demo --size 1600x1000 --demo-preset settings --demo-theme tokyo-night
+```
+
+*(If running an unpacked macOS app bundle directly, replace `open -n -a "Loupe for Rex" --args` with `./bin/Loupe\ for\ Rex.app/Contents/MacOS/loupe`.)*
+
 ## Capture Tips
 
-- Use a clean demo project / sanitized hostnames in the Rex sidebar before capturing.
+- `--demo` mode guarantees 100% sanitized hostnames, session names, and display paths with zero real user state touched.
 - Keep window framing consistent with a subtle drop shadow or flush borderless crop (the site wraps screenshots in a crisp dark frame automatically).
 - Optimize PNGs with `oxipng` / `pngquant` if files exceed ~1 MB for instant GitHub Pages loading.

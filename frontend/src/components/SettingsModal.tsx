@@ -17,8 +17,11 @@ import {
 import { writeClipboardText } from "../lib/clipboard";
 import { THEMES } from "../lib/themes";
 
+export type SettingsCategory = "editor" | "appearance" | "viewers" | "rex";
+
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsCategory;
   settings: AppSettings;
   rexHosts: RexHost[];
   onClose: () => void;
@@ -27,7 +30,7 @@ interface SettingsModalProps {
   onReset: () => void;
 }
 
-type Category = "editor" | "appearance" | "viewers" | "rex";
+type Category = SettingsCategory;
 
 const UI_SCALES = [85, 90, 100, 110, 115, 125, 135, 150];
 
@@ -108,6 +111,7 @@ function Segmented<T extends string | number>({
 
 export function SettingsModal({
   open,
+  initialTab,
   settings,
   rexHosts,
   onClose,
@@ -115,7 +119,7 @@ export function SettingsModal({
   onToggleRemoteHost,
   onReset,
 }: SettingsModalProps) {
-  const [category, setCategory] = useState<Category>("editor");
+  const [category, setCategory] = useState<Category>(initialTab ?? "editor");
   const [excludedInput, setExcludedInput] = useState("");
   const [agentStatus, setAgentStatus] = useState<AgentIntegrationStatus | null>(null);
   const [agentSnippets, setAgentSnippets] = useState<AgentSnippets | null>(null);
@@ -123,6 +127,12 @@ export function SettingsModal({
   const [agentError, setAgentError] = useState<string | null>(null);
   const [copiedSnippet, setCopiedSnippet] = useState<"prompt" | "hook" | "skill" | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (open && initialTab) {
+      setCategory(initialTab);
+    }
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open) {

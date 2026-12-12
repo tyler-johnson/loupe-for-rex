@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func TestLocalAssetMiddlewareRangeAndTraversal(t *testing.T) {
@@ -1378,5 +1381,222 @@ func TestAgentSnippetsNonEmpty(t *testing.T) {
 	}
 	if !hasLoupeSessionHook(hookParsed) {
 		t.Fatalf("ClaudeHookJson did not satisfy hasLoupeSessionHook:\n%s", snips.ClaudeHookJson)
+	}
+}
+
+func TestParseDemoFlags(t *testing.T) {
+	noEnv := func(string) string { return "" }
+
+	// 1. Space-separated flags: --demo --size 1600x920 --demo-preset settings --demo-theme tokyo-night
+	f1 := ParseDemoFlags([]string{"--demo", "--size", "1600x920", "--demo-preset", "settings", "--demo-theme", "tokyo-night"}, noEnv)
+	if !f1.Demo || f1.Width != 1600 || f1.Height != 920 || f1.DemoPreset != "settings" || f1.DemoTheme != "tokyo-night" {
+		t.Fatalf("unexpected f1: %+v", f1)
+	}
+
+	// 2. Equals-form flags + clamping
+	f2 := ParseDemoFlags([]string{"--demo", "--size=1600x1000", "--demo-preset=remote", "--demo-theme=catppuccin-mocha"}, noEnv)
+	if !f2.Demo || f2.Width != 1600 || f2.Height != 1000 || f2.DemoPreset != "remote" || f2.DemoTheme != "catppuccin-mocha" {
+		t.Fatalf("unexpected f2: %+v", f2)
+	}
+
+	fClampLow := ParseDemoFlags([]string{"--size", "320x200"}, noEnv)
+	if fClampLow.Width != 800 || fClampLow.Height != 600 {
+		t.Fatalf("expected low clamp 800x600, got %dx%d", fClampLow.Width, fClampLow.Height)
+	}
+	fClampHigh := ParseDemoFlags([]string{"--size=9999x9999"}, noEnv)
+	if fClampHigh.Width != 3840 || fClampHigh.Height != 2160 {
+		t.Fatalf("expected high clamp 3840x2160, got %dx%d", fClampHigh.Width, fClampHigh.Height)
+	}
+
+	// 3. Env var LOUPE_DEMO=1 enables demo with default "hero" preset
+	fEnv := ParseDemoFlags(nil, func(k string) string {
+		if k == "LOUPE_DEMO" {
+			return "1"
+		}
+		return ""
+	})
+	if !fEnv.Demo || fEnv.DemoPreset != "hero" {
+		t.Fatalf("expected Demo=true and default preset hero via LOUPE_DEMO=1, got %+v", fEnv)
+	}
+
+	// 4. ParseCLIArgs must skip --demo, --size, --demo-preset, --demo-theme AND their values cleanly
+	tmpDir := t.TempDir()
+	onlyFlags := ParseCLIArgs([]string{
+		"--demo",
+		"--size", "1600x920",
+		"--demo-preset", "settings",
+		"--demo-theme", "tokyo-night",
+		"--size=1600x1000",
+		"--demo-preset=html",
+		"--demo-theme=light",
+	}, tmpDir)
+	if len(onlyFlags) != 0 {
+		t.Fatalf("expected ParseCLIArgs to ignore all demo flags and values, got %+v", onlyFlags)
+	}
+
+	// Positional file argument alongside demo flags is still parsed cleanly
+	withFile := ParseCLIArgs([]string{
+		"--size", "1600x920",
+		"--demo-preset", "hero",
+		"--demo-theme", "dark",
+		"README.md",
+	}, tmpDir)
+	if len(withFile) != 1 || filepath.Base(withFile[0].Path) != "README.md" {
+		t.Fatalf("expected README.md parsed cleanly after demo flags, got %+v", withFile)
+	}
+}
+
+func TestDemoBackendIsolationAndRemoteServing(t *testing.T) {
+	demo, err := NewDemoBackend("hero", "")
+	if err != nil {
+		t.Fatalf("NewDemoBackend failed: %v", err)
+	}
+	baseDir := demo.baseDir
+	defer demo.Cleanup()
+
+	// Verify local & remote synthetic files exist on disk
+	expectedFiles := []string{
+		filepath.Join(demo.localRootDir, "ARCHITECTURE.md"),
+		filepath.Join(demo.localRootDir, "benchmark-report.html"),
+		filepath.Join(demo.localRootDir, "internal", "router.go"),
+		filepath.Join(demo.localRootDir, "web", "middleware.ts"),
+		filepath.Join(demo.localRootDir, "assets", "topology.svg"),
+		filepath.Join(demo.localRootDir, ".gitignore"),
+		filepath.Join(demo.localRootDir, ".github", "workflows", "ci.yml"),
+		filepath.Join(demo.localRootDir, "dist", "bundle.min.js"),
+		filepath.Join(demo.localRootDir, "debug.log"),
+		filepath.Join(demo.remoteRootDir, "eval_metrics.py"),
+		filepath.Join(demo.remoteRootDir, "training-report.md"),
+		filepath.Join(demo.remoteRootDir, "loss-curve.svg"),
+	}
+	for _, p := range expectedFiles {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected demo file %s to exist: %v", p, err)
+		}
+	}
+
+	reg := NewRootRegistry()
+	settingsSvc := NewSettingsService()
+	settingsSvc.setDemo(demo)
+	rexSvc := NewRexService(reg, nil, settingsSvc)
+	rexSvc.setDemo(demo)
+	fileSvc := NewFileService(reg, nil, rexSvc, nil, settingsSvc)
+	fileSvc.setDemo(demo)
+
+	if err := settingsSvc.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("settingsSvc.ServiceStartup failed: %v", err)
+	}
+	if err := rexSvc.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("rexSvc.ServiceStartup failed: %v", err)
+	}
+	if err := fileSvc.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("fileSvc.ServiceStartup failed: %v", err)
+	}
+
+	// Verify Settings isolation defaults
+	stSettings := settingsSvc.GetSettings()
+	if stSettings.Theme != "dark" || !stSettings.PinnedCollapsed || stSettings.SidebarWidth != 270 {
+		t.Fatalf("unexpected demo settings: %+v", stSettings)
+	}
+
+	// Verify synthetic RexState
+	state := rexSvc.GetState()
+	if !state.Connected || state.Connecting || !state.RexFound {
+		t.Fatalf("unexpected demo RexState connection flags: %+v", state)
+	}
+	if rexSvc.GetRexBinary() != "" {
+		t.Fatalf("expected GetRexBinary() empty in demo mode, got %q", rexSvc.GetRexBinary())
+	}
+	if len(state.Hosts) != 1 || state.Hosts[0].Label != "build-box" || !state.Hosts[0].Enabled || !state.Hosts[0].Connected {
+		t.Fatalf("unexpected demo hosts: %+v", state.Hosts)
+	}
+	if len(state.Sessions) != 2 {
+		t.Fatalf("expected 2 synthetic sessions (local + remote), got %d", len(state.Sessions))
+	}
+	if state.Sessions[0].Label != "api-gateway" || len(state.Sessions[0].Roots) != 1 || len(state.Sessions[0].Roots[0].BlockIDs) != 2 {
+		t.Fatalf("expected local api-gateway session with 2 deduplicated blocks, got %+v", state.Sessions[0])
+	}
+	if state.Sessions[1].Host != "build-box" || state.Sessions[1].Label != "gpu-train" {
+		t.Fatalf("expected remote gpu-train session on build-box, got %+v", state.Sessions[1])
+	}
+
+	// Verify SendToBlock succeeds cleanly without touching rex CLI
+	if err := rexSvc.SendToBlock("", demoLocalSessionID, demoLocalBlockMain, "@ARCHITECTURE.md "); err != nil {
+		t.Fatalf("expected demo SendToBlock to succeed, got: %v", err)
+	}
+
+	// Verify GetDemoPreset returns hero tabs & expanded dirs
+	preset := rexSvc.GetDemoPreset()
+	if preset == nil || !preset.Active || preset.Preset != "hero" || len(preset.Tabs) != 4 || len(preset.ExpandedDirs) != 3 {
+		t.Fatalf("unexpected hero demo preset: %+v", preset)
+	}
+
+	// Verify ListDirRemote on build-box /srv/gpu-train
+	entries, err := fileSvc.ListDirRemote("build-box", demoRemoteSessionID, demoRemoteBlockMain, "/srv/gpu-train", false)
+	if err != nil {
+		t.Fatalf("ListDirRemote failed: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 remote entries, got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Name != "eval_metrics.py" || entries[0].Path != "/srv/gpu-train/eval_metrics.py" {
+		t.Fatalf("unexpected first remote entry: %+v", entries[0])
+	}
+
+	// Verify ReadFileRemote on build-box /srv/gpu-train/eval_metrics.py
+	fc, err := fileSvc.ReadFileRemote("build-box", "/srv/gpu-train/eval_metrics.py")
+	if err != nil {
+		t.Fatalf("ReadFileRemote failed: %v", err)
+	}
+	if fc.Name != "eval_metrics.py" || !strings.Contains(fc.Content, "CheckpointResult") || fc.LocalURL != "/__remote__/build-box/srv/gpu-train/eval_metrics.py" {
+		t.Fatalf("unexpected remote FileContent: %+v", fc)
+	}
+
+	// Verify LocalAssetMiddleware serves /__remote__/build-box/srv/gpu-train/loss-curve.svg with 200 OK
+	mw := LocalAssetMiddleware(reg, rexSvc, nil)
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+
+	svgReq := httptest.NewRequest(http.MethodGet, "/__remote__/build-box/srv/gpu-train/loss-curve.svg", nil)
+	svgRec := httptest.NewRecorder()
+	handler.ServeHTTP(svgRec, svgReq)
+	if svgRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for remote demo SVG, got %d", svgRec.Code)
+	}
+	if ct := svgRec.Header().Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
+		t.Fatalf("expected image/svg+xml content type, got %q", ct)
+	}
+	if !strings.Contains(svgRec.Body.String(), "<svg") {
+		t.Fatalf("expected SVG body, got %q", svgRec.Body.String())
+	}
+
+	// Verify sanitized local file URI hides temp dir
+	localHTMLURL, ok := reg.ResolveLocalURL(filepath.Join(demo.localRootDir, "benchmark-report.html"))
+	if !ok {
+		t.Fatal("expected local benchmark-report.html URL to resolve")
+	}
+	prettyURI := fileSvc.ResolveLocalURLToFileURI(localHTMLURL)
+	if strings.Contains(prettyURI, filepath.Base(baseDir)) || !strings.HasSuffix(prettyURI, "/api-gateway/benchmark-report.html") {
+		t.Fatalf("expected sanitized demo file URI, got %q", prettyURI)
+	}
+
+	// Verify SetHiddenRemoteHosts hides build-box cleanly in memory and blocks middleware access
+	hiddenState := rexSvc.SetHiddenRemoteHosts([]string{"build-box"})
+	if len(hiddenState.Sessions) != 1 || hiddenState.Hosts[0].Enabled {
+		t.Fatalf("expected build-box hidden in memory, got %+v", hiddenState)
+	}
+	blockedRec := httptest.NewRecorder()
+	handler.ServeHTTP(blockedRec, httptest.NewRequest(http.MethodGet, "/__remote__/build-box/srv/gpu-train/loss-curve.svg", nil))
+	if blockedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for hidden demo host, got %d", blockedRec.Code)
+	}
+
+	// Verify ServiceShutdown cleans up temp dir
+	if err := rexSvc.ServiceShutdown(); err != nil {
+		t.Fatalf("rexSvc.ServiceShutdown failed: %v", err)
+	}
+	if _, err := os.Stat(baseDir); !os.IsNotExist(err) {
+		t.Fatalf("expected demo temp dir %s to be removed on shutdown, err=%v", baseDir, err)
 	}
 }

@@ -92,6 +92,46 @@ export interface ContextMenuActionEvent {
     "isDir": boolean;
 }
 
+/**
+ * DemoExpandedDir describes a sidebar tree directory to pre-expand on demo startup.
+ */
+export interface DemoExpandedDir {
+    "host": string;
+    "path": string;
+    "sessionId": string;
+    "blockId": string;
+}
+
+/**
+ * DemoPresetState is returned to the frontend when --demo is active so the UI
+ * opens reproducible tabs, expanded tree nodes, and modals automatically.
+ */
+export interface DemoPresetState {
+    "active": boolean;
+    "preset": string;
+    "theme": string;
+    "localRootPath": string;
+    "displayLocalRoot": string;
+    "expandedDirs": DemoExpandedDir[] | null;
+    "tabs": DemoTabSpec[] | null;
+    "activeTabIndex": number;
+    "openSettingsTab": string;
+}
+
+/**
+ * DemoTabSpec describes an initial editor/preview tab opened by a demo preset.
+ */
+export interface DemoTabSpec {
+    "host": string;
+    "path": string;
+    "rootPath": string;
+
+    /**
+     * "preview" | "split" | "source"
+     */
+    "viewMode": string;
+}
+
 export interface DirChangedEvent {
     "dirPath": string;
 }

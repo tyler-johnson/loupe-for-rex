@@ -14,6 +14,7 @@ interface StatusBarProps {
   onSelectBlockKey: (key: string) => void;
   onRefreshRex: () => void;
   onQuickSendActiveFile: () => void;
+  formatDisplayPath?: (path: string, host: string) => string;
 }
 
 export function StatusBar({
@@ -27,6 +28,7 @@ export function StatusBar({
   onSelectBlockKey,
   onRefreshRex,
   onQuickSendActiveFile,
+  formatDisplayPath,
 }: StatusBarProps) {
   const isConnecting = rexConnecting && !rexConnected;
   const statusText = rexConnected
@@ -74,9 +76,15 @@ export function StatusBar({
             )}
             <span
               className="font-mono text-[12.5px] text-[var(--text-primary)] truncate"
-              title={activeTab.host ? `[${activeTab.host}] ${activeTab.path}` : activeTab.path}
+              title={
+                activeTab.host
+                  ? `[${activeTab.host}] ${activeTab.path}`
+                  : formatDisplayPath
+                    ? formatDisplayPath(activeTab.path, activeTab.host)
+                    : activeTab.path
+              }
             >
-              {activeTab.path}
+              {formatDisplayPath ? formatDisplayPath(activeTab.path, activeTab.host) : activeTab.path}
             </span>
           </>
         )}

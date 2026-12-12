@@ -167,6 +167,7 @@ type RexService struct {
 	registry *RootRegistry
 	watcher  *WatcherService
 	settings *SettingsService
+	demo     *DemoBackend
 
 	mu                 sync.RWMutex
 	rexBin             string
@@ -203,6 +204,23 @@ func NewRexService(registry *RootRegistry, watcher *WatcherService, settings *Se
 
 func (rs *RexService) setApp(app *application.App) {
 	rs.app = app
+}
+
+func (rs *RexService) setDemo(demo *DemoBackend) {
+	rs.mu.Lock()
+	rs.demo = demo
+	rs.mu.Unlock()
+}
+
+// GetDemoPreset returns the active demo workspace preset, or nil in normal mode.
+func (rs *RexService) GetDemoPreset() *DemoPresetState {
+	rs.mu.RLock()
+	demo := rs.demo
+	rs.mu.RUnlock()
+	if demo == nil {
+		return nil
+	}
+	return demo.PresetState()
 }
 
 func (rs *RexService) setLoupeURLHandler(fn func(rawURL, host, sessionID, blockID string)) {
@@ -342,6 +360,17 @@ func (rs *RexService) ServiceStartup(ctx context.Context, _ application.ServiceO
 	rs.runCtx = runCtx
 	rs.cancel = cancel
 	rs.hiddenHosts = hidden
+	demo := rs.demo
+	if demo != nil {
+		rs.rexBin = ""
+		rs.mu.Unlock()
+		demoState := demo.BuildState(rs.registry, hidden)
+		rs.setStateAndEmit(demoState)
+		rs.initialRefreshOnce.Do(func() {
+			close(rs.initialRefreshDone)
+		})
+		return nil
+	}
 	rs.rexBin = findRexBinaryOS()
 	rs.state.RexFound = rs.rexBin != ""
 	rs.state.RexPath = rs.rexBin
@@ -368,6 +397,7 @@ func (rs *RexService) ServiceStartup(ctx context.Context, _ application.ServiceO
 func (rs *RexService) ServiceShutdown() error {
 	rs.mu.Lock()
 	cancel := rs.cancel
+	demo := rs.demo
 	for label, stop := range rs.remoteStreams {
 		stop()
 		delete(rs.remoteStreams, label)
@@ -383,11 +413,18 @@ func (rs *RexService) ServiceShutdown() error {
 	if cancel != nil {
 		cancel()
 	}
+	if demo != nil {
+		demo.Cleanup()
+	}
 	return nil
 }
 
 func (rs *RexService) GetRexBinary() string {
 	rs.mu.RLock()
+	if rs.demo != nil {
+		rs.mu.RUnlock()
+		return ""
+	}
 	rexBin := rs.rexBin
 	rs.mu.RUnlock()
 	if rexBin != "" {
@@ -430,6 +467,15 @@ func (rs *RexService) GetState() RexState {
 
 func (rs *RexService) Refresh() RexState {
 	rs.mu.Lock()
+	demo := rs.demo
+	if demo != nil {
+		hidden := make(map[string]struct{}, len(rs.hiddenHosts))
+		for k := range rs.hiddenHosts {
+			hidden[k] = struct{}{}
+		}
+		rs.mu.Unlock()
+		return rs.setStateAndEmit(demo.BuildState(rs.registry, hidden))
+	}
 	if rs.rexBin == "" {
 		rs.rexBin = findRexBinaryOS()
 	}
@@ -499,6 +545,13 @@ func (rs *RexService) SendToBlock(host string, sessionID string, blockID string,
 	}
 	if host != "" && !rs.IsRemoteHostAllowed(host) {
 		return fmt.Errorf("remote host %q is disabled or unknown", host)
+	}
+
+	rs.mu.RLock()
+	isDemo := rs.demo != nil
+	rs.mu.RUnlock()
+	if isDemo {
+		return nil
 	}
 
 	rexBin := rs.GetRexBinary()

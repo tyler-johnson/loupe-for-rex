@@ -9,6 +9,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * GetDemoPreset returns the active demo workspace preset, or nil in normal mode.
+ */
+export function GetDemoPreset(): $CancellablePromise<$models.DemoPresetState | null> {
+    return $Call.ByID(1006033030);
+}
+
 export function GetRexBinary(): $CancellablePromise<string> {
     return $Call.ByID(1178597764);
 }

@@ -332,6 +332,48 @@ export function HtmlPreview({
         dismissAllLoupeMenus();
       };
 
+      const onDocClick = (e: MouseEvent) => {
+        if (e.defaultPrevented || e.button !== 0) return;
+        const targetNode = e.target as Node | null;
+        const targetEl =
+          targetNode && targetNode.nodeType === Node.ELEMENT_NODE
+            ? (targetNode as Element)
+            : targetNode?.parentElement ?? null;
+        const linkEl = targetEl?.closest("a[href]") as HTMLAnchorElement | null;
+        if (!linkEl) return;
+
+        const rawAttr = (linkEl.getAttribute("href") || "").trim();
+        if (!rawAttr || rawAttr.startsWith("#") || rawAttr.toLowerCase().startsWith("javascript:")) {
+          return;
+        }
+
+        const resolvedHref = linkEl.href || rawAttr;
+        let isExternal = false;
+        try {
+          const parsed = new URL(resolvedHref, window.location.origin);
+          if (parsed.protocol === "mailto:") {
+            isExternal = true;
+          } else if (
+            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            parsed.origin !== window.location.origin
+          ) {
+            isExternal = true;
+          }
+        } catch {
+          // ignore invalid URL
+        }
+
+        const wantsNewWindow =
+          linkEl.target === "_blank" || e.ctrlKey || e.metaKey || e.shiftKey;
+
+        if (isExternal || wantsNewWindow) {
+          e.preventDefault();
+          void formatCopyableLink(resolvedHref).then((formatted) => {
+            onOpenExternal(formatted || resolvedHref);
+          });
+        }
+      };
+
       const onDocContextMenu = (e: MouseEvent) => {
         e.preventDefault();
         markPreviewActive();
@@ -369,6 +411,7 @@ export function HtmlPreview({
 
       win.addEventListener("hashchange", onHashChange);
       if (doc) {
+        doc.addEventListener("click", onDocClick);
         doc.addEventListener("mousedown", onDocMouseDown);
         doc.addEventListener("contextmenu", onDocContextMenu);
       }
@@ -380,6 +423,7 @@ export function HtmlPreview({
           // ignore
         }
         try {
+          doc?.removeEventListener("click", onDocClick);
           doc?.removeEventListener("mousedown", onDocMouseDown);
           doc?.removeEventListener("contextmenu", onDocContextMenu);
         } catch {
@@ -561,18 +605,30 @@ export function HtmlPreview({
     ];
 
     if (ctxMenu.linkHref) {
-      items.push({
-        type: "item",
-        label: "Copy Link Address",
-        icon: <Link2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        onSelect: () => {
-          void formatCopyableLink(ctxMenu.linkHref).then((formatted) =>
-            writeClipboardText(formatted).then((ok) => {
-              if (ok) onNotify?.("Copied link address", "info");
-            })
-          );
+      items.push(
+        {
+          type: "item",
+          label: "Open Link in Default Browser",
+          icon: <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => {
+            void formatCopyableLink(ctxMenu.linkHref).then((formatted) => {
+              onOpenExternal(formatted || ctxMenu.linkHref);
+            });
+          },
         },
-      });
+        {
+          type: "item",
+          label: "Copy Link Address",
+          icon: <Link2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => {
+            void formatCopyableLink(ctxMenu.linkHref).then((formatted) =>
+              writeClipboardText(formatted).then((ok) => {
+                if (ok) onNotify?.("Copied link address", "info");
+              })
+            );
+          },
+        }
+      );
     }
 
     if (ctxMenu.imgSrc && ctxMenu.imgSrc !== ctxMenu.linkHref) {
@@ -833,7 +889,7 @@ export function HtmlPreview({
             src={iframeSrc}
             onLoad={handleIframeLoad}
             title="HTML Preview"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
             className="w-full h-full border-0 bg-white"
           />
         )}

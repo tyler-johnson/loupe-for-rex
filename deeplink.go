@@ -306,14 +306,20 @@ func ParseCLIArg(arg string, workingDir string) (OpenTargetRequest, bool) {
 func ParseCLIArgs(args []string, workingDir string) []OpenTargetRequest {
 	out := make([]OpenTargetRequest, 0, len(args))
 	afterDashDash := false
-	for _, arg := range args {
-		trimmed := strings.TrimSpace(arg)
+	for i := 0; i < len(args); i++ {
+		trimmed := strings.TrimSpace(args[i])
 		if trimmed == "" {
 			continue
 		}
 		if !afterDashDash {
 			if trimmed == "--" {
 				afterDashDash = true
+				continue
+			}
+			if isDemoFlagWithValue(trimmed) {
+				if i+1 < len(args) && !strings.HasPrefix(strings.TrimSpace(args[i+1]), "-") {
+					i++
+				}
 				continue
 			}
 			if strings.HasPrefix(trimmed, "-") {

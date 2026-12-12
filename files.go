@@ -111,6 +111,7 @@ type FileService struct {
 	rex         *RexService
 	remoteCache *RemoteCache
 	settings    *SettingsService
+	demo        *DemoBackend
 
 	mu          sync.RWMutex
 	manualRoots []ManualRoot
@@ -138,7 +139,14 @@ func (fsSvc *FileService) setApp(app *application.App) {
 	fsSvc.app = app
 }
 
+func (fsSvc *FileService) setDemo(demo *DemoBackend) {
+	fsSvc.demo = demo
+}
+
 func (fsSvc *FileService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
+	if fsSvc.demo != nil {
+		return nil
+	}
 	fsSvc.loadPersistedManualRoots()
 	return nil
 }
@@ -422,6 +430,9 @@ func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID s
 	if !fsSvc.rex.IsRemoteHostAllowed(host) {
 		return nil, fmt.Errorf("remote host %q is disabled or unknown", host)
 	}
+	if fsSvc.demo != nil {
+		return fsSvc.demo.ListRemoteDir(host, dirPath, fsSvc.excludedFiles())
+	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(blockID) == "" {
 		return nil, errors.New("missing remote session or block ID")
 	}
@@ -456,7 +467,7 @@ func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID s
 }
 
 func (fsSvc *FileService) ReadFileRemote(host string, remotePath string) (*FileContent, error) {
-	if fsSvc.rex == nil || fsSvc.remoteCache == nil {
+	if fsSvc.rex == nil || (fsSvc.remoteCache == nil && fsSvc.demo == nil) {
 		return nil, errors.New("remote file support not initialized")
 	}
 	if !fsSvc.rex.IsRemoteHostAllowed(host) {
@@ -468,17 +479,27 @@ func (fsSvc *FileService) ReadFileRemote(host string, remotePath string) (*FileC
 		return nil, errors.New("empty remote path")
 	}
 
-	rexBin := fsSvc.rex.GetRexBinary()
-	if rexBin == "" {
-		return nil, errors.New("rex CLI not found")
-	}
+	var cachedPath string
+	if fsSvc.demo != nil {
+		localPath, ok := fsSvc.demo.ResolveRemoteLocalPath(host, cleaned)
+		if !ok {
+			return nil, fmt.Errorf("remote file not found: %s", cleaned)
+		}
+		cachedPath = localPath
+	} else {
+		rexBin := fsSvc.rex.GetRexBinary()
+		if rexBin == "" {
+			return nil, errors.New("rex CLI not found")
+		}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
 
-	cachedPath, err := fsSvc.remoteCache.EnsureFetched(ctx, rexBin, host, cleaned, true, "")
-	if err != nil {
-		return nil, err
+		var err error
+		cachedPath, err = fsSvc.remoteCache.EnsureFetched(ctx, rexBin, host, cleaned, true, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	info, err := os.Stat(cachedPath)
@@ -535,7 +556,7 @@ func (fsSvc *FileService) ReadFileRemote(host string, remotePath string) (*FileC
 }
 
 func (fsSvc *FileService) WriteFileRemote(host string, remotePath string, content string) error {
-	if fsSvc.rex == nil || fsSvc.remoteCache == nil {
+	if fsSvc.rex == nil || (fsSvc.remoteCache == nil && fsSvc.demo == nil) {
 		return errors.New("remote file support not initialized")
 	}
 	if !fsSvc.rex.IsRemoteHostAllowed(host) {
@@ -545,6 +566,14 @@ func (fsSvc *FileService) WriteFileRemote(host string, remotePath string, conten
 	cleaned := cleanRemotePath(remotePath)
 	if cleaned == "" {
 		return errors.New("empty remote path")
+	}
+
+	if fsSvc.demo != nil {
+		localPath, ok := fsSvc.demo.ResolveRemoteLocalPath(host, cleaned)
+		if !ok {
+			return fmt.Errorf("remote path not writable: %s", cleaned)
+		}
+		return os.WriteFile(localPath, []byte(content), 0644)
 	}
 
 	rexBin := fsSvc.rex.GetRexBinary()
@@ -562,7 +591,7 @@ func (fsSvc *FileService) DownloadRemoteFile(host string, remotePath string) (st
 	if fsSvc.app == nil {
 		return "", errors.New("application not initialized")
 	}
-	if fsSvc.rex == nil || fsSvc.remoteCache == nil {
+	if fsSvc.rex == nil || (fsSvc.remoteCache == nil && fsSvc.demo == nil) {
 		return "", errors.New("remote file support not initialized")
 	}
 	if !fsSvc.rex.IsRemoteHostAllowed(host) {
@@ -588,6 +617,21 @@ func (fsSvc *FileService) DownloadRemoteFile(host string, remotePath string) (st
 	}
 	if strings.TrimSpace(destPath) == "" {
 		return "", nil
+	}
+
+	if fsSvc.demo != nil {
+		localSrc, ok := fsSvc.demo.ResolveRemoteLocalPath(host, cleaned)
+		if !ok {
+			return "", fmt.Errorf("remote file not found: %s", cleaned)
+		}
+		data, readErr := os.ReadFile(localSrc)
+		if readErr != nil {
+			return "", readErr
+		}
+		if writeErr := os.WriteFile(destPath, data, 0644); writeErr != nil {
+			return "", writeErr
+		}
+		return destPath, nil
 	}
 
 	rexBin := fsSvc.rex.GetRexBinary()
@@ -810,6 +854,11 @@ func (fsSvc *FileService) ResolveLocalURLToFileURI(rawURL string) string {
 		}
 	}
 	fullPath := filepath.Clean(filepath.Join(rootPath, filepath.FromSlash(strings.Join(segs, "/"))))
+	if fsSvc.demo != nil {
+		if sanitized, ok := fsSvc.demo.SanitizeLocalFileURI(fullPath); ok {
+			return sanitized + suffix
+		}
+	}
 	return pathToFileURI(fullPath) + suffix
 }
 
@@ -854,7 +903,15 @@ func (fsSvc *FileService) ResolveNavigationTarget(input string) (string, error) 
 		return buildRemoteAssetURL(host, remotePath) + hash, nil
 	}
 
-	localPath := parseRexPWD(clean)
+	var localPath string
+	if fsSvc.demo != nil {
+		if mapped, ok := fsSvc.demo.ResolveSanitizedFileURI(clean); ok {
+			localPath = mapped
+		}
+	}
+	if localPath == "" {
+		localPath = parseRexPWD(clean)
+	}
 	absPath, err := filepath.Abs(filepath.Clean(localPath))
 	if err != nil {
 		return "", err
@@ -1569,6 +1626,9 @@ func (fsSvc *FileService) loadPersistedManualRoots() {
 }
 
 func (fsSvc *FileService) savePersistedManualRoots() {
+	if fsSvc.demo != nil {
+		return
+	}
 	p := stateFilePath()
 	if p == "" {
 		return

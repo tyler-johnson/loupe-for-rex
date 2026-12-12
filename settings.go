@@ -180,6 +180,7 @@ func sanitizeStringSlice(in []string) []string {
 
 type SettingsService struct {
 	app      *application.App
+	demo     *DemoBackend
 	mu       sync.RWMutex
 	settings AppSettings
 }
@@ -194,7 +195,25 @@ func (ss *SettingsService) setApp(app *application.App) {
 	ss.app = app
 }
 
+func (ss *SettingsService) setDemo(demo *DemoBackend) {
+	ss.mu.Lock()
+	ss.demo = demo
+	if demo != nil {
+		ss.settings = demo.InitialSettings()
+	}
+	ss.mu.Unlock()
+}
+
 func (ss *SettingsService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
+	ss.mu.RLock()
+	demo := ss.demo
+	ss.mu.RUnlock()
+	if demo != nil {
+		ss.mu.Lock()
+		ss.settings = demo.InitialSettings()
+		ss.mu.Unlock()
+		return nil
+	}
 	ss.load()
 	return nil
 }
@@ -222,6 +241,12 @@ func (ss *SettingsService) SaveSettings(next AppSettings) (AppSettings, error) {
 }
 
 func (ss *SettingsService) ResetSettings() (AppSettings, error) {
+	ss.mu.RLock()
+	demo := ss.demo
+	ss.mu.RUnlock()
+	if demo != nil {
+		return ss.SaveSettings(demo.InitialSettings())
+	}
 	def := defaultAppSettings()
 	return ss.SaveSettings(def)
 }
@@ -273,6 +298,12 @@ func (ss *SettingsService) load() {
 }
 
 func (ss *SettingsService) persist(s AppSettings) error {
+	ss.mu.RLock()
+	demo := ss.demo
+	ss.mu.RUnlock()
+	if demo != nil {
+		return nil
+	}
 	p := settingsFilePath()
 	if p == "" {
 		return nil

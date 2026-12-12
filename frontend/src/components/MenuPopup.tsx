@@ -28,9 +28,42 @@ interface MenuPopupProps {
   onClose: () => void;
 }
 
+export function computeCornerMenuPosition(
+  x: number,
+  y: number,
+  menuW: number,
+  menuH: number,
+  margin = 6
+): { left: number; top: number; flippedX: boolean; flippedY: boolean } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  let left = x;
+  let flippedX = false;
+  if (x + menuW + margin > vw) {
+    left = x - menuW;
+    flippedX = true;
+  }
+  left = Math.max(margin, Math.min(left, vw - menuW - margin));
+
+  let top = y;
+  let flippedY = false;
+  if (y + menuH + margin > vh) {
+    top = y - menuH;
+    flippedY = true;
+  }
+  top = Math.max(margin, Math.min(top, vh - menuH - margin));
+
+  return { left, top, flippedX, flippedY };
+}
+
 export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number }>({ left: x, top: y });
+  const [pos, setPos] = useState<{ left: number; top: number; ready: boolean }>({
+    left: x,
+    top: y,
+    ready: false,
+  });
   const [openSubKey, setOpenSubKey] = useState<string | null>(null);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -82,9 +115,8 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
     const rect = el?.getBoundingClientRect();
     const measuredW = rect?.width || width;
     const measuredH = rect?.height || 260;
-    const clampedLeft = Math.max(8, Math.min(x, window.innerWidth - measuredW - 10));
-    const clampedTop = Math.max(8, Math.min(y, window.innerHeight - measuredH - 10));
-    setPos({ left: clampedLeft, top: clampedTop });
+    const next = computeCornerMenuPosition(x, y, measuredW, measuredH, 6);
+    setPos({ left: next.left, top: next.top, ready: true });
   }, [x, y, width, entries]);
 
   const hasAnyIconOrCheck = entries.some(
@@ -157,6 +189,7 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
           left: `${pos.left}px`,
           top: `${pos.top}px`,
           width: `${width}px`,
+          visibility: pos.ready ? "visible" : "hidden",
         }}
         onMouseDown={(e) => e.preventDefault()}
         onContextMenu={(e) => e.preventDefault()}
