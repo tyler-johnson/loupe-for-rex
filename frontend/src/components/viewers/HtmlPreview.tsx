@@ -148,6 +148,7 @@ export function HtmlPreview({
   jumpToLineNonce,
   osName = "",
   hasTargetRexBlock = false,
+  targetRexBlock = null,
   onToggleWordWrap,
   onCopyRelativePath,
   onCopyAbsolutePath,
@@ -709,6 +710,7 @@ export function HtmlPreview({
         jumpToLineNonce={jumpToLineNonce}
         osName={osName}
         hasTargetRexBlock={hasTargetRexBlock}
+        targetRexBlock={targetRexBlock}
         onToggleWordWrap={onToggleWordWrap}
         onCopyRelativePath={onCopyRelativePath}
         onCopyAbsolutePath={onCopyAbsolutePath}

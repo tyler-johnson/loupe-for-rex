@@ -6,7 +6,7 @@
 
 **A fast, native visual workspace for the [Rex](https://www.superlogical.com/rex) terminal multiplexer. Zero Electron.**
 
-Built for developers running **Claude Code**, **Codex**, and **Antigravity** inside Rex on **Windows** & **macOS**.
+Built for developers running **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Antigravity**, **Gemini CLI**, and **Copilot CLI** inside Rex on **Windows** & **macOS**.
 
 <p>
   <a href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest">
@@ -117,13 +117,13 @@ Clicking any printed `loupe://...` URL inside a Rex terminal also opens it direc
 
 ### AI Agent Skill & Conditional Session Hook
 
-Teach **Claude Code**, **Codex**, **Antigravity**, and other terminal coding agents to use Loupe for Rex automatically:
+Teach **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Antigravity**, **Gemini CLI**, **Copilot CLI**, and other terminal coding agents to use Loupe for Rex automatically:
 
 - **One-click GUI setup:** Open **Settings (`Ctrl+,` / `⌘,`) → Rex Integration → AI Agent Integration** to install or remove:
-  - **Agent Skill** (`~/.agents/skills/loupe/SKILL.md`) — universal skill standard (Antigravity, Codex, etc.)
-  - **Claude Code Skill** (`~/.claude/skills/loupe/SKILL.md`)
+  - **Agent Skill** (`~/.agents/skills/loupe/SKILL.md`) — shared skill standard (Codex, OpenCode, Pi, Antigravity, Gemini CLI, Copilot CLI, & other agents)
+  - **Claude Code Skill** (`~/.claude/skills/loupe/SKILL.md`, honors `CLAUDE_CONFIG_DIR`)
   - **Claude Code `SessionStart` Hook** (`~/.claude/settings.json`) — injects a tiny ~35-token `loupe://` reminder **only** when `$REX_BLOCK` is set (zero token overhead outside Rex), preserving all existing settings and hooks.
-- **CLI setup:** Run `loupe skill setup` to install the embedded `loupe` skill (`loupe skill remove` to uninstall, `loupe skill print` to inspect it).
+- **CLI setup:** Run `loupe skill setup` (or `--target claude|codex|opencode|pi|gemini|copilot|antigravity|agents|all`) to install the embedded `loupe` skill (`loupe skill status` to check, `loupe skill remove` to uninstall, `loupe skill print` to inspect it).
 
 Once enabled, agents print clickable `loupe://` links when listing files or referencing lines, and invoke `rex open "loupe://open?block=$REX_BLOCK&path=..."` directly when creating or previewing visual artifacts.
 

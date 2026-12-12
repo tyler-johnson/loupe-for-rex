@@ -31,6 +31,7 @@ import {
   selectAllInContainer,
   unregisterPreviewContainer,
 } from "../../lib/editActions";
+import { AgentIcon } from "../AgentIcon";
 import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
 import { CodeEditor, type EditorFileContextProps } from "./CodeEditor";
 
@@ -363,6 +364,7 @@ export function MarkdownViewer({
   jumpToLineNonce,
   osName = "",
   hasTargetRexBlock = false,
+  targetRexBlock = null,
   onToggleWordWrap,
   onCopyRelativePath,
   onCopyAbsolutePath,
@@ -556,32 +558,53 @@ export function MarkdownViewer({
         });
       }
       if (onSendToRex) {
+        const targetTitle = targetRexBlock
+          ? targetRexBlock.title || targetRexBlock.blockLabel
+          : "";
+        const targetSession = targetRexBlock
+          ? targetRexBlock.host
+            ? `${targetRexBlock.host} / ${targetRexBlock.sessionLabel}`
+            : targetRexBlock.sessionLabel
+          : "";
+        const sendSubmenu: PopupMenuEntry[] = [
+          ...(targetRexBlock
+            ? [
+                {
+                  type: "header" as const,
+                  label: targetTitle,
+                  sublabel: targetSession,
+                  title: `${targetTitle} · ${targetSession}`,
+                  icon: <AgentIcon app={targetRexBlock.app} className="w-3.5 h-3.5 shrink-0" />,
+                },
+                { type: "separator" as const },
+              ]
+            : []),
+          {
+            type: "item",
+            label: "@relative/path",
+            monoLabel: true,
+            accentLabel: true,
+            onSelect: () => onSendToRex("at"),
+          },
+          {
+            type: "item",
+            label: "relative/path",
+            monoLabel: true,
+            onSelect: () => onSendToRex("relative"),
+          },
+          {
+            type: "item",
+            label: "absolute/path",
+            monoLabel: true,
+            onSelect: () => onSendToRex("absolute"),
+          },
+        ];
         items.push({
           type: "item",
           label: "Send to Rex",
           icon: <Send className="w-3.5 h-3.5 text-[var(--accent)]" />,
           disabled: !hasTargetRexBlock,
-          submenu: [
-            {
-              type: "item",
-              label: "@relative/path",
-              monoLabel: true,
-              accentLabel: true,
-              onSelect: () => onSendToRex("at"),
-            },
-            {
-              type: "item",
-              label: "relative/path",
-              monoLabel: true,
-              onSelect: () => onSendToRex("relative"),
-            },
-            {
-              type: "item",
-              label: "absolute/path",
-              monoLabel: true,
-              onSelect: () => onSendToRex("absolute"),
-            },
-          ],
+          submenu: sendSubmenu,
         });
       }
     }
@@ -592,6 +615,7 @@ export function MarkdownViewer({
     mac,
     viewMode,
     hasTargetRexBlock,
+    targetRexBlock,
     onChangeViewMode,
     onCopyRelativePath,
     onCopyAbsolutePath,
@@ -658,6 +682,7 @@ export function MarkdownViewer({
         jumpToLineNonce={jumpToLineNonce}
         osName={osName}
         hasTargetRexBlock={hasTargetRexBlock}
+        targetRexBlock={targetRexBlock}
         onToggleWordWrap={onToggleWordWrap}
         onCopyRelativePath={onCopyRelativePath}
         onCopyAbsolutePath={onCopyAbsolutePath}

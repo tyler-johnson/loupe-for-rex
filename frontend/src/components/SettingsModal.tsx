@@ -894,7 +894,7 @@ export function SettingsModal({
                         title: "Agent Skill",
                         pathLabel: "~/.agents/skills/loupe",
                         fullPath: agentStatus?.agentsSkillPath ?? "",
-                        description: "Antigravity, Codex, & standard agent CLIs",
+                        description: "Codex, OpenCode, Pi, Antigravity, Gemini CLI, Copilot CLI, & other agents",
                         installed: Boolean(agentStatus?.agentsSkillInstalled),
                         outdated: Boolean(agentStatus?.agentsSkillOutdated),
                         onInstall: () => handleAgentAction("agents:install", () => InstallSkill("agents")),

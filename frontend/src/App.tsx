@@ -1412,6 +1412,67 @@ export default function App() {
     [pushToast]
   );
 
+  const resolveSendTargetBlock = useCallback(
+    (
+      fileHost: string,
+      filePath?: string,
+      rootPath?: string,
+      contextHint?: { sessionId?: string }
+    ): TargetRexBlock | null => {
+      if (targetBlockMode === "manual") {
+        return effectiveTargetBlock;
+      }
+      if (contextHint?.sessionId) {
+        const sessionBlocks = availableBlocks.filter(
+          (b) => b.host === fileHost && b.sessionId === contextHint.sessionId
+        );
+        if (sessionBlocks.length > 0) {
+          return sessionBlocks.find((b) => b.focused) ?? sessionBlocks[0];
+        }
+      }
+      if (filePath || rootPath) {
+        const sameHostBlocks = availableBlocks.filter((b) => b.host === fileHost);
+        if (sameHostBlocks.length > 0) {
+          const directCwdBlocks = sameHostBlocks.filter(
+            (b) =>
+              (filePath && pathWithinDir(b.cwd, filePath, fileHost, rexState.os)) ||
+              (rootPath && pathWithinDir(b.cwd, rootPath, fileHost, rexState.os))
+          );
+          if (directCwdBlocks.length > 0) {
+            const focusedDirect = directCwdBlocks.find((b) => b.focused);
+            if (focusedDirect) return focusedDirect;
+            const directSessionIds = new Set(directCwdBlocks.map((b) => b.sessionId));
+            const focusedInDirectSession = sameHostBlocks.find(
+              (b) => b.focused && directSessionIds.has(b.sessionId)
+            );
+            if (focusedInDirectSession) return focusedInDirectSession;
+            return directCwdBlocks[0];
+          }
+          const matchingSessionIds = new Set<string>();
+          for (const sess of rexState.sessions ?? []) {
+            if ((sess.host || "") !== fileHost) continue;
+            const matchesRoot = (sess.roots ?? []).some(
+              (r) =>
+                (filePath && pathWithinDir(r.path, filePath, fileHost, rexState.os)) ||
+                (rootPath && pathWithinDir(r.path, rootPath, fileHost, rexState.os))
+            );
+            if (matchesRoot) {
+              matchingSessionIds.add(sess.sessionId);
+            }
+          }
+          if (matchingSessionIds.size > 0) {
+            const sessBlocks = sameHostBlocks.filter((b) => matchingSessionIds.has(b.sessionId));
+            if (sessBlocks.length > 0) {
+              return sessBlocks.find((b) => b.focused) ?? sessBlocks[0];
+            }
+          }
+        }
+      }
+      return effectiveTargetBlock;
+    },
+    [availableBlocks, effectiveTargetBlock, targetBlockMode, rexState.sessions, rexState.os]
+  );
+
   const handleSendToRex = useCallback(
     async (
       fileHost: string,
@@ -1420,15 +1481,7 @@ export default function App() {
       mode?: "at" | "relative" | "absolute",
       contextHint?: { sessionId?: string }
     ) => {
-      let target = effectiveTargetBlock;
-      if (targetBlockMode === "auto" && contextHint?.sessionId) {
-        const sessionBlocks = availableBlocks.filter(
-          (b) => b.host === fileHost && b.sessionId === contextHint.sessionId
-        );
-        if (sessionBlocks.length > 0) {
-          target = sessionBlocks.find((b) => b.focused) ?? sessionBlocks[0];
-        }
-      }
+      const target = resolveSendTargetBlock(fileHost, filePath, rootPath, contextHint);
       if (!target) {
         pushToast("No target Rex terminal block available", "error");
         return;
@@ -1450,7 +1503,7 @@ export default function App() {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
     },
-    [availableBlocks, effectiveTargetBlock, targetBlockMode, pushToast]
+    [resolveSendTargetBlock, pushToast]
   );
 
   const handleCopyPath = useCallback(
@@ -2099,6 +2152,7 @@ export default function App() {
                 jumpToLineNonce={activeTab.jumpToLineNonce}
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
+                targetRexBlock={effectiveTargetBlock}
                 onToggleWordWrap={toggleWordWrap}
                 onCopyRelativePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -2135,6 +2189,7 @@ export default function App() {
                 jumpToLineNonce={activeTab.jumpToLineNonce}
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
+                targetRexBlock={effectiveTargetBlock}
                 onToggleWordWrap={toggleWordWrap}
                 onCopyRelativePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -2202,6 +2257,7 @@ export default function App() {
                 jumpToLineNonce={activeTab.jumpToLineNonce}
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
+                targetRexBlock={effectiveTargetBlock}
                 onToggleWordWrap={toggleWordWrap}
                 onCopyRelativePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -2263,6 +2319,16 @@ export default function App() {
         menu={contextMenu}
         fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
         hasTargetRexBlock={availableBlocks.length > 0}
+        targetRexBlock={
+          contextMenu
+            ? resolveSendTargetBlock(
+                contextMenu.host,
+                contextMenu.entry.path,
+                contextMenu.rootPath,
+                { sessionId: contextMenu.sessionId }
+              )
+            : effectiveTargetBlock
+        }
         defaultRexSubOpen={Boolean(contextMenu?.defaultRexSubOpen)}
         onClose={() => setContextMenu(null)}
         onOpen={(host, p, r, forceSrc) => void openFile(host, p, r, forceSrc)}
@@ -2289,6 +2355,15 @@ export default function App() {
         osName={rexState.os}
         fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
         hasTargetRexBlock={availableBlocks.length > 0}
+        targetRexBlock={
+          tabContextMenu
+            ? resolveSendTargetBlock(
+                tabContextMenu.tab.host,
+                tabContextMenu.tab.path,
+                tabContextMenu.tab.rootPath
+              )
+            : effectiveTargetBlock
+        }
         onClose={() => setTabContextMenu(null)}
         onKeepOpen={pinTab}
         onMoveToNewWindow={(tabId) => void detachTabToNewWindow(tabId, 0, 0)}

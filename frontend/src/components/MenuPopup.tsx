@@ -6,6 +6,14 @@ import { DISMISS_MENUS_EVENT } from "../lib/editActions";
 export type PopupMenuEntry =
   | { type: "separator" }
   | {
+      type: "header";
+      id?: string;
+      label: string;
+      sublabel?: string;
+      icon?: React.ReactNode;
+      title?: string;
+    }
+  | {
       type: "item";
       id?: string;
       label: string;
@@ -151,7 +159,7 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
   const hasAnyIconOrCheck = entries.some(
     (entry) => entry.type === "item" && (entry.icon !== undefined || entry.checked !== undefined)
   );
-  const subMenuLeft = pos.left + width + 200 > window.innerWidth;
+  const subMenuLeft = pos.left + width + 228 > window.innerWidth;
 
   const renderItemContent = (
     item: Extract<PopupMenuEntry, { type: "item" }>,
@@ -236,12 +244,35 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
             );
           }
 
+          if (entry.type === "header") {
+            return (
+              <div
+                key={entry.id || `hdr-${idx}`}
+                title={entry.title}
+                className="flex items-start gap-2 px-2.5 py-1.5 text-left select-none"
+              >
+                {entry.icon && <span className="mt-0.5 shrink-0">{entry.icon}</span>}
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11.5px] font-medium text-[var(--text-primary)] truncate leading-tight">
+                    {entry.label}
+                  </div>
+                  {entry.sublabel && (
+                    <div className="text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5">
+                      {entry.sublabel}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
           const itemKey = entry.id || `${entry.label}-${idx}`;
           if (entry.submenu && entry.submenu.length > 0) {
             const subOpen = openSubKey === itemKey && !entry.disabled;
             const subHasGutter = entry.submenu.some(
               (sub) => sub.type === "item" && (sub.icon !== undefined || sub.checked !== undefined)
             );
+            const subHasHeader = entry.submenu.some((sub) => sub.type === "header");
             return (
               <div
                 key={itemKey}
@@ -273,13 +304,35 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
                       subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
                     }`}
                   >
-                    <div className="w-[196px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                    <div
+                      className={`${
+                        subHasHeader ? "w-[224px]" : "w-[196px]"
+                      } rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5`}
+                    >
                       {entry.submenu.map((sub, subIdx) =>
                         sub.type === "separator" ? (
                           <div
                             key={`sub-sep-${subIdx}`}
                             className="my-1 border-t border-[var(--border-subtle)]"
                           />
+                        ) : sub.type === "header" ? (
+                          <div
+                            key={sub.id || `sub-hdr-${subIdx}`}
+                            title={sub.title}
+                            className="flex items-start gap-2 px-2.5 py-1.5 text-left select-none"
+                          >
+                            {sub.icon && <span className="mt-0.5 shrink-0">{sub.icon}</span>}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11.5px] font-medium text-[var(--text-primary)] truncate leading-tight">
+                                {sub.label}
+                              </div>
+                              {sub.sublabel && (
+                                <div className="text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5">
+                                  {sub.sublabel}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         ) : (
                           <button
                             key={sub.id || `${sub.label}-${subIdx}`}

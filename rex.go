@@ -1516,16 +1516,21 @@ func (rs *RexService) fetchTerminalMeta(ctx context.Context, rexBin, host, sessi
 		}
 	}
 
-	title, app := resolveTerminalTitleAndApp(rawTitle, blockLabel, procName, progStatus)
+	title, app := resolveTerminalTitleAndAppWithProcess(rawTitle, blockLabel, procName, procResp, progStatus)
 	return cwd, procName, title, app
 }
 
 // resolveTerminalTitleAndApp resolves a clean live pane display title and normalized
 // agent/app key from Rex's live `title`, `program_status`, block label, and process info.
 func resolveTerminalTitleAndApp(rawTitle, blockLabel, procName string, progStatus *rexProgramStatusResponse) (string, string) {
+	return resolveTerminalTitleAndAppWithProcess(rawTitle, blockLabel, procName, nil, progStatus)
+}
+
+func resolveTerminalTitleAndAppWithProcess(rawTitle, blockLabel, procName string, procResp *rexProcessResponse, progStatus *rexProgramStatusResponse) (string, string) {
 	primaryRec := selectPrimaryProgramStatus(progStatus)
 
-	// 1. Resolve normalized app key: prefer program_status effective_app/app, then process/owner name.
+	// 1. Resolve normalized app key: prefer program_status effective_app/app,
+	//    then foreground process / runtime script fallback, then process/owner name.
 	app := ""
 	if primaryRec != nil {
 		if app == "" {
@@ -1534,6 +1539,9 @@ func resolveTerminalTitleAndApp(rawTitle, blockLabel, procName string, progStatu
 		if app == "" {
 			app = normalizeAppKey(primaryRec.App)
 		}
+	}
+	if app == "" {
+		app = extractAgentFromProcessResponse(procResp)
 	}
 	if app == "" {
 		app = normalizeAppKey(procName)
@@ -1644,12 +1652,32 @@ func normalizeAppKey(raw string) string {
 		return ""
 	case "claude-code", "claude_code", "claude":
 		return "claude-code"
-	case "antigravity", "agy":
+	case "antigravity", "agy", "antigravity-cli", "antigravity_cli":
 		return "antigravity"
-	case "codex", "openai-codex", "openai":
+	case "codex", "openai-codex", "openai_codex", "openai":
 		return "codex"
-	case "gemini", "gemini-cli":
+	case "opencode", "open-code", "open_code", "opencode-ai":
+		return "opencode"
+	case "pi", "pi-coding-agent", "pi_coding_agent", "pi-agent":
+		return "pi"
+	case "gemini", "gemini-cli", "gemini_cli":
 		return "gemini"
+	case "copilot", "copilot-cli", "copilot_cli", "github-copilot", "github_copilot", "gh-copilot":
+		return "copilot"
+	case "aider", "aider-chat", "aider_chat":
+		return "aider"
+	case "amp", "amp-cli", "amp_cli", "ampcode":
+		return "amp"
+	case "goose", "goose-cli", "goose_cli":
+		return "goose"
+	case "cursor-agent", "cursor_agent", "cursor-cli", "cursor_cli":
+		return "cursor-agent"
+	case "cline", "cline-cli", "cline_cli":
+		return "cline"
+	case "droid", "factory-droid", "factory_droid":
+		return "droid"
+	case "kiro", "kiro-cli", "kiro_cli":
+		return "kiro"
 	case "pwsh", "powershell", "powershell_ise", "windows-powershell":
 		return "powershell"
 	case "bash", "git-bash":
@@ -1669,6 +1697,167 @@ func normalizeAppKey(raw string) string {
 	default:
 		return lower
 	}
+}
+
+func isKnownAgentKey(key string) bool {
+	switch key {
+	case "claude-code", "codex", "opencode", "pi", "gemini", "copilot", "antigravity",
+		"aider", "amp", "goose", "cursor-agent", "cline", "droid", "kiro":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRuntimeInterpreter(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	slashed := strings.ReplaceAll(s, "\\", "/")
+	if strings.Contains(slashed, "/") {
+		slashed = path.Base(slashed)
+	}
+	slashed = strings.TrimPrefix(slashed, "-")
+	lower := strings.ToLower(stripExeSuffix(slashed))
+	for _, ext := range []string{".cmd", ".bat", ".ps1"} {
+		lower = strings.TrimSuffix(lower, ext)
+	}
+	switch lower {
+	case "node", "nodejs", "bun", "deno", "python", "python3", "py", "ruby", "npx", "uv", "uvx":
+		return true
+	}
+	if strings.HasPrefix(lower, "python3.") || strings.HasPrefix(lower, "python2.") {
+		return true
+	}
+	return false
+}
+
+func extractAgentFromProcessResponse(procResp *rexProcessResponse) string {
+	if procResp == nil {
+		return ""
+	}
+	if procResp.Foreground != nil {
+		return extractAgentFromProcessInfo(procResp.Foreground)
+	}
+	if procResp.Child != nil {
+		return extractAgentFromProcessInfo(procResp.Child)
+	}
+	return ""
+}
+
+func extractAgentFromProcessInfo(p *rexProcessInfo) string {
+	if p == nil {
+		return ""
+	}
+	if key := normalizeAppKey(cleanProcessLabel(p)); isKnownAgentKey(key) {
+		return key
+	}
+	if key := normalizeAppKey(p.Name); isKnownAgentKey(key) {
+		return key
+	}
+	if isRuntimeInterpreter(cleanProcessLabel(p)) || isRuntimeInterpreter(p.Name) || isRuntimeInterpreter(p.Argv0) {
+		if key := extractAgentFromScriptOrArgv(p.Script); key != "" {
+			return key
+		}
+		if key := extractAgentFromScriptOrArgv(p.Argv0); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+func extractAgentFromScriptOrArgv(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(s, "\\", "/")
+	if key := normalizeScriptToken(path.Base(slashed)); isKnownAgentKey(key) {
+		return key
+	}
+	parts := strings.Split(slashed, "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	for i := len(parts) - 2; i >= 0; i-- {
+		seg := strings.ToLower(strings.TrimSpace(parts[i]))
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if key := normalizeCompoundAgentSegment(seg); key != "" {
+			return key
+		}
+		if isUnderPackageRoot(parts, i) {
+			if key := normalizeScriptToken(seg); isKnownAgentKey(key) {
+				return key
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeScriptToken(token string) string {
+	s := strings.TrimSpace(token)
+	s = strings.TrimPrefix(s, "-")
+	lower := strings.ToLower(s)
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".ps1", ".mjs", ".cjs", ".js", ".ts", ".py", ".rb", ".sh"} {
+		if strings.HasSuffix(lower, ext) {
+			lower = lower[:len(lower)-len(ext)]
+			break
+		}
+	}
+	return normalizeAppKey(lower)
+}
+
+func normalizeCompoundAgentSegment(seg string) string {
+	switch seg {
+	case "claude-code", "claude_code":
+		return "claude-code"
+	case "openai-codex", "openai_codex":
+		return "codex"
+	case "opencode", "open-code", "open_code", "opencode-ai":
+		return "opencode"
+	case "pi-coding-agent", "pi_coding_agent", "pi-agent":
+		return "pi"
+	case "gemini-cli", "gemini_cli":
+		return "gemini"
+	case "copilot-cli", "copilot_cli", "github-copilot", "github_copilot", "gh-copilot":
+		return "copilot"
+	case "antigravity", "antigravity-cli", "antigravity_cli":
+		return "antigravity"
+	case "aider-chat", "aider_chat":
+		return "aider"
+	case "amp-cli", "amp_cli", "ampcode":
+		return "amp"
+	case "goose-cli", "goose_cli":
+		return "goose"
+	case "cursor-agent", "cursor_agent", "cursor-cli", "cursor_cli":
+		return "cursor-agent"
+	case "cline-cli", "cline_cli":
+		return "cline"
+	case "factory-droid", "factory_droid":
+		return "droid"
+	case "kiro-cli", "kiro_cli":
+		return "kiro"
+	default:
+		return ""
+	}
+}
+
+func isUnderPackageRoot(parts []string, idx int) bool {
+	if idx < 1 {
+		return false
+	}
+	parent := strings.ToLower(strings.TrimSpace(parts[idx-1]))
+	switch parent {
+	case "node_modules", "site-packages", "dist-packages", ".bin", "libexec", "cellar":
+		return true
+	}
+	if idx >= 2 && strings.HasPrefix(parent, "@") && strings.ToLower(strings.TrimSpace(parts[idx-2])) == "node_modules" {
+		return true
+	}
+	return false
 }
 
 func isRawExecutableTitle(raw string) bool {
@@ -1715,8 +1904,28 @@ func friendlyAppDisplayName(appKey, procName string) string {
 		return "Antigravity"
 	case "codex":
 		return "Codex"
+	case "opencode":
+		return "OpenCode"
+	case "pi":
+		return "Pi"
 	case "gemini":
-		return "Gemini"
+		return "Gemini CLI"
+	case "copilot":
+		return "GitHub Copilot"
+	case "aider":
+		return "Aider"
+	case "amp":
+		return "Amp"
+	case "goose":
+		return "Goose"
+	case "cursor-agent":
+		return "Cursor Agent"
+	case "cline":
+		return "Cline"
+	case "droid":
+		return "Droid"
+	case "kiro":
+		return "Kiro"
 	case "powershell":
 		return "PowerShell"
 	case "bash":

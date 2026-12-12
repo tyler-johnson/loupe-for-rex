@@ -41,19 +41,30 @@ type AgentSnippets struct {
 }
 
 type AgentIntegrationService struct {
-	homeDirFn func() (string, error)
+	homeDirFn         func() (string, error)
+	claudeConfigDirFn func() string
 }
 
 func NewAgentIntegrationService() *AgentIntegrationService {
 	return &AgentIntegrationService{
 		homeDirFn: os.UserHomeDir,
+		claudeConfigDirFn: func() string {
+			return os.Getenv("CLAUDE_CONFIG_DIR")
+		},
 	}
 }
 
 func newAgentIntegrationServiceWithHome(homeDir string) *AgentIntegrationService {
+	return newAgentIntegrationServiceWithHomeAndClaudeDir(homeDir, "")
+}
+
+func newAgentIntegrationServiceWithHomeAndClaudeDir(homeDir, claudeConfigDir string) *AgentIntegrationService {
 	return &AgentIntegrationService{
 		homeDirFn: func() (string, error) {
 			return homeDir, nil
+		},
+		claudeConfigDirFn: func() string {
+			return claudeConfigDir
 		},
 	}
 }
@@ -73,76 +84,113 @@ func (s *AgentIntegrationService) resolveHomeDir() (string, error) {
 	return home, nil
 }
 
-func (s *AgentIntegrationService) GetStatus() AgentIntegrationStatus {
+func (s *AgentIntegrationService) resolveDirs() (string, string, error) {
 	home, err := s.resolveHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	var override string
+	if s.claudeConfigDirFn != nil {
+		override = s.claudeConfigDirFn()
+	}
+	return home, resolveClaudeConfigDir(home, override), nil
+}
+
+func (s *AgentIntegrationService) GetStatus() AgentIntegrationStatus {
+	home, claudeDir, err := s.resolveDirs()
 	if err != nil {
 		return AgentIntegrationStatus{}
 	}
-	return getAgentIntegrationStatusInHome(home)
+	return getAgentIntegrationStatusInDirs(home, claudeDir)
 }
 
 func (s *AgentIntegrationService) InstallSkill(target string) (AgentIntegrationStatus, error) {
-	home, err := s.resolveHomeDir()
+	home, claudeDir, err := s.resolveDirs()
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
-	if err := installAgentSkillInHome(home, target); err != nil {
-		return getAgentIntegrationStatusInHome(home), err
+	if err := installAgentSkillInDirs(home, claudeDir, target); err != nil {
+		return getAgentIntegrationStatusInDirs(home, claudeDir), err
 	}
-	return getAgentIntegrationStatusInHome(home), nil
+	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
 }
 
 func (s *AgentIntegrationService) RemoveSkill(target string) (AgentIntegrationStatus, error) {
-	home, err := s.resolveHomeDir()
+	home, claudeDir, err := s.resolveDirs()
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
-	if err := removeAgentSkillInHome(home, target); err != nil {
-		return getAgentIntegrationStatusInHome(home), err
+	if err := removeAgentSkillInDirs(home, claudeDir, target); err != nil {
+		return getAgentIntegrationStatusInDirs(home, claudeDir), err
 	}
-	return getAgentIntegrationStatusInHome(home), nil
+	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
 }
 
 func (s *AgentIntegrationService) InstallClaudeSessionHook() (AgentIntegrationStatus, error) {
-	home, err := s.resolveHomeDir()
+	home, claudeDir, err := s.resolveDirs()
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
-	if err := installClaudeSessionHookInHome(home); err != nil {
-		return getAgentIntegrationStatusInHome(home), err
+	if err := installClaudeSessionHookInDir(claudeDir); err != nil {
+		return getAgentIntegrationStatusInDirs(home, claudeDir), err
 	}
-	return getAgentIntegrationStatusInHome(home), nil
+	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
 }
 
 func (s *AgentIntegrationService) RemoveClaudeSessionHook() (AgentIntegrationStatus, error) {
-	home, err := s.resolveHomeDir()
+	home, claudeDir, err := s.resolveDirs()
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
-	if err := removeClaudeSessionHookInHome(home); err != nil {
-		return getAgentIntegrationStatusInHome(home), err
+	if err := removeClaudeSessionHookInDir(claudeDir); err != nil {
+		return getAgentIntegrationStatusInDirs(home, claudeDir), err
 	}
-	return getAgentIntegrationStatusInHome(home), nil
+	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
 }
 
 func (s *AgentIntegrationService) GetSnippets() AgentSnippets {
-	home, err := s.resolveHomeDir()
+	_, claudeDir, err := s.resolveDirs()
 	if err != nil {
-		return buildAgentSnippets("")
+		return buildAgentSnippetsInDir("")
 	}
-	return buildAgentSnippets(home)
+	return buildAgentSnippetsInDir(claudeDir)
+}
+
+func resolveClaudeConfigDir(homeDir, envOverride string) string {
+	trimmed := strings.TrimSpace(envOverride)
+	if trimmed != "" {
+		if trimmed == "~" && strings.TrimSpace(homeDir) != "" {
+			return filepath.Clean(homeDir)
+		}
+		if (strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`)) && strings.TrimSpace(homeDir) != "" {
+			return filepath.Join(homeDir, trimmed[2:])
+		}
+		return filepath.Clean(trimmed)
+	}
+	if strings.TrimSpace(homeDir) == "" {
+		return ""
+	}
+	return filepath.Join(homeDir, ".claude")
 }
 
 func agentsSkillPath(homeDir string) string {
 	return filepath.Join(homeDir, ".agents", "skills", "loupe", "SKILL.md")
 }
 
+func claudeSkillPathInDir(claudeDir string) string {
+	return filepath.Join(claudeDir, "skills", "loupe", "SKILL.md")
+}
+
 func claudeSkillPath(homeDir string) string {
-	return filepath.Join(homeDir, ".claude", "skills", "loupe", "SKILL.md")
+	return claudeSkillPathInDir(resolveClaudeConfigDir(homeDir, ""))
+}
+
+func claudeSettingsPathInDir(claudeDir string) string {
+	return filepath.Join(claudeDir, "settings.json")
 }
 
 func claudeSettingsPath(homeDir string) string {
-	return filepath.Join(homeDir, ".claude", "settings.json")
+	return claudeSettingsPathInDir(resolveClaudeConfigDir(homeDir, ""))
 }
 
 func loupeSessionHookScriptNameForOS(goos string) string {
@@ -152,8 +200,16 @@ func loupeSessionHookScriptNameForOS(goos string) string {
 	return "loupe-session-start.sh"
 }
 
+func claudeHookScriptPathForOSInDir(claudeDir, goos string) string {
+	return filepath.Join(claudeDir, "hooks", loupeSessionHookScriptNameForOS(goos))
+}
+
 func claudeHookScriptPathForOS(homeDir, goos string) string {
-	return filepath.Join(homeDir, ".claude", "hooks", loupeSessionHookScriptNameForOS(goos))
+	return claudeHookScriptPathForOSInDir(resolveClaudeConfigDir(homeDir, ""), goos)
+}
+
+func claudeHookScriptPathInDir(claudeDir string) string {
+	return claudeHookScriptPathForOSInDir(claudeDir, runtime.GOOS)
 }
 
 func claudeHookScriptPath(homeDir string) string {
@@ -167,8 +223,12 @@ func loupeSessionHookCommandForPath(scriptPath, goos string) string {
 	return fmt.Sprintf(`sh "%s"`, scriptPath)
 }
 
+func loupeSessionHookCommandForClaudeDir(claudeDir string) string {
+	return loupeSessionHookCommandForPath(claudeHookScriptPathInDir(claudeDir), runtime.GOOS)
+}
+
 func loupeSessionHookCommandForHome(homeDir string) string {
-	return loupeSessionHookCommandForPath(claudeHookScriptPath(homeDir), runtime.GOOS)
+	return loupeSessionHookCommandForClaudeDir(resolveClaudeConfigDir(homeDir, ""))
 }
 
 func loupeSessionHookScriptContentForOS(goos string) string {
@@ -231,13 +291,17 @@ func dirExists(path string) bool {
 }
 
 func getAgentIntegrationStatusInHome(homeDir string) AgentIntegrationStatus {
+	return getAgentIntegrationStatusInDirs(homeDir, resolveClaudeConfigDir(homeDir, ""))
+}
+
+func getAgentIntegrationStatusInDirs(homeDir, claudeDir string) AgentIntegrationStatus {
 	agentsPath := agentsSkillPath(homeDir)
-	claudePath := claudeSkillPath(homeDir)
-	settingsPath := claudeSettingsPath(homeDir)
+	claudePath := claudeSkillPathInDir(claudeDir)
+	settingsPath := claudeSettingsPathInDir(claudeDir)
 
 	agentsInstalled := fileExists(agentsPath)
 	claudeInstalled := fileExists(claudePath)
-	hookInstalled, hookOutdated := inspectLoupeSessionHookInHome(homeDir)
+	hookInstalled, hookOutdated := inspectLoupeSessionHookInDir(claudeDir)
 
 	return AgentIntegrationStatus{
 		AgentsSkillInstalled: agentsInstalled,
@@ -253,20 +317,34 @@ func getAgentIntegrationStatusInHome(homeDir string) AgentIntegrationStatus {
 }
 
 func resolveSkillTargetPaths(homeDir, target string) ([]string, error) {
+	return resolveSkillTargetPathsInDirs(homeDir, resolveClaudeConfigDir(homeDir, ""), target)
+}
+
+func resolveSkillTargetPathsInDirs(homeDir, claudeDir, target string) ([]string, error) {
 	switch strings.ToLower(strings.TrimSpace(target)) {
-	case "agents":
+	case "agents",
+		"codex", "openai-codex", "openai_codex", "openai",
+		"opencode", "open-code", "open_code", "opencode-ai",
+		"pi", "pi-coding-agent", "pi_coding_agent", "pi-agent",
+		"gemini", "gemini-cli", "gemini_cli",
+		"copilot", "copilot-cli", "copilot_cli", "github-copilot", "github_copilot", "gh-copilot",
+		"antigravity", "agy", "antigravity-cli", "antigravity_cli":
 		return []string{agentsSkillPath(homeDir)}, nil
-	case "claude":
-		return []string{claudeSkillPath(homeDir)}, nil
+	case "claude", "claude-code", "claude_code":
+		return []string{claudeSkillPathInDir(claudeDir)}, nil
 	case "all":
-		return []string{agentsSkillPath(homeDir), claudeSkillPath(homeDir)}, nil
+		return []string{agentsSkillPath(homeDir), claudeSkillPathInDir(claudeDir)}, nil
 	default:
-		return nil, fmt.Errorf("unsupported skill target %q (expected \"agents\", \"claude\", or \"all\")", target)
+		return nil, fmt.Errorf("unsupported skill target %q (expected claude, codex, opencode, pi, gemini, copilot, antigravity, agents, or all)", target)
 	}
 }
 
 func installAgentSkillInHome(homeDir, target string) error {
-	paths, err := resolveSkillTargetPaths(homeDir, target)
+	return installAgentSkillInDirs(homeDir, resolveClaudeConfigDir(homeDir, ""), target)
+}
+
+func installAgentSkillInDirs(homeDir, claudeDir, target string) error {
+	paths, err := resolveSkillTargetPathsInDirs(homeDir, claudeDir, target)
 	if err != nil {
 		return err
 	}
@@ -280,7 +358,11 @@ func installAgentSkillInHome(homeDir, target string) error {
 }
 
 func removeAgentSkillInHome(homeDir, target string) error {
-	paths, err := resolveSkillTargetPaths(homeDir, target)
+	return removeAgentSkillInDirs(homeDir, resolveClaudeConfigDir(homeDir, ""), target)
+}
+
+func removeAgentSkillInDirs(homeDir, claudeDir, target string) error {
+	paths, err := resolveSkillTargetPathsInDirs(homeDir, claudeDir, target)
 	if err != nil {
 		return err
 	}
@@ -394,16 +476,20 @@ func hasLoupeSessionHook(root map[string]any) bool {
 	return installed
 }
 
-func isHookScriptOutdatedInHome(homeDir string) bool {
-	raw, err := os.ReadFile(claudeHookScriptPath(homeDir))
+func isHookScriptOutdatedInDir(claudeDir string) bool {
+	raw, err := os.ReadFile(claudeHookScriptPathInDir(claudeDir))
 	if err != nil {
 		return true
 	}
 	return normalizeSkillContent(string(raw)) != normalizeSkillContent(loupeSessionHookScriptContent())
 }
 
-func inspectLoupeSessionHookInHome(homeDir string) (installed bool, outdated bool) {
-	settingsPath := claudeSettingsPath(homeDir)
+func isHookScriptOutdatedInHome(homeDir string) bool {
+	return isHookScriptOutdatedInDir(resolveClaudeConfigDir(homeDir, ""))
+}
+
+func inspectLoupeSessionHookInDir(claudeDir string) (installed bool, outdated bool) {
+	settingsPath := claudeSettingsPathInDir(claudeDir)
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
 		return false, false
@@ -416,14 +502,18 @@ func inspectLoupeSessionHookInHome(homeDir string) (installed bool, outdated boo
 	if err := json.Unmarshal(trimmed, &root); err != nil {
 		return false, false
 	}
-	installed, outdated = inspectLoupeSessionHook(root, loupeSessionHookCommandForHome(homeDir))
+	installed, outdated = inspectLoupeSessionHook(root, loupeSessionHookCommandForClaudeDir(claudeDir))
 	if !installed {
 		return false, false
 	}
-	if !outdated && isHookScriptOutdatedInHome(homeDir) {
+	if !outdated && isHookScriptOutdatedInDir(claudeDir) {
 		outdated = true
 	}
 	return installed, outdated
+}
+
+func inspectLoupeSessionHookInHome(homeDir string) (installed bool, outdated bool) {
+	return inspectLoupeSessionHookInDir(resolveClaudeConfigDir(homeDir, ""))
 }
 
 func readJSONObjectFile(path string) (map[string]any, bool, error) {
@@ -460,13 +550,17 @@ func marshalIndentedJSON(v any) ([]byte, error) {
 }
 
 func installClaudeSessionHookInHome(homeDir string) error {
-	scriptPath := claudeHookScriptPath(homeDir)
+	return installClaudeSessionHookInDir(resolveClaudeConfigDir(homeDir, ""))
+}
+
+func installClaudeSessionHookInDir(claudeDir string) error {
+	scriptPath := claudeHookScriptPathInDir(claudeDir)
 	if err := atomicWriteFile(scriptPath, []byte(loupeSessionHookScriptContent()), loupeSessionHookScriptPerm()); err != nil {
 		return err
 	}
 
 	hookCommand := loupeSessionHookCommandForPath(scriptPath, runtime.GOOS)
-	settingsPath := claudeSettingsPath(homeDir)
+	settingsPath := claudeSettingsPathInDir(claudeDir)
 	root, _, err := readJSONObjectFile(settingsPath)
 	if err != nil {
 		return err
@@ -586,9 +680,9 @@ func removeLoupeSessionHook(root map[string]any) bool {
 	return true
 }
 
-func removeManagedHookScriptsInHome(homeDir string) error {
+func removeManagedHookScriptsInDir(claudeDir string) error {
 	for _, goos := range []string{"windows", "unix"} {
-		scriptPath := claudeHookScriptPathForOS(homeDir, goos)
+		scriptPath := claudeHookScriptPathForOSInDir(claudeDir, goos)
 		if err := os.Remove(scriptPath); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -596,8 +690,16 @@ func removeManagedHookScriptsInHome(homeDir string) error {
 	return nil
 }
 
+func removeManagedHookScriptsInHome(homeDir string) error {
+	return removeManagedHookScriptsInDir(resolveClaudeConfigDir(homeDir, ""))
+}
+
 func removeClaudeSessionHookInHome(homeDir string) error {
-	settingsPath := claudeSettingsPath(homeDir)
+	return removeClaudeSessionHookInDir(resolveClaudeConfigDir(homeDir, ""))
+}
+
+func removeClaudeSessionHookInDir(claudeDir string) error {
+	settingsPath := claudeSettingsPathInDir(claudeDir)
 	root, exists, err := readJSONObjectFile(settingsPath)
 	if err != nil {
 		return err
@@ -611,13 +713,13 @@ func removeClaudeSessionHookInHome(homeDir string) error {
 			return err
 		}
 	}
-	return removeManagedHookScriptsInHome(homeDir)
+	return removeManagedHookScriptsInDir(claudeDir)
 }
 
-func exampleHookCommandForSnippet(homeDir, goos string) string {
+func exampleHookCommandForSnippetInDir(claudeDir, goos string) string {
 	var scriptPath string
-	if strings.TrimSpace(homeDir) != "" {
-		scriptPath = claudeHookScriptPathForOS(homeDir, goos)
+	if strings.TrimSpace(claudeDir) != "" {
+		scriptPath = claudeHookScriptPathForOSInDir(claudeDir, goos)
 	} else if goos == "windows" {
 		scriptPath = `%USERPROFILE%\.claude\hooks\loupe-session-start.ps1`
 	} else {
@@ -627,10 +729,14 @@ func exampleHookCommandForSnippet(homeDir, goos string) string {
 }
 
 func buildAgentSnippets(homeDir string) AgentSnippets {
+	return buildAgentSnippetsInDir(resolveClaudeConfigDir(homeDir, ""))
+}
+
+func buildAgentSnippetsInDir(claudeDir string) AgentSnippets {
 	hookObj := map[string]any{
 		"hooks": map[string]any{
 			"SessionStart": []any{
-				newLoupeSessionHookEntry(exampleHookCommandForSnippet(homeDir, runtime.GOOS)),
+				newLoupeSessionHookEntry(exampleHookCommandForSnippetInDir(claudeDir, runtime.GOOS)),
 			},
 		},
 	}
@@ -653,28 +759,93 @@ func handleSkillCLI(args []string) int {
 		fmt.Fprintf(os.Stderr, "loupe skill: failed to resolve home directory: %v\n", err)
 		return 1
 	}
-	return runSkillCLICommand(args, home, os.Stdout, os.Stderr)
+	return runSkillCLICommandWithClaudeDir(args, home, os.Getenv("CLAUDE_CONFIG_DIR"), os.Stdout, os.Stderr)
 }
 
 func runSkillCLICommand(args []string, homeDir string, stdout, stderr io.Writer) int {
+	return runSkillCLICommandWithClaudeDir(args, homeDir, "", stdout, stderr)
+}
+
+func parseSkillTargetFlags(args []string) (target string, showHelp bool, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" {
+			continue
+		}
+		switch {
+		case arg == "-h" || arg == "--help" || arg == "help":
+			return "", true, nil
+		case arg == "--target" || arg == "--agent":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return "", false, fmt.Errorf("missing value for %s", arg)
+			}
+			target = strings.TrimSpace(args[i+1])
+			i++
+		case strings.HasPrefix(arg, "--target="):
+			val := strings.TrimSpace(strings.TrimPrefix(arg, "--target="))
+			if val == "" {
+				return "", false, errors.New("missing value for --target")
+			}
+			target = val
+		case strings.HasPrefix(arg, "--agent="):
+			val := strings.TrimSpace(strings.TrimPrefix(arg, "--agent="))
+			if val == "" {
+				return "", false, errors.New("missing value for --agent")
+			}
+			target = val
+		default:
+			return "", false, fmt.Errorf("unknown argument %q", arg)
+		}
+	}
+	return target, false, nil
+}
+
+func runSkillCLICommandWithClaudeDir(args []string, homeDir, claudeConfigDirEnv string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printSkillCLIUsage(stdout)
 		return 0
 	}
 
+	claudeDir := resolveClaudeConfigDir(homeDir, claudeConfigDirEnv)
+
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
 	case "setup":
-		if err := installAgentSkillInHome(homeDir, "agents"); err != nil {
-			fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
-			return 1
+		target, showHelp, err := parseSkillTargetFlags(args[1:])
+		if showHelp {
+			printSkillCLIUsage(stdout)
+			return 0
 		}
-		installed := []string{agentsSkillPath(homeDir)}
-		if dirExists(filepath.Join(homeDir, ".claude")) {
-			if err := installAgentSkillInHome(homeDir, "claude"); err != nil {
+		if err != nil {
+			fmt.Fprintf(stderr, "loupe skill setup: %v\n\n", err)
+			printSkillCLIUsage(stderr)
+			return 2
+		}
+
+		var installed []string
+		if target != "" {
+			paths, err := resolveSkillTargetPathsInDirs(homeDir, claudeDir, target)
+			if err != nil {
 				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
 				return 1
 			}
-			installed = append(installed, claudeSkillPath(homeDir))
+			if err := installAgentSkillInDirs(homeDir, claudeDir, target); err != nil {
+				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
+				return 1
+			}
+			installed = paths
+		} else {
+			if err := installAgentSkillInDirs(homeDir, claudeDir, "agents"); err != nil {
+				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
+				return 1
+			}
+			installed = append(installed, agentsSkillPath(homeDir))
+			if dirExists(claudeDir) {
+				if err := installAgentSkillInDirs(homeDir, claudeDir, "claude"); err != nil {
+					fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
+					return 1
+				}
+				installed = append(installed, claudeSkillPathInDir(claudeDir))
+			}
 		}
 		for _, p := range installed {
 			fmt.Fprintf(stdout, "Installed Loupe for Rex skill: %s\n", p)
@@ -682,29 +853,48 @@ func runSkillCLICommand(args []string, homeDir string, stdout, stderr io.Writer)
 		return 0
 
 	case "status":
-		st := getAgentIntegrationStatusInHome(homeDir)
+		st := getAgentIntegrationStatusInDirs(homeDir, claudeDir)
 		fmt.Fprintf(stdout, "Agent Skill (%s): %s\n", st.AgentsSkillPath, formatSkillStatusLabel(st.AgentsSkillInstalled, st.AgentsSkillOutdated))
 		fmt.Fprintf(stdout, "Claude Code Skill (%s): %s\n", st.ClaudeSkillPath, formatSkillStatusLabel(st.ClaudeSkillInstalled, st.ClaudeSkillOutdated))
 		fmt.Fprintf(stdout, "Claude Code SessionStart Hook (%s): %s\n", st.ClaudeSettingsPath, formatSkillStatusLabel(st.ClaudeHookInstalled, st.ClaudeHookOutdated))
 		return 0
 
 	case "remove":
-		statusBefore := getAgentIntegrationStatusInHome(homeDir)
-		if err := removeAgentSkillInHome(homeDir, "all"); err != nil {
+		target, showHelp, err := parseSkillTargetFlags(args[1:])
+		if showHelp {
+			printSkillCLIUsage(stdout)
+			return 0
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "loupe skill remove: %v\n\n", err)
+			printSkillCLIUsage(stderr)
+			return 2
+		}
+		effectiveTarget := target
+		if effectiveTarget == "" {
+			effectiveTarget = "all"
+		}
+		paths, err := resolveSkillTargetPathsInDirs(homeDir, claudeDir, effectiveTarget)
+		if err != nil {
 			fmt.Fprintf(stderr, "loupe skill remove: %v\n", err)
 			return 1
 		}
-		removedAny := false
-		if statusBefore.AgentsSkillInstalled {
-			fmt.Fprintf(stdout, "Removed Loupe for Rex skill: %s\n", statusBefore.AgentsSkillPath)
-			removedAny = true
+		existedBefore := make([]string, 0, len(paths))
+		for _, p := range paths {
+			if fileExists(p) {
+				existedBefore = append(existedBefore, p)
+			}
 		}
-		if statusBefore.ClaudeSkillInstalled {
-			fmt.Fprintf(stdout, "Removed Loupe for Rex skill: %s\n", statusBefore.ClaudeSkillPath)
-			removedAny = true
+		if err := removeAgentSkillInDirs(homeDir, claudeDir, effectiveTarget); err != nil {
+			fmt.Fprintf(stderr, "loupe skill remove: %v\n", err)
+			return 1
 		}
-		if !removedAny {
+		if len(existedBefore) == 0 {
 			fmt.Fprintln(stdout, "No Loupe for Rex skills were installed.")
+		} else {
+			for _, p := range existedBefore {
+				fmt.Fprintf(stdout, "Removed Loupe for Rex skill: %s\n", p)
+			}
 		}
 		return 0
 
@@ -734,10 +924,13 @@ func formatSkillStatusLabel(installed, outdated bool) string {
 }
 
 func printSkillCLIUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: loupe skill <setup|status|remove|print>")
+	fmt.Fprintln(w, "Usage: loupe skill <setup|status|remove|print> [--target <agent>]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "  setup   Install ~/.agents/skills/loupe/SKILL.md (and ~/.claude/skills/loupe/SKILL.md if ~/.claude exists)")
+	fmt.Fprintln(w, "  setup   Install ~/.agents/skills/loupe/SKILL.md (and Claude skill if Claude config dir exists)")
 	fmt.Fprintln(w, "  status  Show installation and update status for Loupe for Rex skills and hooks")
 	fmt.Fprintln(w, "  remove  Remove installed Loupe for Rex agent skills")
 	fmt.Fprintln(w, "  print   Print the embedded Loupe for Rex SKILL.md to stdout")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Options for setup/remove:")
+	fmt.Fprintln(w, "  --target, --agent <name>  Target agent: claude, codex, opencode, pi, gemini, copilot, antigravity, agents, or all")
 }

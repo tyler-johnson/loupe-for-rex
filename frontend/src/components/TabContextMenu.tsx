@@ -11,9 +11,10 @@ import {
   Send,
   X,
 } from "lucide-react";
-import type { TabContextMenuState } from "../types";
+import type { TabContextMenuState, TargetRexBlock } from "../types";
 import { modKeyLabel } from "../lib/platform";
 import { DISMISS_MENUS_EVENT } from "../lib/editActions";
+import { AgentIcon } from "./AgentIcon";
 import { computeCornerMenuPosition } from "./MenuPopup";
 
 interface TabContextMenuProps {
@@ -21,6 +22,7 @@ interface TabContextMenuProps {
   osName: string;
   fileManagerLabel: string;
   hasTargetRexBlock: boolean;
+  targetRexBlock?: TargetRexBlock | null;
   onClose: () => void;
   onKeepOpen: (tabId: string) => void;
   onMoveToNewWindow: (tabId: string) => void;
@@ -42,6 +44,7 @@ export function TabContextMenu({
   osName,
   fileManagerLabel,
   hasTargetRexBlock,
+  targetRexBlock = null,
   onClose,
   onKeepOpen,
   onMoveToNewWindow,
@@ -143,7 +146,13 @@ export function TabContextMenu({
   const mod = modKeyLabel(osName);
 
   const menuWidth = 248;
-  const subMenuLeft = pos.left + menuWidth + 195 > window.innerWidth;
+  const subMenuLeft = pos.left + menuWidth + 228 > window.innerWidth;
+  const targetTitle = targetRexBlock ? targetRexBlock.title || targetRexBlock.blockLabel : "";
+  const targetSessionDisplay = targetRexBlock
+    ? targetRexBlock.host
+      ? `${targetRexBlock.host} / ${targetRexBlock.sessionLabel}`
+      : targetRexBlock.sessionLabel
+    : "";
 
   const itemCls =
     "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded transition-colors cursor-pointer";
@@ -303,7 +312,26 @@ export function TabContextMenu({
                 subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
               }`}
             >
-              <div className="w-[192px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+              <div className="w-[224px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                {targetRexBlock && (
+                  <>
+                    <div
+                      title={`${targetTitle} · ${targetSessionDisplay}`}
+                      className="flex items-start gap-2 px-2.5 py-1.5 text-left select-none"
+                    >
+                      <AgentIcon app={targetRexBlock.app} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11.5px] font-medium text-[var(--text-primary)] truncate leading-tight">
+                          {targetTitle}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5">
+                          {targetSessionDisplay}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  </>
+                )}
                 <button
                   type="button"
                   className={itemCls}

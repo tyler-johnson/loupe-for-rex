@@ -2984,3 +2984,398 @@ func TestIsRelevantEventIncludesTitleAndProgramStatus(t *testing.T) {
 		t.Fatalf("expected unrelated block_event not to be relevant: %s", irrelevant)
 	}
 }
+
+func TestNormalizeAppKeyAndFriendlyDisplayNames(t *testing.T) {
+	normCases := []struct {
+		in   string
+		want string
+	}{
+		{"claude", "claude-code"},
+		{"claude-code", "claude-code"},
+		{"claude_code", "claude-code"},
+		{`C:\Users\Tyler\.local\bin\claude.exe`, "claude-code"},
+		{"codex", "codex"},
+		{"openai-codex", "codex"},
+		{"openai_codex", "codex"},
+		{"openai", "codex"},
+		{"opencode", "opencode"},
+		{"open-code", "opencode"},
+		{"open_code", "opencode"},
+		{"opencode-ai", "opencode"},
+		{"pi", "pi"},
+		{"pi-coding-agent", "pi"},
+		{"pi_coding_agent", "pi"},
+		{"pi-agent", "pi"},
+		{"gemini", "gemini"},
+		{"gemini-cli", "gemini"},
+		{"gemini_cli", "gemini"},
+		{"copilot", "copilot"},
+		{"copilot-cli", "copilot"},
+		{"copilot_cli", "copilot"},
+		{"github-copilot", "copilot"},
+		{"github_copilot", "copilot"},
+		{"gh-copilot", "copilot"},
+		{"antigravity", "antigravity"},
+		{"agy", "antigravity"},
+		{"antigravity-cli", "antigravity"},
+		{"aider", "aider"},
+		{"aider-chat", "aider"},
+		{"amp", "amp"},
+		{"amp-cli", "amp"},
+		{"ampcode", "amp"},
+		{"goose", "goose"},
+		{"goose-cli", "goose"},
+		{"cursor-agent", "cursor-agent"},
+		{"cursor-cli", "cursor-agent"},
+		{"cline", "cline"},
+		{"cline-cli", "cline"},
+		{"droid", "droid"},
+		{"factory-droid", "droid"},
+		{"kiro", "kiro"},
+		{"kiro-cli", "kiro"},
+		{"pwsh.exe", "powershell"},
+		{"-zsh", "zsh"},
+	}
+
+	for _, tc := range normCases {
+		if got := normalizeAppKey(tc.in); got != tc.want {
+			t.Errorf("normalizeAppKey(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	displayCases := []struct {
+		key  string
+		want string
+	}{
+		{"claude-code", "Claude Code"},
+		{"antigravity", "Antigravity"},
+		{"codex", "Codex"},
+		{"opencode", "OpenCode"},
+		{"pi", "Pi"},
+		{"gemini", "Gemini CLI"},
+		{"copilot", "GitHub Copilot"},
+		{"aider", "Aider"},
+		{"amp", "Amp"},
+		{"goose", "Goose"},
+		{"cursor-agent", "Cursor Agent"},
+		{"cline", "Cline"},
+		{"droid", "Droid"},
+		{"kiro", "Kiro"},
+	}
+
+	for _, tc := range displayCases {
+		if got := friendlyAppDisplayName(tc.key, "node"); got != tc.want {
+			t.Errorf("friendlyAppDisplayName(%q, \"node\") = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+}
+
+func TestResolveTerminalRuntimeScriptFallbackAndPriority(t *testing.T) {
+	cases := []struct {
+		name      string
+		rawTitle  string
+		procName  string
+		procResp  *rexProcessResponse
+		ps        *rexProgramStatusResponse
+		wantTitle string
+		wantApp   string
+	}{
+		{
+			name:     "node running opencode binary script",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "node",
+					Argv0:  "node",
+					Script: "/usr/local/bin/opencode",
+				},
+			},
+			wantTitle: "OpenCode",
+			wantApp:   "opencode",
+		},
+		{
+			name:     "bun running opencode script",
+			procName: "bun",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "bun",
+					Argv0:  "bun",
+					Script: "/home/dev/.bun/bin/opencode",
+				},
+			},
+			wantTitle: "OpenCode",
+			wantApp:   "opencode",
+		},
+		{
+			name:     "node running scoped pi-coding-agent",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "node",
+					Argv0:  "/usr/local/bin/node",
+					Script: "/Users/me/.nvm/versions/node/v22/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+				},
+			},
+			wantTitle: "Pi",
+			wantApp:   "pi",
+		},
+		{
+			name:     "node running Windows gemini-cli npm package",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "node.exe",
+					Argv0:  `C:\Program Files\nodejs\node.exe`,
+					Script: `C:\Users\Tyler\AppData\Roaming\npm\node_modules\@google\gemini-cli\dist\index.js`,
+				},
+			},
+			wantTitle: "Gemini CLI",
+			wantApp:   "gemini",
+		},
+		{
+			name:     "node running scoped GitHub copilot package",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "node",
+					Argv0:  "node",
+					Script: "/opt/homebrew/lib/node_modules/@github/copilot/dist/index.js",
+				},
+			},
+			wantTitle: "GitHub Copilot",
+			wantApp:   "copilot",
+		},
+		{
+			name:     "python running aider script",
+			procName: "python3",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "python3",
+					Argv0:  "python3",
+					Script: "/Users/me/.local/bin/aider",
+				},
+			},
+			wantTitle: "Aider",
+			wantApp:   "aider",
+		},
+		{
+			name:     "python3.12 running site-packages aider module",
+			procName: "python3.12",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "python3.12",
+					Argv0:  "python3.12",
+					Script: "/home/dev/.local/share/uv/tools/aider-chat/lib/python3.12/site-packages/aider/main.py",
+				},
+			},
+			wantTitle: "Aider",
+			wantApp:   "aider",
+		},
+		{
+			name:     "child script fallback when foreground is nil",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Child: &rexProcessInfo{
+					Name:   "node",
+					Argv0:  "node",
+					Script: "/usr/local/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+				},
+			},
+			wantTitle: "Pi",
+			wantApp:   "pi",
+		},
+		{
+			name:     "plain user project named pi does not false-positive",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "node",
+					Argv0:  "node",
+					Script: "/home/dev/projects/pi/server.js",
+				},
+			},
+			wantTitle: "node",
+			wantApp:   "node",
+		},
+		{
+			name:     "program_status effective_app takes priority over runtime script",
+			rawTitle: "Refactor auth",
+			procName: "node",
+			procResp: &rexProcessResponse{
+				Foreground: &rexProcessInfo{
+					Name:   "node",
+					Argv0:  "node",
+					Script: "/usr/local/bin/opencode",
+				},
+			},
+			ps: &rexProgramStatusResponse{
+				Records: []rexProgramStatusRecord{
+					{
+						App:          "codex",
+						EffectiveApp: "claude-code",
+						UpdatedAt:    "2026-12-12T22:00:00Z",
+					},
+				},
+			},
+			wantTitle: "Refactor auth",
+			wantApp:   "claude-code",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTitle, gotApp := resolveTerminalTitleAndAppWithProcess(tc.rawTitle, "shell", tc.procName, tc.procResp, tc.ps)
+			if gotTitle != tc.wantTitle || gotApp != tc.wantApp {
+				t.Fatalf("got title=%q app=%q, want title=%q app=%q", gotTitle, gotApp, tc.wantTitle, tc.wantApp)
+			}
+		})
+	}
+}
+
+func TestSkillTargetAliasesAndClaudeConfigDirOverride(t *testing.T) {
+	// 1. All Rex shared-dir aliases resolve to ~/.agents/skills/loupe/SKILL.md and install/remove cleanly.
+	tmpHome := t.TempDir()
+	svc := newAgentIntegrationServiceWithHome(tmpHome)
+
+	sharedAliases := []string{
+		"agents", "codex", "opencode", "pi", "gemini", "copilot", "antigravity",
+		"openai-codex", "open-code", "pi-coding-agent", "gemini-cli", "github-copilot", "agy",
+	}
+	for _, alias := range sharedAliases {
+		st, err := svc.InstallSkill(alias)
+		if err != nil {
+			t.Fatalf("InstallSkill(%q) failed: %v", alias, err)
+		}
+		if !st.AgentsSkillInstalled || st.ClaudeSkillInstalled {
+			t.Fatalf("InstallSkill(%q) unexpected status: %+v", alias, st)
+		}
+		st, err = svc.RemoveSkill(alias)
+		if err != nil {
+			t.Fatalf("RemoveSkill(%q) failed: %v", alias, err)
+		}
+		if st.AgentsSkillInstalled {
+			t.Fatalf("RemoveSkill(%q) left agents skill installed: %+v", alias, st)
+		}
+	}
+
+	// 2. Claude aliases resolve to ~/.claude/skills/loupe/SKILL.md.
+	for _, alias := range []string{"claude", "claude-code", "claude_code"} {
+		st, err := svc.InstallSkill(alias)
+		if err != nil {
+			t.Fatalf("InstallSkill(%q) failed: %v", alias, err)
+		}
+		if !st.ClaudeSkillInstalled || st.AgentsSkillInstalled {
+			t.Fatalf("InstallSkill(%q) unexpected status: %+v", alias, st)
+		}
+		st, err = svc.RemoveSkill(alias)
+		if err != nil {
+			t.Fatalf("RemoveSkill(%q) failed: %v", alias, err)
+		}
+		if st.ClaudeSkillInstalled {
+			t.Fatalf("RemoveSkill(%q) left claude skill installed: %+v", alias, st)
+		}
+	}
+
+	// 3. CLI --target and --agent flags on setup and remove.
+	cliHome := t.TempDir()
+	var outBuf, errBuf bytes.Buffer
+	if code := runSkillCLICommand([]string{"setup", "--target", "opencode"}, cliHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("CLI setup --target opencode failed (%d): %s", code, errBuf.String())
+	}
+	st := getAgentIntegrationStatusInHome(cliHome)
+	if !st.AgentsSkillInstalled || st.ClaudeSkillInstalled {
+		t.Fatalf("expected only agents skill after --target opencode, got %+v", st)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := runSkillCLICommand([]string{"setup", "--agent=claude-code"}, cliHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("CLI setup --agent=claude-code failed (%d): %s", code, errBuf.String())
+	}
+	st = getAgentIntegrationStatusInHome(cliHome)
+	if !st.AgentsSkillInstalled || !st.ClaudeSkillInstalled {
+		t.Fatalf("expected both skills installed after --agent=claude-code, got %+v", st)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := runSkillCLICommand([]string{"remove", "--target=pi"}, cliHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("CLI remove --target=pi failed (%d): %s", code, errBuf.String())
+	}
+	st = getAgentIntegrationStatusInHome(cliHome)
+	if st.AgentsSkillInstalled || !st.ClaudeSkillInstalled {
+		t.Fatalf("expected only claude skill remaining after remove --target=pi, got %+v", st)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := runSkillCLICommand([]string{"setup", "--target"}, cliHome, &outBuf, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 for missing --target value, got %d", code)
+	}
+	if code := runSkillCLICommand([]string{"setup", "--target", "unknown-cli"}, cliHome, &outBuf, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 for unknown target, got %d", code)
+	}
+
+	// 4. CLAUDE_CONFIG_DIR override redirects Claude skill, settings.json, hook script, and snippets.
+	overrideHome := t.TempDir()
+	customClaudeDir := filepath.Join(t.TempDir(), "custom-claude-cfg")
+	svcOverride := newAgentIntegrationServiceWithHomeAndClaudeDir(overrideHome, customClaudeDir)
+
+	stOver, err := svcOverride.InstallSkill("all")
+	if err != nil {
+		t.Fatalf("InstallSkill(all) with CLAUDE_CONFIG_DIR failed: %v", err)
+	}
+	wantCustomSkill := filepath.Join(customClaudeDir, "skills", "loupe", "SKILL.md")
+	wantCustomSettings := filepath.Join(customClaudeDir, "settings.json")
+	if stOver.ClaudeSkillPath != wantCustomSkill || stOver.ClaudeSettingsPath != wantCustomSettings {
+		t.Fatalf("unexpected overridden paths: %+v", stOver)
+	}
+	if !fileExists(wantCustomSkill) {
+		t.Fatalf("expected Claude skill written to %s", wantCustomSkill)
+	}
+	if fileExists(claudeSkillPath(overrideHome)) {
+		t.Fatalf("default ~/.claude skill path must stay untouched when CLAUDE_CONFIG_DIR is set")
+	}
+
+	stHook, err := svcOverride.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook with CLAUDE_CONFIG_DIR failed: %v", err)
+	}
+	if !stHook.ClaudeHookInstalled || stHook.ClaudeHookOutdated {
+		t.Fatalf("expected Claude hook installed in custom dir, got %+v", stHook)
+	}
+	if !fileExists(wantCustomSettings) || !fileExists(claudeHookScriptPathInDir(customClaudeDir)) {
+		t.Fatalf("expected hook settings & script under %s", customClaudeDir)
+	}
+	snips := svcOverride.GetSnippets()
+	if !strings.Contains(snips.ClaudeHookJson, filepath.Base(customClaudeDir)) {
+		t.Fatalf("expected GetSnippets ClaudeHookJson to reference custom dir %s, got:\n%s", customClaudeDir, snips.ClaudeHookJson)
+	}
+
+	// 5. CLI honors explicit CLAUDE_CONFIG_DIR when setup runs without --target (if custom dir exists).
+	cliOverHome := t.TempDir()
+	cliCustomClaude := filepath.Join(t.TempDir(), "cli-claude")
+	if err := os.MkdirAll(cliCustomClaude, 0755); err != nil {
+		t.Fatal(err)
+	}
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := runSkillCLICommandWithClaudeDir([]string{"setup"}, cliOverHome, cliCustomClaude, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("runSkillCLICommandWithClaudeDir(setup) failed (%d): %s", code, errBuf.String())
+	}
+	if !fileExists(filepath.Join(cliCustomClaude, "skills", "loupe", "SKILL.md")) {
+		t.Fatalf("expected CLI setup to install skill into CLAUDE_CONFIG_DIR %s", cliCustomClaude)
+	}
+
+	// 6. Tilde expansion in CLAUDE_CONFIG_DIR and env var pickup in NewAgentIntegrationService.
+	if got := resolveClaudeConfigDir(overrideHome, "~/my-claude"); got != filepath.Join(overrideHome, "my-claude") {
+		t.Fatalf("resolveClaudeConfigDir tilde expansion = %q", got)
+	}
+	envClaude := filepath.Join(t.TempDir(), "env-claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", envClaude)
+	envSvc := NewAgentIntegrationService()
+	envSvc.homeDirFn = func() (string, error) { return overrideHome, nil }
+	if got := envSvc.GetStatus().ClaudeSkillPath; got != filepath.Join(envClaude, "skills", "loupe", "SKILL.md") {
+		t.Fatalf("NewAgentIntegrationService did not honor CLAUDE_CONFIG_DIR: got %q", got)
+	}
+}

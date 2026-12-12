@@ -48,11 +48,14 @@ import {
   runInputEditAction,
   unregisterEditorView,
 } from "../../lib/editActions";
+import type { TargetRexBlock } from "../../types";
+import { AgentIcon } from "../AgentIcon";
 import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
 
 export interface EditorFileContextProps {
   osName?: string;
   hasTargetRexBlock?: boolean;
+  targetRexBlock?: TargetRexBlock | null;
   onToggleWordWrap?: () => void;
   onCopyRelativePath?: () => void;
   onCopyAbsolutePath?: () => void;
@@ -163,6 +166,7 @@ export function CodeEditor({
   jumpToLineNonce,
   osName = "",
   hasTargetRexBlock = false,
+  targetRexBlock = null,
   onToggleWordWrap,
   onCopyRelativePath,
   onCopyAbsolutePath,
@@ -490,32 +494,53 @@ export function CodeEditor({
         });
       }
       if (onSendToRex) {
+        const targetTitle = targetRexBlock
+          ? targetRexBlock.title || targetRexBlock.blockLabel
+          : "";
+        const targetSession = targetRexBlock
+          ? targetRexBlock.host
+            ? `${targetRexBlock.host} / ${targetRexBlock.sessionLabel}`
+            : targetRexBlock.sessionLabel
+          : "";
+        const sendSubmenu: PopupMenuEntry[] = [
+          ...(targetRexBlock
+            ? [
+                {
+                  type: "header" as const,
+                  label: targetTitle,
+                  sublabel: targetSession,
+                  title: `${targetTitle} · ${targetSession}`,
+                  icon: <AgentIcon app={targetRexBlock.app} className="w-3.5 h-3.5 shrink-0" />,
+                },
+                { type: "separator" as const },
+              ]
+            : []),
+          {
+            type: "item",
+            label: "@relative/path",
+            monoLabel: true,
+            accentLabel: true,
+            onSelect: () => onSendToRex("at"),
+          },
+          {
+            type: "item",
+            label: "relative/path",
+            monoLabel: true,
+            onSelect: () => onSendToRex("relative"),
+          },
+          {
+            type: "item",
+            label: "absolute/path",
+            monoLabel: true,
+            onSelect: () => onSendToRex("absolute"),
+          },
+        ];
         items.push({
           type: "item",
           label: "Send to Rex",
           icon: <Send className="w-3.5 h-3.5 text-[var(--accent)]" />,
           disabled: !hasTargetRexBlock,
-          submenu: [
-            {
-              type: "item",
-              label: "@relative/path",
-              monoLabel: true,
-              accentLabel: true,
-              onSelect: () => onSendToRex("at"),
-            },
-            {
-              type: "item",
-              label: "relative/path",
-              monoLabel: true,
-              onSelect: () => onSendToRex("relative"),
-            },
-            {
-              type: "item",
-              label: "absolute/path",
-              monoLabel: true,
-              onSelect: () => onSendToRex("absolute"),
-            },
-          ],
+          submenu: sendSubmenu,
         });
       }
     }
@@ -527,6 +552,7 @@ export function CodeEditor({
     readOnly,
     settings.wordWrap,
     hasTargetRexBlock,
+    targetRexBlock,
     onToggleWordWrap,
     onCopyRelativePath,
     onCopyAbsolutePath,
