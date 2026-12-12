@@ -25,7 +25,7 @@ param(
     [string]$Prompt = "Give a concise 3-bullet overview of how the Go backend works, referencing the key files.",
     [string]$ExePath = "",
     [switch]$SkipClaude,
-    [switch]$HideSidebar
+    [switch]$KeepSidebar
 )
 
 Set-StrictMode -Version Latest
@@ -336,34 +336,37 @@ $newRexPtr = New-Object System.IntPtr -ArgumentList ([int64]$newRexHwnd)
 [LoupePromoWin.Native]::SetForegroundWindow($newRexPtr) | Out-Null
 Start-Sleep -Milliseconds 300
 
-# Poll briefly for the new Rex window to register its own client_id (falls back to original clientId).
-$targetClientId = $clientId
+# Poll briefly for the new Rex window to register its own client_id.
+# Only send session.select / sidebar.toggle if a brand-new client_id appeared — NEVER mutate the original Rex window!
+$newClientId = ""
 $clientWaitDeadline = (Get-Date).AddSeconds(3)
 while ((Get-Date) -lt $clientWaitDeadline) {
     $afterClientIds = @(Get-LocalRexAppClientIds)
-    $foundNew = $false
     foreach ($cid in $afterClientIds) {
         if ($beforeClientIds -notcontains $cid) {
-            $targetClientId = $cid
-            $foundNew = $true
+            $newClientId = $cid
             break
         }
     }
-    if ($foundNew) { break }
+    if (-not [string]::IsNullOrWhiteSpace($newClientId)) { break }
     Start-Sleep -Milliseconds 150
 }
 
-& rex -C $targetClientId do session.select ("session_id=" + $sessionId) | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning ("rex -C {0} do session.select returned exit code {1}." -f $targetClientId, $LASTEXITCODE)
-}
-
-if ($HideSidebar) {
-    Start-Sleep -Milliseconds 150
-    & rex -C $targetClientId do client.sidebar.toggle | Out-Null
+if (-not [string]::IsNullOrWhiteSpace($newClientId)) {
+    & rex -C $newClientId do session.select ("session_id=" + $sessionId) | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning ("rex -C {0} do client.sidebar.toggle returned exit code {1}." -f $targetClientId, $LASTEXITCODE)
+        Write-Warning ("rex -C {0} do session.select returned exit code {1}." -f $newClientId, $LASTEXITCODE)
     }
+
+    if (-not $KeepSidebar) {
+        Start-Sleep -Milliseconds 150
+        & rex -C $newClientId do client.sidebar.toggle | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning ("rex -C {0} do client.sidebar.toggle returned exit code {1}." -f $newClientId, $LASTEXITCODE)
+        }
+    }
+} else {
+    Write-Warning ("New Rex window did not register a separate client_id; leaving your existing Rex window untouched. Select '{0}' in the new Rex window." -f $SessionLabel)
 }
 
 # 7. Start Claude with initial prompt unless -SkipClaude
