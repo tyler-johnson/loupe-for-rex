@@ -63,8 +63,6 @@ interface SettingsModalProps {
 
 type Category = SettingsCategory;
 
-const UI_SCALES = [85, 90, 100, 110, 115, 125, 135, 150];
-
 function Toggle({
   checked,
   onChange,
@@ -578,25 +576,17 @@ export function SettingsModal({
                   description="Dock the file explorer sidebar on the left or right side of the window."
                 />
 
-                <div className="flex items-start justify-between gap-6 py-3 border-b border-[var(--border-subtle)]">
-                  <div className="space-y-0.5">
-                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Interface Zoom</div>
-                    <div className="text-[12.5px] text-[var(--text-secondary)]">
-                      Scale the entire interface cleanly for high-DPI / 1440p / 4K monitors (Ctrl+= / Ctrl+- / Ctrl+0).
-                    </div>
-                  </div>
-                  <select
-                    value={settings.uiScale}
-                    onChange={(e) => onUpdate({ uiScale: Number(e.target.value) })}
-                    className="bg-[var(--bg-base)] border border-[var(--border-strong)] rounded-md px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] outline-none focus:border-[var(--accent)] cursor-pointer"
-                  >
-                    {UI_SCALES.map((pct) => (
-                      <option key={pct} value={pct} className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
-                        {pct}%
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Segmented
+                  value={settings.uiScale < 96 ? 92 : settings.uiScale > 105 ? 110 : 100}
+                  options={[
+                    { value: 92, label: "Small" },
+                    { value: 100, label: "Medium" },
+                    { value: 110, label: "Large" },
+                  ]}
+                  onChange={(v) => onUpdate({ uiScale: v })}
+                  label="Interface Size"
+                  description="Adjusts overall UI size on top of your OS display scaling."
+                />
 
                 <Toggle
                   checked={settings.showHiddenByDefault}

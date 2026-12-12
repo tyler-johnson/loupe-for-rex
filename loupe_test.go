@@ -488,6 +488,58 @@ func TestSettingsSanitizeHiddenRemoteHosts(t *testing.T) {
 	}
 }
 
+func TestSettingsSanitizeUIScale(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{-10, 100},
+		{0, 100},
+		{80, 92},
+		{85, 92},
+		{90, 92},
+		{92, 92},
+		{95, 92},
+		{96, 100},
+		{100, 100},
+		{105, 100},
+		{106, 110},
+		{110, 110},
+		{115, 110},
+		{125, 110},
+		{150, 110},
+		{200, 110},
+	}
+
+	for _, tc := range cases {
+		s := defaultAppSettings()
+		s.UIScale = tc.in
+		got := sanitizeSettings(s).UIScale
+		if got != tc.want {
+			t.Fatalf("sanitizeSettings(UIScale=%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+
+	// Verify legacy settings.json values snap cleanly through unmarshalSettingsJSON.
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{`{"uiScale": 85}`, 92},
+		{`{"uiScale": 100}`, 100},
+		{`{"uiScale": 125}`, 110},
+		{`{}`, 100},
+	} {
+		loaded, err := unmarshalSettingsJSON([]byte(tc.raw))
+		if err != nil {
+			t.Fatalf("unmarshalSettingsJSON(%s) failed: %v", tc.raw, err)
+		}
+		if loaded.UIScale != tc.want {
+			t.Fatalf("unmarshalSettingsJSON(%s).UIScale = %d, want %d", tc.raw, loaded.UIScale, tc.want)
+		}
+	}
+}
+
 func TestParseLoupeURL(t *testing.T) {
 	// 1. Full query params (POSIX remote path)
 	req, err := ParseLoupeURL("loupe://open?path=/home/dev/my%20report.html&host=workstation&mode=preview&line=42&block=blk_1&session=sess_1")
@@ -2624,5 +2676,104 @@ func TestParseSessionFilterFlagsAndMatching(t *testing.T) {
 	case extra := <-received:
 		t.Fatalf("expected non-matching session url_clicked to be ignored, got %q", extra)
 	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func TestResolveTerminalTitleAndApp(t *testing.T) {
+	// 1. Claude Code live title + program_status claude-code
+	claudePS := &rexProgramStatusResponse{
+		Records: []rexProgramStatusRecord{
+			{
+				State:        "working",
+				App:          "claude-code",
+				EffectiveApp: "claude-code",
+				Title:        "Background summary",
+				Msg:          "Running tests",
+				UpdatedAt:    "2026-12-12T22:00:00Z",
+				Owner:        &rexOwnerInfo{PID: 9996, Name: "claude.exe"},
+			},
+		},
+	}
+	title, app := resolveTerminalTitleAndApp("Fidelity work in old battle royale folder", "shell", "claude", claudePS)
+	if title != "Fidelity work in old battle royale folder" || app != "claude-code" {
+		t.Fatalf("claude-code case: got title=%q app=%q", title, app)
+	}
+
+	// 2. Antigravity with noisy Windows cmd.exe raw title -> selects primary program_status msg & antigravity
+	agyPS := &rexProgramStatusResponse{
+		Records: []rexProgramStatusRecord{
+			{
+				ID:           "subtask-1",
+				State:        "working",
+				App:          "antigravity",
+				EffectiveApp: "antigravity",
+				Msg:          "Subtask status",
+				UpdatedAt:    "2026-12-12T22:05:00Z",
+				Owner:        &rexOwnerInfo{PID: 32504, Name: "agy.exe"},
+			},
+			{
+				ID:           "",
+				State:        "working",
+				App:          "antigravity",
+				EffectiveApp: "antigravity",
+				Msg:          "Godot Simultaneous Runs RAM Usage",
+				UpdatedAt:    "2026-12-12T22:01:00Z",
+				Owner:        &rexOwnerInfo{PID: 32504, Name: "agy.exe"},
+			},
+		},
+	}
+	title, app = resolveTerminalTitleAndApp(`C:\WINDOWS\system32\cmd.exe `, "shell", "cmd", agyPS)
+	if title != "Godot Simultaneous Runs RAM Usage" || app != "antigravity" {
+		t.Fatalf("antigravity case: got title=%q app=%q", title, app)
+	}
+
+	// 3. Codex live title with rotating spinner symbol preserved verbatim + codex detection
+	title, app = resolveTerminalTitleAndApp("⠋ Eval metrics run #42", "shell", "codex", nil)
+	if title != "⠋ Eval metrics run #42" || app != "codex" {
+		t.Fatalf("codex spinner case: got title=%q app=%q", title, app)
+	}
+
+	// 4. Plain PowerShell fallback (raw WindowsApps pwsh.exe title + generic "shell" label -> "PowerShell")
+	title, app = resolveTerminalTitleAndApp(
+		`C:\Program Files\WindowsApps\Microsoft.PowerShell_7.4.6.0_x64__8wekyb3d8bbwe\pwsh.exe`,
+		"shell",
+		"pwsh",
+		nil,
+	)
+	if title != "PowerShell" || app != "powershell" {
+		t.Fatalf("powershell fallback: got title=%q app=%q", title, app)
+	}
+
+	// 5. Plain bash fallback (empty title + generic "shell" label -> "bash", never "shell")
+	title, app = resolveTerminalTitleAndApp("", "shell", "bash", nil)
+	if title != "bash" || app != "bash" {
+		t.Fatalf("bash fallback: got title=%q app=%q", title, app)
+	}
+
+	// 6. Non-generic block label preserved when no live title or program_status exists
+	title, app = resolveTerminalTitleAndApp("", "dev-server", "node", nil)
+	if title != "dev-server" || app != "node" {
+		t.Fatalf("custom block label fallback: got title=%q app=%q", title, app)
+	}
+}
+
+func TestIsRelevantEventIncludesTitleAndProgramStatus(t *testing.T) {
+	rs := NewRexService(NewRootRegistry(), nil, nil)
+
+	relevant := []string{
+		`{"type":"session_event","payload":{"session_id":"sess-1","event":{"type":"block_event","payload":{"block_id":"blk-1","name":"title_changed","payload":{"title":"New title"}}}}}`,
+		`{"type":"session_event","payload":{"session_id":"sess-1","event":{"type":"block_event","payload":{"block_id":"blk-1","name":"program_status_changed","payload":{}}}}}`,
+		`{"type":"session_event","payload":{"session_id":"sess-1","event":{"type":"block_event","payload":{"block_id":"blk-1","name":"focus_changed","payload":{}}}}}`,
+		`{"type":"session_event","payload":{"session_id":"sess-1","event":{"type":"focus_changed","payload":{}}}}`,
+	}
+	for _, ev := range relevant {
+		if !rs.isRelevantEvent(ev) {
+			t.Fatalf("expected event to be relevant: %s", ev)
+		}
+	}
+
+	irrelevant := `{"type":"session_event","payload":{"session_id":"sess-1","event":{"type":"block_event","payload":{"block_id":"blk-1","name":"bell","payload":{}}}}}`
+	if rs.isRelevantEvent(irrelevant) {
+		t.Fatalf("expected unrelated block_event not to be relevant: %s", irrelevant)
 	}
 }

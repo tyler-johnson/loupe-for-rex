@@ -63,14 +63,15 @@ import {
   ConsumeWindowInitTab,
   OpenTabInNewWindow,
 } from "../bindings/loupe-for-rex/windowservice";
-import type {
-  ContextMenuState,
-  PromptDialogState,
-  TabContextMenuState,
-  TabItem,
-  TargetRexBlock,
-  ToastMessage,
-  ViewMode,
+import {
+  targetBlockKey,
+  type ContextMenuState,
+  type PromptDialogState,
+  type TabContextMenuState,
+  type TabItem,
+  type TargetRexBlock,
+  type ToastMessage,
+  type ViewMode,
 } from "./types";
 import {
   defaultViewModeForKind,
@@ -148,7 +149,23 @@ const DEFAULT_SETTINGS: AppSettings = {
   checkForUpdates: true,
 };
 
-const ZOOM_STEPS = [85, 90, 100, 110, 115, 125, 135, 150];
+function normalizeForDirContains(p: string, host: string, osName: string): string {
+  const trimmed = p.trim();
+  if (!trimmed) return "";
+  const slashed = trimmed.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!slashed) return "/";
+  const isWin = host ? /^[a-zA-Z]:\//.test(slashed) || /^[a-zA-Z]:$/.test(slashed) : osName === "windows";
+  return isWin ? slashed.toLowerCase() : slashed;
+}
+
+function pathWithinDir(dirPath: string, candidatePath: string, host: string, osName: string): boolean {
+  const normDir = normalizeForDirContains(dirPath, host, osName);
+  const normCandidate = normalizeForDirContains(candidatePath, host, osName);
+  if (!normDir || !normCandidate) return false;
+  if (normCandidate === normDir) return true;
+  if (normDir === "/") return normCandidate.startsWith("/");
+  return normCandidate.startsWith(normDir + "/");
+}
 
 export default function App() {
   const windowId = useMemo(
@@ -184,7 +201,8 @@ export default function App() {
   const [tabs, setTabs] = useState<TabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
 
-  const [selectedBlockKey, setSelectedBlockKey] = useState<string>("");
+  const [targetBlockMode, setTargetBlockMode] = useState<"auto" | "manual">("auto");
+  const [manualBlockKey, setManualBlockKey] = useState<string>("");
   const [quickOpenOpen, setQuickOpenOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory | undefined>(
@@ -352,33 +370,12 @@ export default function App() {
     });
   }, [updateSettings]);
 
-  // Apply native WebView zoom whenever uiScale changes.
+  // Apply native WebView zoom whenever uiScale changes (92 = Small, 100 = Medium, 110 = Large).
   useEffect(() => {
-    const factor = Math.max(0.8, Math.min(1.5, (settings.uiScale || 100) / 100));
-    void Window.SetZoom(factor).catch(() => {});
+    const scale = settings.uiScale || 100;
+    const snapped = scale < 96 ? 92 : scale > 105 ? 110 : 100;
+    void Window.SetZoom(snapped / 100).catch(() => {});
   }, [settings.uiScale]);
-
-  const stepZoom = useCallback(
-    (direction: "in" | "out" | "reset") => {
-      if (direction === "reset") {
-        updateSettings({ uiScale: 100 });
-        pushToast("Zoom: 100%", "info");
-        return;
-      }
-      const cur = settingsRef.current.uiScale;
-      if (direction === "in") {
-        const next = ZOOM_STEPS.find((s) => s > cur) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
-        updateSettings({ uiScale: next });
-        pushToast(`Zoom: ${next}%`, "info");
-      } else {
-        const prevSteps = ZOOM_STEPS.filter((s) => s < cur);
-        const next = prevSteps.length > 0 ? prevSteps[prevSteps.length - 1] : ZOOM_STEPS[0];
-        updateSettings({ uiScale: next });
-        pushToast(`Zoom: ${next}%`, "info");
-      }
-    },
-    [pushToast, updateSettings]
-  );
 
   const toggleWordWrap = useCallback(() => {
     const next = !settingsRef.current.wordWrap;
@@ -399,6 +396,8 @@ export default function App() {
           sessionLabel: sess.label || sess.sessionId.slice(0, 10),
           blockId: b.blockId,
           blockLabel: b.label || "terminal",
+          title: b.title || b.label || b.processName || "Terminal",
+          app: b.app || "",
           processName: b.processName || "",
           cwd: b.cwd || "",
           focused: b.focused || b.blockId === sess.focusedBlockId,
@@ -408,24 +407,86 @@ export default function App() {
     return list;
   }, [rexState.sessions]);
 
-  useEffect(() => {
-    if (availableBlocks.length === 0) {
-      if (selectedBlockKey !== "") setSelectedBlockKey("");
-      return;
-    }
-    const stillExists = availableBlocks.some(
-      (b) => `${b.host}::${b.sessionId}::${b.blockId}` === selectedBlockKey
-    );
-    if (!stillExists) {
-      const preferred = availableBlocks.find((b) => b.focused) ?? availableBlocks[0];
-      setSelectedBlockKey(`${preferred.host}::${preferred.sessionId}::${preferred.blockId}`);
-    }
-  }, [availableBlocks, selectedBlockKey]);
-
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
     [tabs, activeTabId]
   );
+
+  // Smart Auto target resolution: follows active file's host/session/cwd and Rex focus.
+  const autoTargetBlock = useMemo<TargetRexBlock | null>(() => {
+    if (availableBlocks.length === 0) return null;
+
+    if (activeTab) {
+      const sameHostBlocks = availableBlocks.filter((b) => b.host === activeTab.host);
+      if (sameHostBlocks.length > 0) {
+        const directCwdBlocks = sameHostBlocks.filter(
+          (b) =>
+            pathWithinDir(b.cwd, activeTab.path, activeTab.host, rexState.os) ||
+            (activeTab.rootPath &&
+              pathWithinDir(b.cwd, activeTab.rootPath, activeTab.host, rexState.os))
+        );
+        if (directCwdBlocks.length > 0) {
+          const focusedDirect = directCwdBlocks.find((b) => b.focused);
+          if (focusedDirect) return focusedDirect;
+          const directSessionIds = new Set(directCwdBlocks.map((b) => b.sessionId));
+          const focusedInDirectSession = sameHostBlocks.find(
+            (b) => b.focused && directSessionIds.has(b.sessionId)
+          );
+          if (focusedInDirectSession) return focusedInDirectSession;
+          return directCwdBlocks[0];
+        }
+
+        const matchingSessionIds = new Set<string>();
+        for (const sess of rexState.sessions ?? []) {
+          if ((sess.host || "") !== activeTab.host) continue;
+          const matchesRoot = (sess.roots ?? []).some(
+            (r) =>
+              pathWithinDir(r.path, activeTab.path, activeTab.host, rexState.os) ||
+              (activeTab.rootPath &&
+                pathWithinDir(r.path, activeTab.rootPath, activeTab.host, rexState.os))
+          );
+          if (matchesRoot) {
+            matchingSessionIds.add(sess.sessionId);
+          }
+        }
+        if (matchingSessionIds.size > 0) {
+          const sessBlocks = sameHostBlocks.filter((b) => matchingSessionIds.has(b.sessionId));
+          if (sessBlocks.length > 0) {
+            return sessBlocks.find((b) => b.focused) ?? sessBlocks[0];
+          }
+        }
+      }
+    }
+
+    if (!activeTab || !activeTab.host) {
+      const localFocused = availableBlocks.find((b) => !b.host && b.focused);
+      if (localFocused) return localFocused;
+    } else {
+      const sameHostFocused = availableBlocks.find(
+        (b) => b.host === activeTab.host && b.focused
+      );
+      if (sameHostFocused) return sameHostFocused;
+    }
+    return availableBlocks.find((b) => b.focused) ?? availableBlocks[0];
+  }, [availableBlocks, activeTab, rexState.sessions, rexState.os]);
+
+  const manualTargetBlock = useMemo<TargetRexBlock | null>(() => {
+    if (targetBlockMode !== "manual" || !manualBlockKey) return null;
+    return availableBlocks.find((b) => targetBlockKey(b) === manualBlockKey) ?? null;
+  }, [availableBlocks, targetBlockMode, manualBlockKey]);
+
+  const effectiveTargetBlock = manualTargetBlock ?? autoTargetBlock;
+
+  // If a manually pinned pane closes, fall back cleanly to Auto mode.
+  useEffect(() => {
+    if (targetBlockMode === "manual" && manualBlockKey) {
+      const stillExists = availableBlocks.some((b) => targetBlockKey(b) === manualBlockKey);
+      if (!stillExists) {
+        setTargetBlockMode("auto");
+        setManualBlockKey("");
+      }
+    }
+  }, [availableBlocks, targetBlockMode, manualBlockKey]);
 
   // Local roots only for QuickOpenModal and local file creation matching (remote roots are skipped cleanly).
   const allRootPaths = useMemo(() => {
@@ -604,6 +665,37 @@ export default function App() {
     },
     [loadDirectory]
   );
+
+  const handleCollapseAllDirs = useCallback(() => {
+    const os = osNameRef.current;
+    const rootKeys = new Set<string>();
+    for (const s of rexState.sessions ?? []) {
+      for (const r of s.roots ?? []) {
+        rootKeys.add(scopedPathKey(r.host || s.host || "", r.path, os));
+      }
+    }
+    for (const m of manualRoots) {
+      rootKeys.add(scopedPathKey("", m.path, os));
+    }
+    setExpandedDirs((prev) => {
+      const expandedKeys = Object.entries(prev)
+        .filter(([, isOpen]) => isOpen)
+        .map(([k]) => k);
+      if (expandedKeys.length === 0) return prev;
+
+      const hasExpandedSubfolder = expandedKeys.some((k) => !rootKeys.has(k));
+      if (hasExpandedSubfolder) {
+        const next: Record<string, boolean> = {};
+        for (const k of expandedKeys) {
+          if (rootKeys.has(k)) {
+            next[k] = true;
+          }
+        }
+        return next;
+      }
+      return {};
+    });
+  }, [rexState.sessions, manualRoots]);
 
   const openFile = useCallback(
     async (
@@ -1325,11 +1417,18 @@ export default function App() {
       fileHost: string,
       filePath: string,
       rootPath: string,
-      mode?: "at" | "relative" | "absolute"
+      mode?: "at" | "relative" | "absolute",
+      contextHint?: { sessionId?: string }
     ) => {
-      const target = availableBlocks.find(
-        (b) => `${b.host}::${b.sessionId}::${b.blockId}` === selectedBlockKey
-      );
+      let target = effectiveTargetBlock;
+      if (targetBlockMode === "auto" && contextHint?.sessionId) {
+        const sessionBlocks = availableBlocks.filter(
+          (b) => b.host === fileHost && b.sessionId === contextHint.sessionId
+        );
+        if (sessionBlocks.length > 0) {
+          target = sessionBlocks.find((b) => b.focused) ?? sessionBlocks[0];
+        }
+      }
       if (!target) {
         pushToast("No target Rex terminal block available", "error");
         return;
@@ -1342,15 +1441,16 @@ export default function App() {
         const suffix = settingsRef.current.appendTrailingSpaceOnSend ? " " : "";
         await SendToBlock(target.host, target.sessionId, target.blockId, formatted + suffix);
         const targetPrefix = target.host ? `[${target.host}] ` : "";
+        const targetTitle = target.title || target.blockLabel;
         pushToast(
-          `Sent ${formatted} → ${targetPrefix}${target.sessionLabel} / ${target.blockLabel}`,
+          `Sent ${formatted} → ${targetPrefix}${targetTitle} (${target.sessionLabel})`,
           "success"
         );
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
     },
-    [availableBlocks, selectedBlockKey, pushToast]
+    [availableBlocks, effectiveTargetBlock, targetBlockMode, pushToast]
   );
 
   const handleCopyPath = useCallback(
@@ -1447,15 +1547,6 @@ export default function App() {
         case "view.toggle-preview":
           cycleActiveViewMode();
           break;
-        case "view.zoom-in":
-          stepZoom("in");
-          break;
-        case "view.zoom-out":
-          stepZoom("out");
-          break;
-        case "view.zoom-reset":
-          stepZoom("reset");
-          break;
         case "rex.refresh":
           void handleRefreshRex();
           break;
@@ -1475,7 +1566,6 @@ export default function App() {
       toggleSidebarOpen,
       updateSettings,
       cycleActiveViewMode,
-      stepZoom,
       handleRefreshRex,
     ]
   );
@@ -1572,15 +1662,6 @@ export default function App() {
       } else if (key === "v" && e.shiftKey) {
         e.preventDefault();
         cycleActiveViewMode();
-      } else if (key === "=" || key === "+") {
-        e.preventDefault();
-        stepZoom("in");
-      } else if (key === "-") {
-        e.preventDefault();
-        stepZoom("out");
-      } else if (key === "0") {
-        e.preventDefault();
-        stepZoom("reset");
       }
     };
 
@@ -1593,7 +1674,6 @@ export default function App() {
     cycleActiveViewMode,
     toggleWordWrap,
     handleAddManualFolder,
-    stepZoom,
     quickOpenOpen,
     settingsOpen,
     promptDialog,
@@ -1781,6 +1861,7 @@ export default function App() {
       onHideRemoteHost={(host) => handleToggleRemoteHost(host, false)}
       onToggleIgnored={() => setShowIgnored((v) => !v)}
       onRefreshRex={() => void handleRefreshRex()}
+      onCollapseAllDirs={handleCollapseAllDirs}
       onAddManualFolder={() => void handleAddManualFolder()}
       onRemoveManualRoot={(p) => void handleRemoveManualRoot(p)}
       onOpenQuickOpen={() => setQuickOpenOpen(true)}
@@ -2154,8 +2235,17 @@ export default function App() {
         rexError={rexState.error}
         activeTab={activeTab}
         availableBlocks={availableBlocks}
-        selectedBlockKey={selectedBlockKey}
-        onSelectBlockKey={setSelectedBlockKey}
+        targetBlockMode={targetBlockMode}
+        effectiveTargetBlock={effectiveTargetBlock}
+        autoTargetBlock={autoTargetBlock}
+        onSelectAutoTarget={() => {
+          setTargetBlockMode("auto");
+          setManualBlockKey("");
+        }}
+        onSelectManualBlockKey={(key) => {
+          setTargetBlockMode("manual");
+          setManualBlockKey(key);
+        }}
         onRefreshRex={() => void handleRefreshRex()}
         onQuickSendActiveFile={() =>
           activeTab && void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath)
@@ -2176,7 +2266,9 @@ export default function App() {
         defaultRexSubOpen={Boolean(contextMenu?.defaultRexSubOpen)}
         onClose={() => setContextMenu(null)}
         onOpen={(host, p, r, forceSrc) => void openFile(host, p, r, forceSrc)}
-        onSendToRex={(host, p, r, mode) => void handleSendToRex(host, p, r, mode)}
+        onSendToRex={(host, p, r, mode) =>
+          void handleSendToRex(host, p, r, mode, { sessionId: contextMenu?.sessionId })
+        }
         onCopyPath={(p, r, mode) => void handleCopyPath(p, r, mode)}
         onReveal={(p) => void RevealInFileManager(p)}
         onOpenDefault={(p) => void OpenWithDefaultApp(p)}

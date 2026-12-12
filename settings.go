@@ -30,7 +30,7 @@ type AppSettings struct {
 	SidebarWidth        int    `json:"sidebarWidth"`
 	PinnedCollapsed     bool   `json:"pinnedCollapsed"`
 	PinnedHeight        int    `json:"pinnedHeight"`
-	UIScale             int      `json:"uiScale"`
+	UIScale             int      `json:"uiScale"` // 92 (Small) | 100 (Medium) | 110 (Large)
 	ShowHiddenByDefault bool     `json:"showHiddenByDefault"`
 	HideDotfiles        bool     `json:"hideDotfiles"`
 	ExcludedFiles       []string `json:"excludedFiles"`
@@ -118,8 +118,15 @@ func sanitizeSettings(s AppSettings) AppSettings {
 	if s.PinnedHeight < 72 || s.PinnedHeight > 800 {
 		s.PinnedHeight = def.PinnedHeight
 	}
-	if s.UIScale < 80 || s.UIScale > 150 {
+	switch {
+	case s.UIScale <= 0:
 		s.UIScale = def.UIScale
+	case s.UIScale < 96:
+		s.UIScale = 92
+	case s.UIScale > 105:
+		s.UIScale = 110
+	default:
+		s.UIScale = 100
 	}
 	if s.MarkdownFontSize < 12 || s.MarkdownFontSize > 24 {
 		s.MarkdownFontSize = def.MarkdownFontSize

@@ -34,6 +34,8 @@ type RexBlock struct {
 	Host        string `json:"host"`
 	BlockID     string `json:"blockId"`
 	Label       string `json:"label"`
+	Title       string `json:"title"`
+	App         string `json:"app"`
 	WindowID    string `json:"windowId"`
 	WindowLabel string `json:"windowLabel"`
 	CreatorName string `json:"creatorName"`
@@ -123,12 +125,34 @@ type rexWindowListResponse struct {
 	} `json:"windows"`
 }
 
+type rexOwnerInfo struct {
+	PID  int    `json:"pid"`
+	Name string `json:"name"`
+}
+
 type rexPwdResponse struct {
-	Pwd   string `json:"pwd"`
-	Owner *struct {
-		PID  int    `json:"pid"`
-		Name string `json:"name"`
-	} `json:"owner"`
+	Pwd   string        `json:"pwd"`
+	Owner *rexOwnerInfo `json:"owner"`
+}
+
+type rexTitleResponse struct {
+	Title string        `json:"title"`
+	Owner *rexOwnerInfo `json:"owner"`
+}
+
+type rexProgramStatusRecord struct {
+	ID           string        `json:"id"`
+	State        string        `json:"state"`
+	App          string        `json:"app"`
+	EffectiveApp string        `json:"effective_app"`
+	Title        string        `json:"title"`
+	Msg          string        `json:"msg"`
+	UpdatedAt    string        `json:"updated_at"`
+	Owner        *rexOwnerInfo `json:"owner"`
+}
+
+type rexProgramStatusResponse struct {
+	Records []rexProgramStatusRecord `json:"records"`
 }
 
 type rexProcessInfo struct {
@@ -905,7 +929,7 @@ func (rs *RexService) isRelevantEvent(line string) bool {
 			return false
 		}
 		switch se.Event.Type {
-		case "session_label_changed", "session_view_changed",
+		case "session_label_changed", "session_view_changed", "focus_changed",
 			"block_created", "block_closed",
 			"window_created", "window_closed", "window_label_changed", "active_window_changed":
 			return true
@@ -915,7 +939,7 @@ func (rs *RexService) isRelevantEvent(line string) bool {
 				return false
 			}
 			switch be.Name {
-			case "pwd_changed", "process_changed":
+			case "pwd_changed", "process_changed", "title_changed", "program_status_changed", "focus_changed":
 				return true
 			}
 		}
@@ -1348,12 +1372,14 @@ func (rs *RexService) inspectSession(ctx context.Context, rexBin, host, sessionI
 		}
 		if item.creatorName == "com.superlogical.terminal" {
 			wg.Add(1)
-			go func(idx int, bID string) {
+			go func(idx int, bID, bLabel string) {
 				defer wg.Done()
-				cwd, procName := rs.fetchTerminalMeta(ctx, rexBin, host, sessionID, bID)
+				cwd, procName, title, app := rs.fetchTerminalMeta(ctx, rexBin, host, sessionID, bID, bLabel)
 				blocks[idx].CWD = cwd
 				blocks[idx].ProcessName = procName
-			}(i, item.blockID)
+				blocks[idx].Title = title
+				blocks[idx].App = app
+			}(i, item.blockID, item.label)
 		}
 	}
 	wg.Wait()
@@ -1373,9 +1399,7 @@ func (rs *RexService) inspectSession(ctx context.Context, rexBin, host, sessionI
 	return sess
 }
 
-func (rs *RexService) fetchTerminalMeta(ctx context.Context, rexBin, host, sessionID, blockID string) (string, string) {
-	var cwd string
-	var procName string
+func (rs *RexService) fetchTerminalMeta(ctx context.Context, rexBin, host, sessionID, blockID, blockLabel string) (string, string, string, string) {
 	isRemote := host != ""
 
 	parsePWD := func(raw string) string {
@@ -1385,48 +1409,333 @@ func (rs *RexService) fetchTerminalMeta(ctx context.Context, rexBin, host, sessi
 		return parseRexPWD(raw)
 	}
 
-	// Query process info first/alongside pwd — foreground.cwd is accurate on both Windows & macOS/Linux,
-	// and we also get the foreground process name (e.g., claude, agy, pwsh, zsh).
-	if procOut, err := runRexCmd(ctx, rexBin, rexArgs(host, "block", "call", "-s", sessionID, "-b", blockID, "process")...); err == nil {
-		var pr rexProcessResponse
-		if json.Unmarshal(procOut, &pr) == nil {
-			if pr.Foreground != nil {
-				procName = cleanProcessLabel(pr.Foreground)
-				if pr.Foreground.CWD != "" {
-					cwd = parsePWD(pr.Foreground.CWD)
-				}
+	var (
+		procResp   *rexProcessResponse
+		pwdResp    *rexPwdResponse
+		titleResp  *rexTitleResponse
+		progStatus *rexProgramStatusResponse
+	)
+
+	callTimeout := 2500 * time.Millisecond
+	var wg sync.WaitGroup
+	wg.Add(4)
+
+	// 1. Process info (foreground/child process name + cwd)
+	go func() {
+		defer wg.Done()
+		cCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		if out, err := runRexCmd(cCtx, rexBin, rexArgs(host, "block", "call", "-s", sessionID, "-b", blockID, "process")...); err == nil {
+			var pr rexProcessResponse
+			if json.Unmarshal(out, &pr) == nil {
+				procResp = &pr
 			}
-			if procName == "" && pr.Child != nil {
-				procName = cleanProcessLabel(pr.Child)
+		}
+	}()
+
+	// 2. OSC-reported pwd
+	go func() {
+		defer wg.Done()
+		cCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		if out, err := runRexCmd(cCtx, rexBin, rexArgs(host, "block", "call", "-s", sessionID, "-b", blockID, "pwd")...); err == nil {
+			var pr rexPwdResponse
+			if json.Unmarshal(out, &pr) == nil {
+				pwdResp = &pr
 			}
-			if cwd == "" && pr.Child != nil && pr.Child.CWD != "" {
-				cwd = parsePWD(pr.Child.CWD)
+		}
+	}()
+
+	// 3. Live OSC terminal title
+	go func() {
+		defer wg.Done()
+		cCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		if out, err := runRexCmd(cCtx, rexBin, rexArgs(host, "block", "call", "-s", sessionID, "-b", blockID, "title")...); err == nil {
+			var tr rexTitleResponse
+			if json.Unmarshal(out, &tr) == nil {
+				titleResp = &tr
 			}
+		}
+	}()
+
+	// 4. Live program_status records (agent identity + task message/title)
+	go func() {
+		defer wg.Done()
+		cCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
+		if out, err := runRexCmd(cCtx, rexBin, rexArgs(host, "block", "call", "-s", sessionID, "-b", blockID, "program_status")...); err == nil {
+			var ps rexProgramStatusResponse
+			if json.Unmarshal(out, &ps) == nil {
+				progStatus = &ps
+			}
+		}
+	}()
+
+	wg.Wait()
+
+	var cwd string
+	var procName string
+
+	if procResp != nil {
+		if procResp.Foreground != nil {
+			procName = cleanProcessLabel(procResp.Foreground)
+			if procResp.Foreground.CWD != "" {
+				cwd = parsePWD(procResp.Foreground.CWD)
+			}
+		}
+		if procName == "" && procResp.Child != nil {
+			procName = cleanProcessLabel(procResp.Child)
+		}
+		if cwd == "" && procResp.Child != nil && procResp.Child.CWD != "" {
+			cwd = parsePWD(procResp.Child.CWD)
 		}
 	}
 
-	// Query OSC-reported pwd; for local blocks prefer it when it points to an existing local directory.
-	// For remote blocks, never call local os.Stat — prefer non-empty OSC pwd cleanly.
-	if pwdOut, err := runRexCmd(ctx, rexBin, rexArgs(host, "block", "call", "-s", sessionID, "-b", blockID, "pwd")...); err == nil {
-		var pr rexPwdResponse
-		if json.Unmarshal(pwdOut, &pr) == nil {
-			parsed := parsePWD(pr.Pwd)
-			if parsed != "" {
-				if isRemote {
-					cwd = parsed
-				} else if info, statErr := os.Stat(parsed); statErr == nil && info.IsDir() {
-					cwd = parsed
-				} else if cwd == "" {
-					cwd = parsed
-				}
+	if pwdResp != nil {
+		parsed := parsePWD(pwdResp.Pwd)
+		if parsed != "" {
+			if isRemote {
+				cwd = parsed
+			} else if info, statErr := os.Stat(parsed); statErr == nil && info.IsDir() {
+				cwd = parsed
+			} else if cwd == "" {
+				cwd = parsed
 			}
-			if procName == "" && pr.Owner != nil {
-				procName = stripExeSuffix(pr.Owner.Name)
-			}
+		}
+		if procName == "" && pwdResp.Owner != nil {
+			procName = stripExeSuffix(pwdResp.Owner.Name)
 		}
 	}
 
-	return cwd, procName
+	rawTitle := ""
+	if titleResp != nil {
+		rawTitle = titleResp.Title
+		if procName == "" && titleResp.Owner != nil {
+			procName = stripExeSuffix(titleResp.Owner.Name)
+		}
+	}
+
+	title, app := resolveTerminalTitleAndApp(rawTitle, blockLabel, procName, progStatus)
+	return cwd, procName, title, app
+}
+
+// resolveTerminalTitleAndApp resolves a clean live pane display title and normalized
+// agent/app key from Rex's live `title`, `program_status`, block label, and process info.
+func resolveTerminalTitleAndApp(rawTitle, blockLabel, procName string, progStatus *rexProgramStatusResponse) (string, string) {
+	primaryRec := selectPrimaryProgramStatus(progStatus)
+
+	// 1. Resolve normalized app key: prefer program_status effective_app/app, then process/owner name.
+	app := ""
+	if primaryRec != nil {
+		if app == "" {
+			app = normalizeAppKey(primaryRec.EffectiveApp)
+		}
+		if app == "" {
+			app = normalizeAppKey(primaryRec.App)
+		}
+	}
+	if app == "" {
+		app = normalizeAppKey(procName)
+	}
+	if app == "" && primaryRec != nil && primaryRec.Owner != nil {
+		app = normalizeAppKey(primaryRec.Owner.Name)
+	}
+	if app == "" {
+		app = "terminal"
+	}
+
+	// 2. Resolve display title with Rex-matching priority:
+	//    (a) Live OSC title unless empty or raw executable path (e.g. C:\WINDOWS\system32\cmd.exe)
+	trimmedRaw := strings.TrimSpace(rawTitle)
+	if trimmedRaw != "" && !isRawExecutableTitle(trimmedRaw) {
+		return trimmedRaw, app
+	}
+
+	//    (b) msg or title from primary program_status record
+	if primaryRec != nil {
+		if msg := strings.TrimSpace(primaryRec.Msg); msg != "" {
+			return msg, app
+		}
+		if psTitle := strings.TrimSpace(primaryRec.Title); psTitle != "" {
+			return psTitle, app
+		}
+	}
+
+	//    (c) Non-generic block label (anything other than "shell" / "terminal" / "")
+	if lbl := strings.TrimSpace(blockLabel); !isGenericBlockLabel(lbl) {
+		return lbl, app
+	}
+
+	//    (d) Friendly app / process name fallback
+	return friendlyAppDisplayName(app, procName), app
+}
+
+func selectPrimaryProgramStatus(ps *rexProgramStatusResponse) *rexProgramStatusRecord {
+	if ps == nil || len(ps.Records) == 0 {
+		return nil
+	}
+	pickBest := func(candidates []int) *rexProgramStatusRecord {
+		if len(candidates) == 0 {
+			return nil
+		}
+		bestIdx := candidates[0]
+		bestTime, bestParsed := parseProgramStatusTime(ps.Records[bestIdx].UpdatedAt)
+		for _, idx := range candidates[1:] {
+			cur := ps.Records[idx]
+			curTime, curParsed := parseProgramStatusTime(cur.UpdatedAt)
+			if curParsed && (!bestParsed || curTime.After(bestTime)) {
+				bestIdx = idx
+				bestTime = curTime
+				bestParsed = true
+			} else if !curParsed && !bestParsed && strings.TrimSpace(cur.UpdatedAt) > strings.TrimSpace(ps.Records[bestIdx].UpdatedAt) {
+				bestIdx = idx
+			}
+		}
+		rec := ps.Records[bestIdx]
+		return &rec
+	}
+
+	rootIndices := make([]int, 0, len(ps.Records))
+	allIndices := make([]int, 0, len(ps.Records))
+	for i, rec := range ps.Records {
+		allIndices = append(allIndices, i)
+		if strings.TrimSpace(rec.ID) == "" {
+			rootIndices = append(rootIndices, i)
+		}
+	}
+	if len(rootIndices) > 0 {
+		return pickBest(rootIndices)
+	}
+	return pickBest(allIndices)
+}
+
+func parseProgramStatusTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func normalizeAppKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(s, "\\", "/")
+	if strings.Contains(slashed, "/") {
+		slashed = path.Base(slashed)
+	}
+	slashed = strings.TrimPrefix(slashed, "-")
+	slashed = stripExeSuffix(slashed)
+	lower := strings.ToLower(strings.TrimSpace(slashed))
+	for _, ext := range []string{".cmd", ".bat", ".ps1"} {
+		lower = strings.TrimSuffix(lower, ext)
+	}
+	switch lower {
+	case "":
+		return ""
+	case "claude-code", "claude_code", "claude":
+		return "claude-code"
+	case "antigravity", "agy":
+		return "antigravity"
+	case "codex", "openai-codex", "openai":
+		return "codex"
+	case "gemini", "gemini-cli":
+		return "gemini"
+	case "pwsh", "powershell", "powershell_ise", "windows-powershell":
+		return "powershell"
+	case "bash", "git-bash":
+		return "bash"
+	case "zsh":
+		return "zsh"
+	case "fish":
+		return "fish"
+	case "cmd":
+		return "cmd"
+	case "sh", "dash", "ash":
+		return "sh"
+	case "nu", "nushell":
+		return "nushell"
+	case "terminal", "shell":
+		return "terminal"
+	default:
+		return lower
+	}
+}
+
+func isRawExecutableTitle(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".bat") {
+		return true
+	}
+	if strings.Contains(lower, `windowsapps\microsoft.powershell`) || strings.Contains(lower, `windowsapps/microsoft.powershell`) {
+		return true
+	}
+	for _, exe := range []string{"pwsh.exe", "powershell.exe", "cmd.exe"} {
+		if lower == exe ||
+			strings.HasPrefix(lower, exe+" ") ||
+			strings.Contains(lower, `\`+exe) ||
+			strings.Contains(lower, `/`+exe) {
+			return true
+		}
+	}
+	switch lower {
+	case "/bin/bash", "/bin/zsh", "/bin/sh", "/usr/bin/bash", "/usr/bin/zsh", "/usr/bin/fish", "/opt/homebrew/bin/fish", "/usr/local/bin/zsh", "/usr/local/bin/bash":
+		return true
+	}
+	return false
+}
+
+func isGenericBlockLabel(label string) bool {
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "", "shell", "terminal":
+		return true
+	default:
+		return false
+	}
+}
+
+func friendlyAppDisplayName(appKey, procName string) string {
+	switch appKey {
+	case "claude-code":
+		return "Claude Code"
+	case "antigravity":
+		return "Antigravity"
+	case "codex":
+		return "Codex"
+	case "gemini":
+		return "Gemini"
+	case "powershell":
+		return "PowerShell"
+	case "bash":
+		return "bash"
+	case "zsh":
+		return "zsh"
+	case "fish":
+		return "fish"
+	case "cmd":
+		return "cmd"
+	case "sh":
+		return "sh"
+	case "nushell":
+		return "Nushell"
+	}
+	if cleaned := strings.TrimSpace(stripExeSuffix(procName)); !isGenericBlockLabel(cleaned) {
+		return cleaned
+	}
+	return "Terminal"
 }
 
 func (rs *RexService) dedupeSessionRoots(host string, sessionID string, blocks []RexBlock) []RexRoot {

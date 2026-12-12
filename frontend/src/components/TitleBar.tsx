@@ -199,8 +199,6 @@ export function TitleBar({
             command: "edit.send-rex",
             disabled: !hasActiveTab || !hasTargetRexBlock,
           },
-          { type: "separator" },
-          { type: "item", label: "Settings...", shortcut: `${mod}+,`, command: "app.settings" },
         ];
       case "view":
         return [
@@ -218,10 +216,6 @@ export function TitleBar({
             command: "view.toggle-preview",
             disabled: !canTogglePreview,
           },
-          { type: "separator" },
-          { type: "item", label: "Zoom In", shortcut: `${mod}+=`, command: "view.zoom-in" },
-          { type: "item", label: "Zoom Out", shortcut: `${mod}+-`, command: "view.zoom-out" },
-          { type: "item", label: "Reset Zoom", shortcut: `${mod}+0`, command: "view.zoom-reset" },
           { type: "separator" },
           { type: "item", label: "Refresh Rex Sessions", command: "rex.refresh" },
         ];

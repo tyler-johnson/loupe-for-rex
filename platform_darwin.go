@@ -132,18 +132,12 @@ func configurePlatformMenu(app *application.App) {
 	editMenu.Add("Copy Relative Path").OnClick(emitCmd("edit.copy-relative"))
 	editMenu.Add("Copy Absolute Path").OnClick(emitCmd("edit.copy-absolute"))
 	editMenu.Add("Send Active File to Rex").OnClick(emitCmd("edit.send-rex"))
-	editMenu.AddSeparator()
-	editMenu.Add("Settings...").OnClick(emitCmd("app.settings"))
 
 	viewMenu := menu.AddSubmenu("View")
 	viewMenu.Add("Toggle Sidebar").SetAccelerator("CmdOrCtrl+B").OnClick(emitCmd("view.toggle-sidebar"))
 	viewMenu.Add("Move Sidebar Left / Right").OnClick(emitCmd("view.toggle-sidebar-position"))
 	viewMenu.Add("Show Git-Ignored Files").OnClick(emitCmd("view.toggle-hidden"))
 	viewMenu.Add("Toggle Preview / Source").SetAccelerator("CmdOrCtrl+Shift+V").OnClick(emitCmd("view.toggle-preview"))
-	viewMenu.AddSeparator()
-	viewMenu.Add("Zoom In").SetAccelerator("CmdOrCtrl+=").OnClick(emitCmd("view.zoom-in"))
-	viewMenu.Add("Zoom Out").SetAccelerator("CmdOrCtrl+-").OnClick(emitCmd("view.zoom-out"))
-	viewMenu.Add("Reset Zoom").SetAccelerator("CmdOrCtrl+0").OnClick(emitCmd("view.zoom-reset"))
 	viewMenu.AddSeparator()
 	viewMenu.Add("Refresh Rex Sessions").OnClick(emitCmd("rex.refresh"))
 

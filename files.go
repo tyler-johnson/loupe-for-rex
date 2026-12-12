@@ -1103,10 +1103,6 @@ func (fsSvc *FileService) ShowTopBarMenu(req TopBarMenuRequest) error {
 		cm.AddCheckbox("Show Git-Ignored Files", req.ShowHidden).OnClick(emitCmd("view.toggle-hidden"))
 		cm.Add("Toggle Preview / Source\t" + mod + "Shift+V").SetEnabled(req.CanTogglePreview).OnClick(emitCmd("view.toggle-preview"))
 		cm.AddSeparator()
-		cm.Add("Zoom In\t" + mod + "=").OnClick(emitCmd("view.zoom-in"))
-		cm.Add("Zoom Out\t" + mod + "-").OnClick(emitCmd("view.zoom-out"))
-		cm.Add("Reset Zoom\t" + mod + "0").OnClick(emitCmd("view.zoom-reset"))
-		cm.AddSeparator()
 		cm.Add("Refresh Rex Sessions").OnClick(emitCmd("rex.refresh"))
 
 	default:

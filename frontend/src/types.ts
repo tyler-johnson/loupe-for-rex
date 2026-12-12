@@ -41,9 +41,15 @@ export interface TargetRexBlock {
   sessionLabel: string;
   blockId: string;
   blockLabel: string;
+  title: string;
+  app: string;
   processName: string;
   cwd: string;
   focused: boolean;
+}
+
+export function targetBlockKey(b: Pick<TargetRexBlock, "host" | "sessionId" | "blockId">): string {
+  return `${b.host}::${b.sessionId}::${b.blockId}`;
 }
 
 export interface ContextMenuState {

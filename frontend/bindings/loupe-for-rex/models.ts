@@ -52,6 +52,10 @@ export interface AppSettings {
     "sidebarWidth": number;
     "pinnedCollapsed": boolean;
     "pinnedHeight": number;
+
+    /**
+     * 92 (Small) | 100 (Medium) | 110 (Large)
+     */
     "uiScale": number;
     "showHiddenByDefault": boolean;
     "hideDotfiles": boolean;
@@ -235,6 +239,8 @@ export interface RexBlock {
     "host": string;
     "blockId": string;
     "label": string;
+    "title": string;
+    "app": string;
     "windowId": string;
     "windowLabel": string;
     "creatorName": string;

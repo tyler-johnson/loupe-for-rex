@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  CopyMinus,
   Eye,
   EyeOff,
   FolderPlus,
@@ -44,6 +45,7 @@ interface SidebarProps {
   onHideRemoteHost: (host: string) => void;
   onToggleIgnored: () => void;
   onRefreshRex: () => void;
+  onCollapseAllDirs: () => void;
   onAddManualFolder: () => void;
   onRemoveManualRoot: (path: string) => void;
   onOpenQuickOpen: () => void;
@@ -234,6 +236,7 @@ export function Sidebar({
   onHideRemoteHost,
   onToggleIgnored,
   onRefreshRex,
+  onCollapseAllDirs,
   onAddManualFolder,
   onRemoveManualRoot,
   onOpenQuickOpen,
@@ -319,6 +322,7 @@ export function Sidebar({
 
   const mod = modKeyLabel(osName);
   const isConnecting = rexConnecting && !rexConnected;
+  const hasExpandedDirs = Object.values(expandedDirs).some(Boolean);
 
   return (
     <aside
@@ -386,6 +390,20 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            onClick={onCollapseAllDirs}
+            disabled={!hasExpandedDirs}
+            title="Collapse Folders in Explorer"
+            aria-label="Collapse Folders in Explorer"
+            className={`p-1.5 rounded transition-colors ${
+              hasExpandedDirs
+                ? "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                : "text-[var(--text-muted)] opacity-40 cursor-default"
+            }`}
+          >
+            <CopyMinus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={onAddManualFolder}
             title="Open local folder"
             className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
@@ -403,9 +421,6 @@ export function Sidebar({
             const sessionKey = `${sessionHost}::${session.sessionId}`;
             const isSessionCollapsed = !!collapsedSessions[sessionKey];
             const roots = session.roots ?? [];
-            const terminalCount = (session.blocks ?? []).filter(
-              (b) => b.creatorName === "com.superlogical.terminal"
-            ).length;
 
             return (
               <div key={sessionKey} className="space-y-0.5">
@@ -438,8 +453,8 @@ export function Sidebar({
                     )}
                   </button>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    {sessionHost && (
+                  {sessionHost && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -451,11 +466,8 @@ export function Sidebar({
                       >
                         <EyeOff className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                    <span className="text-[11px] font-mono text-[var(--text-muted)] px-1.5">
-                      {terminalCount}
-                    </span>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {!isSessionCollapsed && (
@@ -471,7 +483,6 @@ export function Sidebar({
                         const rootBlockId = root.blockId || root.blockIds?.[0] || "";
                         const rootKey = scopedPathKey(rootHost, root.path, osName);
                         const isRootExpanded = !!expandedDirs[rootKey];
-                        const paneCount = root.blockIds?.length ?? 0;
 
                         return (
                           <div key={`${sessionKey}:${root.rootId}`}>
@@ -509,14 +520,6 @@ export function Sidebar({
                                   {root.name}
                                 </span>
                               </div>
-                              {paneCount > 1 && (
-                                <span
-                                  title={`${paneCount} panes sharing this directory`}
-                                  className="text-[11px] font-mono text-[var(--text-muted)] bg-[var(--bg-elevated)] px-1.5 py-0.5 rounded shrink-0"
-                                >
-                                  {paneCount}p
-                                </span>
-                              )}
                             </div>
 
                             {isRootExpanded && (
