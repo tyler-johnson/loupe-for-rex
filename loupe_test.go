@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1102,5 +1104,279 @@ func TestListDirGitIgnoreAndDotfiles(t *testing.T) {
 	}
 	if _, ok := rmAfter[".git"]; ok {
 		t.Fatal("expected .git to remain excluded")
+	}
+}
+
+func TestAgentSkillInstallStatusRemove(t *testing.T) {
+	tmpHome := t.TempDir()
+	svc := newAgentIntegrationServiceWithHome(tmpHome)
+
+	// 1. Initially neither skill nor hook is installed.
+	initial := svc.GetStatus()
+	if initial.AgentsSkillInstalled || initial.ClaudeSkillInstalled || initial.ClaudeHookInstalled {
+		t.Fatalf("expected nothing installed initially, got %+v", initial)
+	}
+	wantAgentsPath := filepath.Join(tmpHome, ".agents", "skills", "loupe", "SKILL.md")
+	wantClaudePath := filepath.Join(tmpHome, ".claude", "skills", "loupe", "SKILL.md")
+	if initial.AgentsSkillPath != wantAgentsPath || initial.ClaudeSkillPath != wantClaudePath {
+		t.Fatalf("unexpected skill paths: %+v", initial)
+	}
+
+	// 2. Install "agents" only.
+	st, err := svc.InstallSkill("agents")
+	if err != nil {
+		t.Fatalf("InstallSkill(agents) failed: %v", err)
+	}
+	if !st.AgentsSkillInstalled || st.ClaudeSkillInstalled {
+		t.Fatalf("expected only agents installed, got %+v", st)
+	}
+	gotAgentsBytes, err := os.ReadFile(wantAgentsPath)
+	if err != nil {
+		t.Fatalf("failed reading installed agents skill: %v", err)
+	}
+	if string(gotAgentsBytes) != skillMarkdownContent() {
+		t.Fatalf("installed agents SKILL.md mismatch:\ngot:\n%s\nwant:\n%s", string(gotAgentsBytes), skillMarkdownContent())
+	}
+
+	// 3. Install "claude" only.
+	st, err = svc.InstallSkill("claude")
+	if err != nil {
+		t.Fatalf("InstallSkill(claude) failed: %v", err)
+	}
+	if !st.AgentsSkillInstalled || !st.ClaudeSkillInstalled {
+		t.Fatalf("expected both skills installed, got %+v", st)
+	}
+	gotClaudeBytes, err := os.ReadFile(wantClaudePath)
+	if err != nil {
+		t.Fatalf("failed reading installed claude skill: %v", err)
+	}
+	if string(gotClaudeBytes) != skillMarkdownContent() {
+		t.Fatalf("installed claude SKILL.md mismatch")
+	}
+
+	// 4. Remove "agents" leaves "claude" intact.
+	st, err = svc.RemoveSkill("agents")
+	if err != nil {
+		t.Fatalf("RemoveSkill(agents) failed: %v", err)
+	}
+	if st.AgentsSkillInstalled || !st.ClaudeSkillInstalled {
+		t.Fatalf("expected only claude remaining after removing agents, got %+v", st)
+	}
+
+	// 5. Install "all" then remove "all".
+	st, err = svc.InstallSkill("all")
+	if err != nil {
+		t.Fatalf("InstallSkill(all) failed: %v", err)
+	}
+	if !st.AgentsSkillInstalled || !st.ClaudeSkillInstalled {
+		t.Fatalf("expected both installed after InstallSkill(all), got %+v", st)
+	}
+	st, err = svc.RemoveSkill("all")
+	if err != nil {
+		t.Fatalf("RemoveSkill(all) failed: %v", err)
+	}
+	if st.AgentsSkillInstalled || st.ClaudeSkillInstalled {
+		t.Fatalf("expected neither installed after RemoveSkill(all), got %+v", st)
+	}
+
+	// 6. Invalid target returns an error.
+	if _, err := svc.InstallSkill("invalid-target"); err == nil {
+		t.Fatal("expected error for unsupported target")
+	}
+
+	// 7. CLI helper (`setup`, `print`, `remove`) strictly in temp home.
+	cliHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cliHome, ".claude"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var outBuf, errBuf bytes.Buffer
+	if code := runSkillCLICommand([]string{"setup"}, cliHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("runSkillCLICommand(setup) exited %d: stderr=%s", code, errBuf.String())
+	}
+	cliStatus := getAgentIntegrationStatusInHome(cliHome)
+	if !cliStatus.AgentsSkillInstalled || !cliStatus.ClaudeSkillInstalled {
+		t.Fatalf("expected CLI setup to install both skills when ~/.claude exists, got %+v", cliStatus)
+	}
+
+	outBuf.Reset()
+	if code := runSkillCLICommand([]string{"print"}, cliHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("runSkillCLICommand(print) exited %d", code)
+	}
+	if outBuf.String() != skillMarkdownContent() {
+		t.Fatalf("CLI print output did not match embedded SKILL.md")
+	}
+
+	outBuf.Reset()
+	if code := runSkillCLICommand([]string{"remove"}, cliHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("runSkillCLICommand(remove) exited %d", code)
+	}
+	cliStatusAfter := getAgentIntegrationStatusInHome(cliHome)
+	if cliStatusAfter.AgentsSkillInstalled || cliStatusAfter.ClaudeSkillInstalled {
+		t.Fatalf("expected CLI remove to remove both skills, got %+v", cliStatusAfter)
+	}
+}
+
+func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
+	tmpHome := t.TempDir()
+	svc := newAgentIntegrationServiceWithHome(tmpHome)
+	settingsPath := filepath.Join(tmpHome, ".claude", "settings.json")
+
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := `{
+  "model": "claude-sonnet-4-6",
+  "permissions": {
+    "allow": ["Bash(git status)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "echo pre-tool-check" }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "echo existing-session-hook" }
+        ]
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(settingsPath, []byte(seed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Before install: ClaudeHookInstalled must be false.
+	if st := svc.GetStatus(); st.ClaudeHookInstalled {
+		t.Fatalf("expected ClaudeHookInstalled=false before install, got %+v", st)
+	}
+
+	// 2. First install adds Loupe's SessionStart hook without clobbering existing settings/hooks.
+	st, err := svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook failed: %v", err)
+	}
+	if !st.ClaudeHookInstalled {
+		t.Fatalf("expected ClaudeHookInstalled=true after install, got %+v", st)
+	}
+
+	// 3. Second install must be idempotent (no duplicate Loupe entries).
+	st2, err := svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("second InstallClaudeSessionHook failed: %v", err)
+	}
+	if !st2.ClaudeHookInstalled {
+		t.Fatalf("expected ClaudeHookInstalled=true after second install, got %+v", st2)
+	}
+
+	rawAfterInstall, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsedAfterInstall map[string]any
+	if err := json.Unmarshal(rawAfterInstall, &parsedAfterInstall); err != nil {
+		t.Fatalf("settings.json invalid JSON after install: %v", err)
+	}
+	if parsedAfterInstall["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("top-level model key was altered: %v", parsedAfterInstall["model"])
+	}
+	if _, ok := parsedAfterInstall["permissions"].(map[string]any); !ok {
+		t.Fatalf("top-level permissions key missing: %v", parsedAfterInstall["permissions"])
+	}
+	hooksMap := parsedAfterInstall["hooks"].(map[string]any)
+	preTool := hooksMap["PreToolUse"].([]any)
+	if len(preTool) != 1 {
+		t.Fatalf("expected 1 PreToolUse entry preserved, got %d", len(preTool))
+	}
+	sessionStart := hooksMap["SessionStart"].([]any)
+	if len(sessionStart) != 2 {
+		t.Fatalf("expected exactly 2 SessionStart entries (existing + 1 Loupe), got %d: %s", len(sessionStart), string(rawAfterInstall))
+	}
+
+	// 4. Remove Loupe hook: ONLY Loupe's entry is removed; settings.json, custom keys, PreToolUse & existing SessionStart remain intact.
+	stRemoved, err := svc.RemoveClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("RemoveClaudeSessionHook failed: %v", err)
+	}
+	if stRemoved.ClaudeHookInstalled {
+		t.Fatalf("expected ClaudeHookInstalled=false after remove, got %+v", stRemoved)
+	}
+
+	rawAfterRemove, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("settings.json should never be deleted on remove: %v", err)
+	}
+	var parsedAfterRemove map[string]any
+	if err := json.Unmarshal(rawAfterRemove, &parsedAfterRemove); err != nil {
+		t.Fatalf("settings.json invalid JSON after remove: %v", err)
+	}
+	if parsedAfterRemove["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("model key lost after remove: %v", parsedAfterRemove["model"])
+	}
+	hooksAfterRemove := parsedAfterRemove["hooks"].(map[string]any)
+	if len(hooksAfterRemove["PreToolUse"].([]any)) != 1 {
+		t.Fatalf("PreToolUse hook lost after remove")
+	}
+	ssAfterRemove := hooksAfterRemove["SessionStart"].([]any)
+	if len(ssAfterRemove) != 1 {
+		t.Fatalf("expected existing SessionStart entry preserved, got %d: %s", len(ssAfterRemove), string(rawAfterRemove))
+	}
+	if strings.Contains(string(rawAfterRemove), loupeSessionHookMarker) {
+		t.Fatalf("expected Loupe hook marker to be removed, still found in:\n%s", string(rawAfterRemove))
+	}
+	if !strings.Contains(string(rawAfterRemove), "echo existing-session-hook") {
+		t.Fatalf("expected existing SessionStart hook command preserved, got:\n%s", string(rawAfterRemove))
+	}
+
+	// 5. Fresh install when ~/.claude/settings.json does not exist creates it cleanly, and remove keeps the file.
+	freshHome := t.TempDir()
+	freshSvc := newAgentIntegrationServiceWithHome(freshHome)
+	if _, err := freshSvc.InstallClaudeSessionHook(); err != nil {
+		t.Fatalf("fresh InstallClaudeSessionHook failed: %v", err)
+	}
+	if !freshSvc.GetStatus().ClaudeHookInstalled {
+		t.Fatal("expected hook installed in fresh home")
+	}
+	if _, err := freshSvc.RemoveClaudeSessionHook(); err != nil {
+		t.Fatalf("fresh RemoveClaudeSessionHook failed: %v", err)
+	}
+	if freshSvc.GetStatus().ClaudeHookInstalled {
+		t.Fatal("expected hook uninstalled in fresh home")
+	}
+	if !fileExists(claudeSettingsPath(freshHome)) {
+		t.Fatal("expected settings.json not to be deleted after removing hook")
+	}
+}
+
+func TestAgentSnippetsNonEmpty(t *testing.T) {
+	svc := newAgentIntegrationServiceWithHome(t.TempDir())
+	snips := svc.GetSnippets()
+
+	if strings.TrimSpace(snips.SkillMarkdown) == "" || !strings.Contains(snips.SkillMarkdown, "loupe://open") {
+		t.Fatalf("unexpected SkillMarkdown snippet: %q", snips.SkillMarkdown)
+	}
+	if strings.TrimSpace(snips.SessionContextPrompt) == "" || !strings.Contains(snips.SessionContextPrompt, "loupe://open") {
+		t.Fatalf("unexpected SessionContextPrompt snippet: %q", snips.SessionContextPrompt)
+	}
+	if strings.TrimSpace(snips.RexOpenExample) == "" || !strings.Contains(snips.RexOpenExample, "loupe://open") {
+		t.Fatalf("unexpected RexOpenExample snippet: %q", snips.RexOpenExample)
+	}
+	if strings.TrimSpace(snips.ClaudeHookJson) == "" || !strings.Contains(snips.ClaudeHookJson, "loupe://open") {
+		t.Fatalf("unexpected ClaudeHookJson snippet: %q", snips.ClaudeHookJson)
+	}
+
+	var hookParsed map[string]any
+	if err := json.Unmarshal([]byte(snips.ClaudeHookJson), &hookParsed); err != nil {
+		t.Fatalf("ClaudeHookJson is not valid JSON: %v\n%s", err, snips.ClaudeHookJson)
+	}
+	if !hasLoupeSessionHook(hookParsed) {
+		t.Fatalf("ClaudeHookJson did not satisfy hasLoupeSessionHook:\n%s", snips.ClaudeHookJson)
 	}
 }

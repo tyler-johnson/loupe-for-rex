@@ -407,6 +407,10 @@
           <div class="metric-value">9 Themes</div>
           <div class="metric-label">Carded dark &amp; light palettes</div>
         </div>
+        <div class="metric-item">
+          <div class="metric-value">loupe://</div>
+          <div class="metric-label">Agent deep links &amp; skill</div>
+        </div>
       </div>
     </section>
 
@@ -778,6 +782,9 @@
             <button type="button" role="tab" class="cli-tab active" data-cli-tab="deeplinks" aria-selected="true">
               Rex Agent Deep Links
             </button>
+            <button type="button" role="tab" class="cli-tab" data-cli-tab="skill" aria-selected="false">
+              Agent Skill &amp; Hook
+            </button>
             <button type="button" role="tab" class="cli-tab" data-cli-tab="local" aria-selected="false">
               Local CLI
             </button>
@@ -829,7 +836,41 @@ rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=sp
             </div>
           </div>
 
-          <!-- Panel 2: Local CLI -->
+          <!-- Panel 2: Agent Skill & Hook -->
+          <div class="cli-panel" data-cli-panel="skill">
+            <div class="code-box">
+              <div class="code-box-header">
+                <span class="code-box-title">skill &amp; session hook · 1-click in Settings → Rex Integration</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy='# Install the embedded Loupe for Rex agent skill (~/.agents/skills/loupe & ~/.claude/skills/loupe)
+loupe skill setup
+
+# Inspect or remove the installed skill
+loupe skill print
+loupe skill remove'
+                >
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre><code><span class="tok-comment"># Install the embedded Loupe for Rex agent skill (~/.agents/skills/loupe &amp; ~/.claude/skills/loupe)</span>
+<span class="tok-cmd">loupe skill setup</span>
+
+<span class="tok-comment"># Inspect or remove the installed skill</span>
+<span class="tok-cmd">loupe skill print</span>
+<span class="tok-cmd">loupe skill remove</span></code></pre>
+            </div>
+            <p class="cli-footnote">
+              Or enable one-click install for the <code>loupe</code> skill and conditional Claude Code <code>SessionStart</code> hook (active only when <code>$REX_BLOCK</code> is set) in <strong>Settings → Rex Integration → AI Agent Integration</strong>.
+            </p>
+          </div>
+
+          <!-- Panel 3: Local CLI -->
           <div class="cli-panel" data-cli-panel="local">
             <div class="code-box">
               <div class="code-box-header">

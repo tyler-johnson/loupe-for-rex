@@ -115,6 +115,18 @@ Supported `loupe://open` (or `loupe://file`) query parameters:
 
 Clicking any printed `loupe://...` URL inside a Rex terminal also opens it directly in Loupe for Rex.
 
+### AI Agent Skill & Conditional Session Hook
+
+Teach **Claude Code**, **Codex**, **Antigravity**, and other terminal coding agents to use Loupe for Rex automatically:
+
+- **One-click GUI setup:** Open **Settings (`Ctrl+,` / `⌘,`) → Rex Integration → AI Agent Integration** to install or remove:
+  - **Agent Skill** (`~/.agents/skills/loupe/SKILL.md`) — universal skill standard (Antigravity, Codex, etc.)
+  - **Claude Code Skill** (`~/.claude/skills/loupe/SKILL.md`)
+  - **Claude Code `SessionStart` Hook** (`~/.claude/settings.json`) — injects a tiny ~35-token `loupe://` reminder **only** when `$REX_BLOCK` is set (zero token overhead outside Rex), preserving all existing settings and hooks.
+- **CLI setup:** Run `loupe skill setup` to install the embedded `loupe` skill (`loupe skill remove` to uninstall, `loupe skill print` to inspect it).
+
+Once enabled, agents print clickable `loupe://` links when listing files or referencing lines, and invoke `rex open "loupe://open?block=$REX_BLOCK&path=..."` directly when creating or previewing visual artifacts.
+
 ### Local CLI Usage
 
 ```bash
@@ -203,7 +215,8 @@ go build -tags purego -o bin/loupe-darwin-arm64 .
 
 | Path | Responsibility |
 | --- | --- |
-| `main.go` | Wails v3 app bootstrap, single-instance & OS launch hooks, service registration, window setup |
+| `main.go` | Wails v3 app bootstrap, single-instance & OS launch hooks, `loupe skill` CLI, service registration, window setup |
+| `agent_integration.go` | Embedded `skills/loupe/SKILL.md` installer, safe Claude Code `SessionStart` hook management, manual snippets |
 | `deeplink.go` | `loupe://` deep-link & CLI argument parsing, `$REX_BLOCK` resolution, startup queue |
 | `rex.go` / `remote.go` | Local & remote Rex host/session discovery, `rex events` stream (`url_clicked`), `rex send`, remote file access |
 | `files.go` | Lazy directory listing, file read/write/CRUD, Quick Open search, manual roots |

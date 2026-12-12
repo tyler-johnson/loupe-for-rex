@@ -1,0 +1,590 @@
+package main
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+//go:embed skills/loupe/SKILL.md
+var embeddedLoupeSkillMD string
+
+const (
+	loupeSessionHookMarker  = "loupe://open?block=$REX_BLOCK"
+	loupeSessionHookCommand = `if [ -n "$REX_BLOCK" ]; then printf '%s\n' 'Loupe for Rex: open generated artifacts with rex open "loupe://open?block=$REX_BLOCK&path=<path>" (&line=N&mode=preview|split|source), or print clickable loupe://open?block=$REX_BLOCK&path=<path>&line=N links for files.'; fi`
+)
+
+type AgentIntegrationStatus struct {
+	AgentsSkillInstalled bool   `json:"agentsSkillInstalled"`
+	AgentsSkillPath      string `json:"agentsSkillPath"`
+	ClaudeSkillInstalled bool   `json:"claudeSkillInstalled"`
+	ClaudeSkillPath      string `json:"claudeSkillPath"`
+	ClaudeHookInstalled  bool   `json:"claudeHookInstalled"`
+	ClaudeSettingsPath   string `json:"claudeSettingsPath"`
+}
+
+type AgentSnippets struct {
+	SkillMarkdown        string `json:"skillMarkdown"`
+	SessionContextPrompt string `json:"sessionContextPrompt"`
+	ClaudeHookJson       string `json:"claudeHookJson"`
+	RexOpenExample       string `json:"rexOpenExample"`
+}
+
+type AgentIntegrationService struct {
+	homeDirFn func() (string, error)
+}
+
+func NewAgentIntegrationService() *AgentIntegrationService {
+	return &AgentIntegrationService{
+		homeDirFn: os.UserHomeDir,
+	}
+}
+
+func newAgentIntegrationServiceWithHome(homeDir string) *AgentIntegrationService {
+	return &AgentIntegrationService{
+		homeDirFn: func() (string, error) {
+			return homeDir, nil
+		},
+	}
+}
+
+func (s *AgentIntegrationService) resolveHomeDir() (string, error) {
+	fn := s.homeDirFn
+	if fn == nil {
+		fn = os.UserHomeDir
+	}
+	home, err := fn()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", errors.New("unable to determine user home directory")
+	}
+	return home, nil
+}
+
+func (s *AgentIntegrationService) GetStatus() AgentIntegrationStatus {
+	home, err := s.resolveHomeDir()
+	if err != nil {
+		return AgentIntegrationStatus{}
+	}
+	return getAgentIntegrationStatusInHome(home)
+}
+
+func (s *AgentIntegrationService) InstallSkill(target string) (AgentIntegrationStatus, error) {
+	home, err := s.resolveHomeDir()
+	if err != nil {
+		return AgentIntegrationStatus{}, err
+	}
+	if err := installAgentSkillInHome(home, target); err != nil {
+		return getAgentIntegrationStatusInHome(home), err
+	}
+	return getAgentIntegrationStatusInHome(home), nil
+}
+
+func (s *AgentIntegrationService) RemoveSkill(target string) (AgentIntegrationStatus, error) {
+	home, err := s.resolveHomeDir()
+	if err != nil {
+		return AgentIntegrationStatus{}, err
+	}
+	if err := removeAgentSkillInHome(home, target); err != nil {
+		return getAgentIntegrationStatusInHome(home), err
+	}
+	return getAgentIntegrationStatusInHome(home), nil
+}
+
+func (s *AgentIntegrationService) InstallClaudeSessionHook() (AgentIntegrationStatus, error) {
+	home, err := s.resolveHomeDir()
+	if err != nil {
+		return AgentIntegrationStatus{}, err
+	}
+	if err := installClaudeSessionHookInHome(home); err != nil {
+		return getAgentIntegrationStatusInHome(home), err
+	}
+	return getAgentIntegrationStatusInHome(home), nil
+}
+
+func (s *AgentIntegrationService) RemoveClaudeSessionHook() (AgentIntegrationStatus, error) {
+	home, err := s.resolveHomeDir()
+	if err != nil {
+		return AgentIntegrationStatus{}, err
+	}
+	if err := removeClaudeSessionHookInHome(home); err != nil {
+		return getAgentIntegrationStatusInHome(home), err
+	}
+	return getAgentIntegrationStatusInHome(home), nil
+}
+
+func (s *AgentIntegrationService) GetSnippets() AgentSnippets {
+	return buildAgentSnippets()
+}
+
+func agentsSkillPath(homeDir string) string {
+	return filepath.Join(homeDir, ".agents", "skills", "loupe", "SKILL.md")
+}
+
+func claudeSkillPath(homeDir string) string {
+	return filepath.Join(homeDir, ".claude", "skills", "loupe", "SKILL.md")
+}
+
+func claudeSettingsPath(homeDir string) string {
+	return filepath.Join(homeDir, ".claude", "settings.json")
+}
+
+func skillMarkdownContent() string {
+	return strings.TrimRight(embeddedLoupeSkillMD, "\r\n") + "\n"
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func getAgentIntegrationStatusInHome(homeDir string) AgentIntegrationStatus {
+	agentsPath := agentsSkillPath(homeDir)
+	claudePath := claudeSkillPath(homeDir)
+	settingsPath := claudeSettingsPath(homeDir)
+
+	return AgentIntegrationStatus{
+		AgentsSkillInstalled: fileExists(agentsPath),
+		AgentsSkillPath:      agentsPath,
+		ClaudeSkillInstalled: fileExists(claudePath),
+		ClaudeSkillPath:      claudePath,
+		ClaudeHookInstalled:  hasLoupeSessionHookInFile(settingsPath),
+		ClaudeSettingsPath:   settingsPath,
+	}
+}
+
+func resolveSkillTargetPaths(homeDir, target string) ([]string, error) {
+	switch strings.ToLower(strings.TrimSpace(target)) {
+	case "agents":
+		return []string{agentsSkillPath(homeDir)}, nil
+	case "claude":
+		return []string{claudeSkillPath(homeDir)}, nil
+	case "all":
+		return []string{agentsSkillPath(homeDir), claudeSkillPath(homeDir)}, nil
+	default:
+		return nil, fmt.Errorf("unsupported skill target %q (expected \"agents\", \"claude\", or \"all\")", target)
+	}
+}
+
+func installAgentSkillInHome(homeDir, target string) error {
+	paths, err := resolveSkillTargetPaths(homeDir, target)
+	if err != nil {
+		return err
+	}
+	content := []byte(skillMarkdownContent())
+	for _, p := range paths {
+		if err := atomicWriteFile(p, content, 0644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeAgentSkillInHome(homeDir, target string) error {
+	paths, err := resolveSkillTargetPaths(homeDir, target)
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		// Remove the loupe skill directory only if it is now empty.
+		_ = os.Remove(filepath.Dir(p))
+	}
+	return nil
+}
+
+func atomicWriteFile(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".loupe-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		// Best-effort on platforms where Chmod on open temp file may differ.
+		_ = err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func newLoupeSessionHookEntry() map[string]any {
+	return map[string]any{
+		"hooks": []any{
+			map[string]any{
+				"type":    "command",
+				"command": loupeSessionHookCommand,
+			},
+		},
+	}
+}
+
+func isLoupeHookMap(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	cmd, ok := m["command"].(string)
+	return ok && strings.Contains(cmd, loupeSessionHookMarker)
+}
+
+func hasLoupeSessionHook(root map[string]any) bool {
+	if root == nil {
+		return false
+	}
+	hooksMap, ok := root["hooks"].(map[string]any)
+	if !ok || hooksMap == nil {
+		return false
+	}
+	entries, ok := hooksMap["SessionStart"].([]any)
+	if !ok {
+		return false
+	}
+	for _, rawEntry := range entries {
+		entryMap, ok := rawEntry.(map[string]any)
+		if !ok || entryMap == nil {
+			continue
+		}
+		if isLoupeHookMap(entryMap) {
+			return true
+		}
+		if nested, ok := entryMap["hooks"].([]any); ok {
+			for _, rawHook := range nested {
+				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasLoupeSessionHookInFile(settingsPath string) bool {
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	var root map[string]any
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return false
+	}
+	return hasLoupeSessionHook(root)
+}
+
+func readJSONObjectFile(path string) (map[string]any, bool, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]any{}, false, nil
+		}
+		return nil, false, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return map[string]any{}, true, nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return nil, true, fmt.Errorf("failed to parse %s: %w", path, err)
+	}
+	if root == nil {
+		root = map[string]any{}
+	}
+	return root, true, nil
+}
+
+func marshalIndentedJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func installClaudeSessionHookInHome(homeDir string) error {
+	settingsPath := claudeSettingsPath(homeDir)
+	root, _, err := readJSONObjectFile(settingsPath)
+	if err != nil {
+		return err
+	}
+
+	var hooksMap map[string]any
+	if existingHooks, exists := root["hooks"]; exists && existingHooks != nil {
+		m, ok := existingHooks.(map[string]any)
+		if !ok {
+			return fmt.Errorf("unexpected \"hooks\" type in %s", settingsPath)
+		}
+		hooksMap = m
+	} else {
+		hooksMap = map[string]any{}
+		root["hooks"] = hooksMap
+	}
+
+	var sessionStart []any
+	if existingSS, exists := hooksMap["SessionStart"]; exists && existingSS != nil {
+		arr, ok := existingSS.([]any)
+		if !ok {
+			return fmt.Errorf("unexpected \"hooks.SessionStart\" type in %s", settingsPath)
+		}
+		sessionStart = arr
+	}
+
+	// Idempotent install: update command in-place if Loupe's hook already exists, otherwise append.
+	updated := false
+	for _, rawEntry := range sessionStart {
+		entryMap, ok := rawEntry.(map[string]any)
+		if !ok || entryMap == nil {
+			continue
+		}
+		if isLoupeHookMap(entryMap) {
+			entryMap["command"] = loupeSessionHookCommand
+			updated = true
+			break
+		}
+		if nested, ok := entryMap["hooks"].([]any); ok {
+			for _, rawHook := range nested {
+				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
+					hookMap["command"] = loupeSessionHookCommand
+					updated = true
+					break
+				}
+			}
+		}
+		if updated {
+			break
+		}
+	}
+	if !updated {
+		sessionStart = append(sessionStart, newLoupeSessionHookEntry())
+	}
+	hooksMap["SessionStart"] = sessionStart
+
+	out, err := marshalIndentedJSON(root)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(settingsPath, out, 0644)
+}
+
+func removeLoupeSessionHook(root map[string]any) bool {
+	if root == nil {
+		return false
+	}
+	hooksMap, ok := root["hooks"].(map[string]any)
+	if !ok || hooksMap == nil {
+		return false
+	}
+	entries, ok := hooksMap["SessionStart"].([]any)
+	if !ok {
+		return false
+	}
+
+	changed := false
+	keptEntries := make([]any, 0, len(entries))
+	for _, rawEntry := range entries {
+		entryMap, ok := rawEntry.(map[string]any)
+		if !ok || entryMap == nil {
+			keptEntries = append(keptEntries, rawEntry)
+			continue
+		}
+		if isLoupeHookMap(entryMap) {
+			changed = true
+			continue
+		}
+		if nested, ok := entryMap["hooks"].([]any); ok {
+			keptNested := make([]any, 0, len(nested))
+			entryChanged := false
+			for _, rawHook := range nested {
+				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
+					entryChanged = true
+					continue
+				}
+				keptNested = append(keptNested, rawHook)
+			}
+			if entryChanged {
+				changed = true
+				if len(keptNested) == 0 {
+					continue
+				}
+				entryMap["hooks"] = keptNested
+			}
+		}
+		keptEntries = append(keptEntries, entryMap)
+	}
+
+	if !changed {
+		return false
+	}
+
+	if len(keptEntries) == 0 {
+		delete(hooksMap, "SessionStart")
+		if len(hooksMap) == 0 {
+			delete(root, "hooks")
+		}
+	} else {
+		hooksMap["SessionStart"] = keptEntries
+	}
+	return true
+}
+
+func removeClaudeSessionHookInHome(homeDir string) error {
+	settingsPath := claudeSettingsPath(homeDir)
+	root, exists, err := readJSONObjectFile(settingsPath)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if !removeLoupeSessionHook(root) {
+		return nil
+	}
+	out, err := marshalIndentedJSON(root)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(settingsPath, out, 0644)
+}
+
+func buildAgentSnippets() AgentSnippets {
+	hookObj := map[string]any{
+		"hooks": map[string]any{
+			"SessionStart": []any{
+				newLoupeSessionHookEntry(),
+			},
+		},
+	}
+	hookJSON, _ := marshalIndentedJSON(hookObj)
+
+	return AgentSnippets{
+		SkillMarkdown: skillMarkdownContent(),
+		SessionContextPrompt: strings.Join([]string{
+			`When working inside Rex ($REX_BLOCK set), open generated visual artifacts (HTML, Markdown, PDF, images, media) in Loupe for Rex via ` + "`rex open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` (optional ` + "`&line=N&mode=preview|split|source`" + `).`,
+			`When listing multiple files or referencing code inline, print clickable ` + "`loupe://open?block=$REX_BLOCK&path=<path>&line=N`" + ` URLs (forward slashes, ` + "`%20`" + ` for spaces).`,
+		}, "\n"),
+		ClaudeHookJson: strings.TrimRight(string(hookJSON), "\r\n"),
+		RexOpenExample: `rex open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"`,
+	}
+}
+
+func handleSkillCLI(args []string) int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "loupe skill: failed to resolve home directory: %v\n", err)
+		return 1
+	}
+	return runSkillCLICommand(args, home, os.Stdout, os.Stderr)
+}
+
+func runSkillCLICommand(args []string, homeDir string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printSkillCLIUsage(stdout)
+		return 0
+	}
+
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "setup":
+		if err := installAgentSkillInHome(homeDir, "agents"); err != nil {
+			fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
+			return 1
+		}
+		installed := []string{agentsSkillPath(homeDir)}
+		if dirExists(filepath.Join(homeDir, ".claude")) {
+			if err := installAgentSkillInHome(homeDir, "claude"); err != nil {
+				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
+				return 1
+			}
+			installed = append(installed, claudeSkillPath(homeDir))
+		}
+		for _, p := range installed {
+			fmt.Fprintf(stdout, "Installed Loupe for Rex skill: %s\n", p)
+		}
+		return 0
+
+	case "remove":
+		statusBefore := getAgentIntegrationStatusInHome(homeDir)
+		if err := removeAgentSkillInHome(homeDir, "all"); err != nil {
+			fmt.Fprintf(stderr, "loupe skill remove: %v\n", err)
+			return 1
+		}
+		removedAny := false
+		if statusBefore.AgentsSkillInstalled {
+			fmt.Fprintf(stdout, "Removed Loupe for Rex skill: %s\n", statusBefore.AgentsSkillPath)
+			removedAny = true
+		}
+		if statusBefore.ClaudeSkillInstalled {
+			fmt.Fprintf(stdout, "Removed Loupe for Rex skill: %s\n", statusBefore.ClaudeSkillPath)
+			removedAny = true
+		}
+		if !removedAny {
+			fmt.Fprintln(stdout, "No Loupe for Rex skills were installed.")
+		}
+		return 0
+
+	case "print":
+		fmt.Fprint(stdout, skillMarkdownContent())
+		return 0
+
+	case "-h", "--help", "help":
+		printSkillCLIUsage(stdout)
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "loupe skill: unknown subcommand %q\n\n", args[0])
+		printSkillCLIUsage(stderr)
+		return 2
+	}
+}
+
+func printSkillCLIUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: loupe skill <setup|remove|print>")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "  setup   Install ~/.agents/skills/loupe/SKILL.md (and ~/.claude/skills/loupe/SKILL.md if ~/.claude exists)")
+	fmt.Fprintln(w, "  remove  Remove installed Loupe for Rex agent skills")
+	fmt.Fprintln(w, "  print   Print the embedded Loupe for Rex SKILL.md to stdout")
+}

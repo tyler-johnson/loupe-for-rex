@@ -1,6 +1,20 @@
-import { useEffect, useState } from "react";
-import { Check, Code2, Eye, Monitor, Plus, RotateCcw, Server, Terminal, X } from "lucide-react";
-import type { AppSettings, RexHost } from "../../bindings/loupe-for-rex/models";
+import { useEffect, useRef, useState } from "react";
+import { Check, Code2, Copy, Eye, Monitor, Plus, RotateCcw, Server, Sparkles, Terminal, X } from "lucide-react";
+import type {
+  AgentIntegrationStatus,
+  AgentSnippets,
+  AppSettings,
+  RexHost,
+} from "../../bindings/loupe-for-rex/models";
+import {
+  GetSnippets,
+  GetStatus,
+  InstallClaudeSessionHook,
+  InstallSkill,
+  RemoveClaudeSessionHook,
+  RemoveSkill,
+} from "../../bindings/loupe-for-rex/agentintegrationservice";
+import { writeClipboardText } from "../lib/clipboard";
 import { THEMES } from "../lib/themes";
 
 interface SettingsModalProps {
@@ -103,10 +117,18 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [category, setCategory] = useState<Category>("editor");
   const [excludedInput, setExcludedInput] = useState("");
+  const [agentStatus, setAgentStatus] = useState<AgentIntegrationStatus | null>(null);
+  const [agentSnippets, setAgentSnippets] = useState<AgentSnippets | null>(null);
+  const [agentBusy, setAgentBusy] = useState<string | null>(null);
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [copiedSnippet, setCopiedSnippet] = useState<"prompt" | "hook" | "skill" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) {
       setExcludedInput("");
+      setAgentError(null);
+      setCopiedSnippet(null);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -119,7 +141,63 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || category !== "rex") return;
+    let cancelled = false;
+    setAgentError(null);
+    Promise.all([GetStatus(), GetSnippets()])
+      .then(([status, snippets]) => {
+        if (cancelled) return;
+        setAgentStatus(status);
+        setAgentSnippets(snippets);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setAgentError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, category]);
+
   if (!open) return null;
+
+  const handleAgentAction = async (
+    actionKey: string,
+    fn: () => Promise<AgentIntegrationStatus>,
+  ) => {
+    setAgentBusy(actionKey);
+    setAgentError(null);
+    try {
+      const next = await fn();
+      setAgentStatus(next);
+    } catch (err) {
+      setAgentError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAgentBusy(null);
+    }
+  };
+
+  const handleCopySnippet = async (key: "prompt" | "hook" | "skill", text: string) => {
+    if (!text) return;
+    const ok = await writeClipboardText(text);
+    if (!ok) return;
+    setCopiedSnippet(key);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedSnippet(null);
+    }, 1800);
+  };
 
   const excludedFiles = settings.excludedFiles ?? [];
 
@@ -629,6 +707,192 @@ export function SettingsModal({
                       })}
                     </div>
                   )}
+                </div>
+
+                {/* AI Agent Integration */}
+                <div className="pt-4 mt-4 border-t border-[var(--border-subtle)] space-y-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--text-heading)]">
+                      <Sparkles className="w-4 h-4 text-[var(--accent)]" />
+                      <span>AI Agent Integration</span>
+                    </div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                      Teach AI coding agents in Rex to print clickable{" "}
+                      <code className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[11.5px] text-[var(--text-heading)]">
+                        loupe://
+                      </code>{" "}
+                      links or open generated files directly with{" "}
+                      <code className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[11.5px] text-[var(--text-heading)]">
+                        rex open
+                      </code>
+                      .
+                    </div>
+                  </div>
+
+                  {agentError && (
+                    <div className="px-3 py-2 rounded-md border border-[#f59e0b]/40 bg-[#f59e0b]/10 text-xs text-[#f59e0b]">
+                      {agentError}
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] divide-y divide-[var(--border-subtle)]">
+                    {[
+                      {
+                        key: "agents",
+                        title: "Agent Skill",
+                        pathLabel: "~/.agents/skills/loupe",
+                        fullPath: agentStatus?.agentsSkillPath ?? "",
+                        description: "Antigravity, Codex, & standard agent CLIs",
+                        installed: Boolean(agentStatus?.agentsSkillInstalled),
+                        onInstall: () => handleAgentAction("agents", () => InstallSkill("agents")),
+                        onRemove: () => handleAgentAction("agents", () => RemoveSkill("agents")),
+                      },
+                      {
+                        key: "claude",
+                        title: "Claude Code Skill",
+                        pathLabel: "~/.claude/skills/loupe",
+                        fullPath: agentStatus?.claudeSkillPath ?? "",
+                        description: "Claude Code",
+                        installed: Boolean(agentStatus?.claudeSkillInstalled),
+                        onInstall: () => handleAgentAction("claude", () => InstallSkill("claude")),
+                        onRemove: () => handleAgentAction("claude", () => RemoveSkill("claude")),
+                      },
+                      {
+                        key: "claude-hook",
+                        title: "Claude Code SessionStart Hook",
+                        pathLabel: "~/.claude/settings.json",
+                        fullPath: agentStatus?.claudeSettingsPath ?? "",
+                        description:
+                          "Injects a tiny loupe:// context reminder automatically when running inside Rex ($REX_BLOCK set)",
+                        installed: Boolean(agentStatus?.claudeHookInstalled),
+                        onInstall: () => handleAgentAction("claude-hook", () => InstallClaudeSessionHook()),
+                        onRemove: () => handleAgentAction("claude-hook", () => RemoveClaudeSessionHook()),
+                      },
+                    ].map((item) => {
+                      const isBusy = agentBusy === item.key;
+                      const anyBusy = agentBusy !== null;
+                      return (
+                        <div
+                          key={item.key}
+                          className="flex items-center justify-between gap-4 px-3.5 py-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center flex-wrap gap-2">
+                              <span className="text-[13px] font-medium text-[var(--text-heading)]">
+                                {item.title}
+                              </span>
+                              <code
+                                title={item.fullPath || item.pathLabel}
+                                className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-secondary)]"
+                              >
+                                {item.pathLabel}
+                              </code>
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border text-[11px] shrink-0 ${
+                                  item.installed
+                                    ? "bg-[#34d399]/10 border-[#34d399]/30 text-[#10b981]"
+                                    : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    item.installed ? "bg-[#34d399]" : "bg-[var(--text-muted)]"
+                                  }`}
+                                />
+                                <span>{item.installed ? "Installed" : "Not installed"}</span>
+                              </span>
+                            </div>
+                            <div className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
+                              {item.description}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={anyBusy}
+                            onClick={item.installed ? item.onRemove : item.onInstall}
+                            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                              item.installed
+                                ? "bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                : "bg-[var(--accent)] text-white hover:opacity-90"
+                            }`}
+                          >
+                            {isBusy
+                              ? item.installed
+                                ? "Removing..."
+                                : "Installing..."
+                              : item.installed
+                                ? "Remove"
+                                : "Install"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Manual Snippets */}
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                      Manual Snippets
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!agentSnippets?.sessionContextPrompt}
+                        onClick={() =>
+                          handleCopySnippet("prompt", agentSnippets?.sessionContextPrompt ?? "")
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 transition-colors cursor-pointer"
+                      >
+                        {copiedSnippet === "prompt" ? (
+                          <Check className="w-3 h-3 text-[#34d399]" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[var(--text-secondary)]" />
+                        )}
+                        <span>
+                          {copiedSnippet === "prompt"
+                            ? "Copied!"
+                            : "Copy AGENTS.md / CLAUDE.md snippet"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!agentSnippets?.claudeHookJson}
+                        onClick={() =>
+                          handleCopySnippet("hook", agentSnippets?.claudeHookJson ?? "")
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 transition-colors cursor-pointer"
+                      >
+                        {copiedSnippet === "hook" ? (
+                          <Check className="w-3 h-3 text-[#34d399]" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[var(--text-secondary)]" />
+                        )}
+                        <span>
+                          {copiedSnippet === "hook"
+                            ? "Copied!"
+                            : "Copy SessionStart hook JSON"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!agentSnippets?.skillMarkdown}
+                        onClick={() =>
+                          handleCopySnippet("skill", agentSnippets?.skillMarkdown ?? "")
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45 transition-colors cursor-pointer"
+                      >
+                        {copiedSnippet === "skill" ? (
+                          <Check className="w-3 h-3 text-[#34d399]" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[var(--text-secondary)]" />
+                        )}
+                        <span>
+                          {copiedSnippet === "skill" ? "Copied!" : "Copy SKILL.md"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

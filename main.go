@@ -23,6 +23,11 @@ func init() {
 }
 
 func main() {
+	// Fast-exit CLI subcommands (`loupe skill setup|remove|print`) before launching Wails GUI.
+	if len(os.Args) >= 2 && os.Args[1] == "skill" {
+		os.Exit(handleSkillCLI(os.Args[2:]))
+	}
+
 	registry := NewRootRegistry()
 	remoteCache := NewRemoteCache()
 	watcherService := NewWatcherService()
@@ -30,6 +35,7 @@ func main() {
 	rexService := NewRexService(registry, watcherService, settingsService)
 	fileService := NewFileService(registry, watcherService, rexService, remoteCache, settingsService)
 	deepLinkService := NewDeepLinkService(rexService)
+	agentIntegrationService := NewAgentIntegrationService()
 
 	app := application.New(application.Options{
 		Name:        "Loupe for Rex",
@@ -40,6 +46,7 @@ func main() {
 			application.NewService(fileService),
 			application.NewService(rexService),
 			application.NewService(deepLinkService),
+			application.NewService(agentIntegrationService),
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "dev.loupe.rex",
