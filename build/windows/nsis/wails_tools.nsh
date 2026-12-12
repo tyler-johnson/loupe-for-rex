@@ -11,13 +11,13 @@
     !define INFO_COMPANYNAME "Loupe"
 !endif
 !ifndef INFO_PRODUCTNAME
-    !define INFO_PRODUCTNAME "Loupe"
+    !define INFO_PRODUCTNAME "Loupe for Rex"
 !endif
 !ifndef INFO_PRODUCTVERSION
     !define INFO_PRODUCTVERSION "0.1.0"
 !endif
 !ifndef INFO_COPYRIGHT
-    !define INFO_COPYRIGHT "© 2026, My Company"
+    !define INFO_COPYRIGHT "© 2026, Loupe"
 !endif
 !ifndef PRODUCT_EXECUTABLE
     !define PRODUCT_EXECUTABLE "${INFO_PROJECTNAME}.exe"
@@ -208,24 +208,24 @@ RequestExecutionLevel "${REQUEST_EXECUTION_LEVEL}"
 # Copy of APP_ASSOCIATE and APP_UNASSOCIATE macros from here https://gist.github.com/nikku/281d0ef126dbc215dd58bfd5b3a5cd5b
 !macro APP_ASSOCIATE EXT FILECLASS DESCRIPTION ICON COMMANDTEXT COMMAND
   ; Backup the previously associated file class
-  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup" "$R0"
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
+  WriteRegStr SHCTX "Software\Classes\.${EXT}" "${FILECLASS}_backup" "$R0"
 
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "${FILECLASS}"
+  WriteRegStr SHCTX "Software\Classes\.${EXT}" "" "${FILECLASS}"
 
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}" "" `${DESCRIPTION}`
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\DefaultIcon" "" `${ICON}`
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell" "" "open"
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open" "" `${COMMANDTEXT}`
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open\command" "" `${COMMAND}`
+  WriteRegStr SHCTX "Software\Classes\${FILECLASS}" "" `${DESCRIPTION}`
+  WriteRegStr SHCTX "Software\Classes\${FILECLASS}\DefaultIcon" "" `${ICON}`
+  WriteRegStr SHCTX "Software\Classes\${FILECLASS}\shell" "" "open"
+  WriteRegStr SHCTX "Software\Classes\${FILECLASS}\shell\open" "" `${COMMANDTEXT}`
+  WriteRegStr SHCTX "Software\Classes\${FILECLASS}\shell\open\command" "" `${COMMAND}`
 !macroend
 
 !macro APP_UNASSOCIATE EXT FILECLASS
   ; Backup the previously associated file class
-  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" `${FILECLASS}_backup`
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "$R0"
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" `${FILECLASS}_backup`
+  WriteRegStr SHCTX "Software\Classes\.${EXT}" "" "$R0"
 
-  DeleteRegKey SHELL_CONTEXT `Software\Classes\${FILECLASS}`
+  DeleteRegKey SHCTX `Software\Classes\${FILECLASS}`
 !macroend
 
 !macro wails.associateFiles
@@ -239,25 +239,25 @@ RequestExecutionLevel "${REQUEST_EXECUTION_LEVEL}"
 !macroend
 
 !macro CUSTOM_PROTOCOL_ASSOCIATE PROTOCOL DESCRIPTION ICON COMMAND
-  DeleteRegKey SHELL_CONTEXT "Software\Classes\${PROTOCOL}"
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${PROTOCOL}" "" "${DESCRIPTION}"
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${PROTOCOL}" "URL Protocol" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${PROTOCOL}\DefaultIcon" "" "${ICON}"
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${PROTOCOL}\shell" "" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${PROTOCOL}\shell\open" "" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\${PROTOCOL}\shell\open\command" "" "${COMMAND}"
+  DeleteRegKey SHCTX "Software\Classes\${PROTOCOL}"
+  WriteRegStr SHCTX "Software\Classes\${PROTOCOL}" "" "${DESCRIPTION}"
+  WriteRegStr SHCTX "Software\Classes\${PROTOCOL}" "URL Protocol" ""
+  WriteRegStr SHCTX "Software\Classes\${PROTOCOL}\DefaultIcon" "" "${ICON}"
+  WriteRegStr SHCTX "Software\Classes\${PROTOCOL}\shell" "" ""
+  WriteRegStr SHCTX "Software\Classes\${PROTOCOL}\shell\open" "" ""
+  WriteRegStr SHCTX "Software\Classes\${PROTOCOL}\shell\open\command" "" '${COMMAND}'
 !macroend
 
 !macro CUSTOM_PROTOCOL_UNASSOCIATE PROTOCOL
-  DeleteRegKey SHELL_CONTEXT "Software\Classes\${PROTOCOL}"
+  DeleteRegKey SHCTX "Software\Classes\${PROTOCOL}"
 !macroend
 
 !macro wails.associateCustomProtocols
-    ; Create custom protocols associations
-    
+    ; Register the loupe:// custom URL protocol handler
+    !insertmacro CUSTOM_PROTOCOL_ASSOCIATE "loupe" "URL:Loupe for Rex Protocol" "$INSTDIR\${PRODUCT_EXECUTABLE},0" '"$INSTDIR\${PRODUCT_EXECUTABLE}" "%1"'
 !macroend
 
 !macro wails.unassociateCustomProtocols
-    ; Delete app custom protocol associations
-    
+    ; Remove the loupe:// custom URL protocol handler
+    !insertmacro CUSTOM_PROTOCOL_UNASSOCIATE "loupe"
 !macroend

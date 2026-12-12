@@ -10,7 +10,7 @@ info:
   productIdentifier: "dev.loupe.rex" # The unique product identifier
   description: "Loupe for Rex" # The application description
   copyright: "(c) 2026, Loupe" # Copyright text
-  comments: "Desktop file explorer, previewer, and lightweight editor for Rex" # Comments
+  comments: "Lightweight cross-platform desktop companion for Rex" # Comments
   version: "0.1.0" # The application version
   # cfBundleIconName: "appicon" # The macOS icon name in Assets.car icon bundles (optional)
   #                               # Should match the name of your .icon file without the extension
@@ -68,20 +68,4 @@ dev_mode:
       exit_policy: shutdown
 
 # File Associations
-# More information at: https://v3.wails.io/noit/done/yet
-fileAssociations:
-#  - ext: wails
-#    name: Wails
-#    description: Wails Application File
-#    iconName: wailsFileIcon
-#    role: Editor
-#  - ext: jpg
-#    name: JPEG
-#    description: Image File
-#    iconName: jpegFileIcon
-#    role: Editor
-#    mimeType: image/jpeg  # (optional)
-
-# Other data
-other:
-  - name: My Other Data
+fileAssociations: []

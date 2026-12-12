@@ -10,15 +10,15 @@
     <Installer
         Path="loupe.exe"
         Arguments=""
-        InstallLocation="C:\Program Files\Loupe\Loupe">
+        InstallLocation="C:\Program Files\Loupe\Loupe for Rex">
     </Installer>
     <PackageInformation
-        PackageName="Loupe"
-        PackageDisplayName="Loupe"
+        PackageName="LoupeForRex"
+        PackageDisplayName="Loupe for Rex"
         PublisherName="CN=Loupe"
         PublisherDisplayName="Loupe"
         Version="0.1.0.0"
-        PackageDescription="Cross-platform desktop companion for Rex">
+        PackageDescription="Lightweight cross-platform desktop companion for Rex">
         <Capabilities>
             <Capability Name="runFullTrust" />
             
@@ -26,8 +26,8 @@
         <Applications>
             <Application
                 Id="dev.loupe.rex"
-                Description="Cross-platform desktop companion for Rex"
-                DisplayName="Loupe"
+                Description="Lightweight cross-platform desktop companion for Rex"
+                DisplayName="Loupe for Rex"
                 ExecutableName="loupe.exe"
                 EntryPoint="Windows.FullTrustApplication">
                 
@@ -41,9 +41,9 @@
         </Dependencies>
         <Properties>
             <Framework>false</Framework>
-            <DisplayName>Loupe</DisplayName>
+            <DisplayName>Loupe for Rex</DisplayName>
             <PublisherDisplayName>Loupe</PublisherDisplayName>
-            <Description>Cross-platform desktop companion for Rex</Description>
+            <Description>Lightweight cross-platform desktop companion for Rex</Description>
             <Logo>Assets\AppIcon.png</Logo>
         </Properties>
     </PackageInformation>

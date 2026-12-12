@@ -1,36 +1,153 @@
-# Loupe (`loupe-for-rex`)
+<div align="center">
 
-A lightweight, cross-platform (Windows + macOS) desktop companion app for the [Rex](https://www.superlogical.com/rex) terminal multiplexer, built with **Wails v3** (Go) and **React + TypeScript + Vite + Tailwind CSS**.
+<img src="build/appicon.png" width="96" alt="Loupe for Rex icon" />
 
-## Features
+# Loupe for Rex
 
-- **Live Rex Workspace Tracking:** Automatically queries active Rex sessions, deduplicates terminal CWDs per session, and streams live updates via `rex events --all --json` (gracefully falls back to manual local folders when Rex is offline).
-- **Send to Rex Agent:** Right-click any file or folder to insert `@relative/path`, `relative/path`, or `absolute/path` directly into a target Rex terminal block without pressing Enter.
-- **Built-in Viewers & Source Editor:**
+**A fast, native visual workspace for the [Rex](https://www.superlogical.com/rex) terminal multiplexer. Zero Electron.**
+
+Built for developers running **Claude Code**, **Codex**, and **Antigravity** inside Rex on **Windows** & **macOS**.
+
+<p>
+  <a href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest">
+    <img src="https://img.shields.io/github/v/release/tyler-johnson/loupe-for-rex?display_name=tag&sort=semver&style=flat-square&color=3b82f6" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/tyler-johnson/loupe-for-rex/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/tyler-johnson/loupe-for-rex/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-22d3ee?style=flat-square" alt="MIT License" />
+  </a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-7c3aed?style=flat-square" alt="Platforms: Windows and macOS" />
+</p>
+
+<p>
+  <a href="https://tyler-johnson.github.io/loupe-for-rex/"><strong>Website</strong></a> ·
+  <a href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest"><strong>Download</strong></a> ·
+  <a href="#opening-files-from-rex--ai-agents"><strong>Agent Deep Links</strong></a> ·
+  <a href="#building-from-source"><strong>Build from Source</strong></a>
+</p>
+
+</div>
+
+---
+
+## Screenshots
+
+<!-- Replace once captured: drop hero-windows.png and hero-macos.png into site/assets/screenshots/ (see site/assets/screenshots/README.md) -->
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Windows (WebView2)</strong><br />
+      <!-- Replace once captured -->
+      <img src="site/assets/screenshots/hero-windows.png" alt="Loupe for Rex on Windows 11 (WebView2) — drop screenshot at site/assets/screenshots/hero-windows.png" />
+      <br /><sub><code>site/assets/screenshots/hero-windows.png</code> · 1920×1100</sub>
+    </td>
+    <td width="50%" align="center">
+      <strong>macOS (WKWebView)</strong><br />
+      <!-- Replace once captured -->
+      <img src="site/assets/screenshots/hero-macos.png" alt="Loupe for Rex on macOS (WKWebView) — drop screenshot at site/assets/screenshots/hero-macos.png" />
+      <br /><sub><code>site/assets/screenshots/hero-macos.png</code> · 1920×1100</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Why Loupe for Rex?
+
+AI coding agents live in the terminal, but the artifacts they produce — architecture docs, interactive HTML reports, diffs, PDFs, plots, and recordings — demand a fast visual companion. Opening a heavyweight Electron IDE or juggling twenty browser tabs breaks flow.
+
+**Loupe for Rex** pairs a **~15 MB native Go + Wails v3** backend with your OS's native webview (**WebView2** on Windows, **WKWebView** on macOS) and binds directly to your live Rex sessions — local and remote.
+
+## Highlights
+
+- **Live Local + Remote Rex Sync:** Automatically discovers active local and remote Rex sessions (`rex hosts`), deduplicates shared working directories across panes, streams instant updates via `rex events --all --json`, and lets you hide noisy hosts in one click. Gracefully falls back to pinned local folders when Rex is offline.
+- **Open Files Straight from AI Agents (`loupe://` + `rex open`):** Registers the `loupe://` URL scheme and runs as a single instance so shells or AI agents on **local or remote** Rex hosts can open any file (and jump to a line) in Loupe with zero remote setup.
+- **Send Context Back to Rex:** Right-click any file or folder to inject `@relative/path`, `relative/path`, or `absolute/path` straight into the focused Rex terminal block — **without** auto-submitting.
+- **All Your Dev Artifacts in One Tabbed Window:**
   - **Markdown (`.md`, `.mdx`):** GitHub-Flavored Markdown (tables, task lists, callouts, syntax highlighting, clickable relative links) with **Preview | Split | Source** toggle.
-  - **HTML & SVG (`.html`, `.htm`, `.svg`):** Built-in `<iframe>` preview backed by Go's Wails v3 asset middleware (`/__local__/<root-id>/...`) with relative CSS/JS/image resolution and **Preview | Source** toggle.
-  - **PDF (`.pdf`):** Inline viewer with bundled `pdfjs-dist` (page navigation + zoom) and native WebView fallback.
-  - **Images, Video & Audio:** Zoom + checkerboard grid for images; HTML5 `<video>` / `<audio>` streamed via Go `http.ServeContent()` with full HTTP `206 Partial Content` Range scrubbing and playback speed controls.
-  - **CodeMirror 6 Source Editor:** Syntax highlighting, search (`Mod+F`), line numbers, and save (`Mod+S`).
-- **Live Disk Watching:** Uses `fsnotify` to update expanded file-tree directories and auto-reload open files (or show a non-intrusive reload banner when the editor has unsaved changes).
-- **Quick Open (`Ctrl+P` / `⌘+P`):** Fast fuzzy file finder across all active Rex session roots and pinned folders.
+  - **HTML & SVG Browser (`.html`, `.htm`, `.svg`):** Built-in preview backed by Go's workspace-scoped middleware (`/__local__/<root-id>/...`) with Back/Forward history, `file:///` bar, and **Preview | Source** toggle.
+  - **Inline PDF (`.pdf`):** Bundled `pdfjs-dist` viewer with page navigation & zoom plus native fallback.
+  - **Images, Video & Audio:** Zoom + transparency checkerboard for images; HTML5 `<video>` / `<audio>` streamed via Go `http.ServeContent()` with full HTTP `206 Partial Content` Range scrubbing and playback speed controls.
+  - **CodeMirror 6 Source Editor:** 100+ languages, find (`Mod+F`), line jump, word wrap, live `fsnotify` reload banners, and save (`Mod+S`).
+- **Carded Modern Shell & 9 Built-In Themes:** Crisp VS Code-inspired carded workspace with **System**, **Obsidian Dark**, **Daylight Light**, **Catppuccin Mocha**, **Tokyo Night**, **Nord**, **Gruvbox Dark**, **Rosé Pine**, and **Solarized Light**.
+- **Instant Quick Open (`Ctrl+P` / `⌘P`):** Fuzzy file search across every active Rex workspace root and pinned folder.
 
-## Architecture
+---
 
-| File | Responsibility |
+## Download
+
+Grab the latest prebuilt release for **Windows** or **macOS** from [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest):
+
+| Platform | Runtime | Release Artifact |
+| --- | --- | --- |
+| **Windows 10 / 11** (`amd64`) | Native WebView2 | Installer / portable `.exe` on [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest) |
+| **macOS** (Apple Silicon & Intel) | Native WKWebView | Universal `.app` / `.dmg` on [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest) |
+
+---
+
+## Opening Files from Rex / AI Agents
+
+Loupe registers the `loupe://` URL scheme (user-level `HKCU` on Windows, `CFBundleURLTypes` on macOS) and runs as a single instance. Agents or shells inside **local or remote** Rex panes can open files directly via `rex open`:
+
+```bash
+# Open a file relative to the current Rex terminal block (works on local & remote hosts!)
+rex open "loupe://open?block=$REX_BLOCK&path=report.html"
+
+# Open a source file in a specific mode and jump straight to line 42
+rex open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=source&line=42"
+
+# Open an absolute path on an explicit remote Rex host in split Markdown view
+rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"
+```
+
+Supported `loupe://open` (or `loupe://file`) query parameters:
+
+| Parameter | Description |
 | --- | --- |
-| `main.go` | Wails v3 app bootstrap, single-instance & OS launch hooks, service registration, window setup |
-| `deeplink.go` | `loupe://` deep-link & CLI argument parsing, `$REX_BLOCK` resolution, startup queue |
-| `rex.go` | Rex session/block/CWD discovery, `rex events --all --json` stream (`url_clicked` hook), `rex send` |
-| `files.go` | Lazy directory listing, file read/write/CRUD, Quick Open search, manual roots |
-| `watcher.go` | `fsnotify` directory/file watching with debounced Wails events |
-| `middleware.go` | Workspace-scoped `/__local__/<root-id>/...` HTTP middleware using `http.ServeContent()` |
-| `platform_windows.go` | Windows Explorer reveal, default app launch, `HideWindow` subprocess suppression |
-| `platform_darwin.go` | macOS Finder reveal, `open`, macOS `PATH`/login-shell `rex` discovery, Edit menu |
-| `platform_linux.go` | Linux `xdg-open` reveal/launch and binary lookup |
-| `frontend/src/` | React + TypeScript + Tailwind CSS UI, CodeMirror 6, viewers, context menus |
+| `path` | File path to open (required; relative paths resolve against the matching `$REX_BLOCK` CWD). |
+| `block` | Rex block ID (e.g. `$REX_BLOCK`) used to infer host, working directory, and workspace root. |
+| `session` | Optional Rex session ID (e.g. `$REX_SESSION`). |
+| `host` | Optional remote Rex host label (inferred automatically when `block` is provided). |
+| `mode` | Optional view mode: `preview`, `split`, or `source`. |
+| `line` | Optional 1-based line number to scroll to in the source editor. |
 
-## Prerequisites
+Clicking any printed `loupe://...` URL inside a Rex terminal also opens it directly in Loupe for Rex.
+
+### Local CLI Usage
+
+```bash
+# Open a local file (relative or absolute)
+loupe path/to/file.md
+
+# Open a local file and jump straight to line 42
+loupe src/app.ts:42
+
+# Open via deep-link URL
+loupe "loupe://open?path=docs/guide.md&mode=split"
+```
+
+---
+
+## Keyboard Shortcuts
+
+| Action | Windows | macOS |
+| --- | --- | --- |
+| Quick Open | `Ctrl+P` | `⌘P` |
+| Toggle Sidebar | `Ctrl+B` | `⌘B` |
+| Save File | `Ctrl+S` | `⌘S` |
+| Close Tab | `Ctrl+W` | `⌘W` |
+| Toggle Preview / Split / Source | `Ctrl+Shift+V` | `⌘⇧V` |
+| Find in Editor | `Ctrl+F` | `⌘F` |
+| Word Wrap | `Alt+Z` | `⌥Z` |
+| Settings | `Ctrl+,` | `⌘,` |
+
+---
+
+## Building from Source
+
+### Prerequisites
 
 - **Go 1.26+**
 - **Node.js 20+** and **npm**
@@ -39,8 +156,6 @@ A lightweight, cross-platform (Windows + macOS) desktop companion app for the [R
   go install github.com/wailsapp/wails/v3/cmd/wails3@latest
   ```
 - *(Optional)* **Rex CLI (`rex`)** installed and running for live session tracking.
-
-## Development & Build
 
 ### Windows
 
@@ -55,7 +170,7 @@ wails3 build
 go test ./...
 ```
 
-> **PowerShell note:** If PowerShell script execution policy blocks `npm.ps1`, run frontend commands with `npm.cmd` (or let `wails3 build` invoke them via its built-in task runner).
+> **PowerShell note:** If PowerShell execution policy blocks `npm.ps1`, run frontend commands with `npm.cmd` (or let `wails3 build` invoke them via its built-in task runner).
 
 ### macOS
 
@@ -73,74 +188,39 @@ wails3 package
 wails3 task darwin:package:universal
 ```
 
-### Cross-Compile Verification from Windows (macOS `darwin`)
+### Cross-Compile Check from Windows (macOS `darwin`)
 
-Platform-specific code is isolated via Go build tags (`platform_windows.go`, `platform_darwin.go`, `platform_linux.go`). You can verify macOS compilation directly from Windows using Wails v3's CGO-free `purego` tag:
+Platform-specific hooks are isolated behind Go build tags (`platform_windows.go`, `platform_darwin.go`). You can verify macOS compilation directly from Windows with Wails v3's CGO-free `purego` tag:
 
 ```powershell
 $env:GOOS="darwin"; $env:GOARCH="arm64"; $env:CGO_ENABLED="0"
 go build -tags purego -o bin/loupe-darwin-arm64 .
 ```
 
-## Opening Files from Rex / AI Agents
+---
 
-Loupe registers the `loupe://` URL scheme (user-level `HKCU` on Windows, `CFBundleURLTypes` on macOS) and runs as a single instance, so AI agents or shells inside **local or remote** Rex sessions can open files directly in Loupe via `rex open`:
+## Architecture
 
-```bash
-# Open a file relative to the current Rex terminal block (works on local & remote sessions!)
-rex open "loupe://open?block=$REX_BLOCK&path=report.html"
-
-# Open a Markdown or source file in a specific view mode and jump to a 1-based line
-rex open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=source&line=42"
-
-# Open an absolute path on an explicit remote Rex host
-rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"
-```
-
-Supported `loupe://open` (or `loupe://file`) query parameters:
-
-| Parameter | Description |
+| Path | Responsibility |
 | --- | --- |
-| `path` | File path to open (required; relative paths resolve against the matching `$REX_BLOCK` CWD). |
-| `block` | Rex block ID (e.g. `$REX_BLOCK`) used to infer host, working directory, and workspace root. |
-| `session` | Optional Rex session ID (e.g. `$REX_SESSION`). |
-| `host` | Optional remote Rex host label (inferred automatically when `block` is provided). |
-| `mode` | Optional view mode: `preview`, `split`, or `source`. |
-| `line` | Optional 1-based line number to scroll to in the source editor. |
+| `main.go` | Wails v3 app bootstrap, single-instance & OS launch hooks, service registration, window setup |
+| `deeplink.go` | `loupe://` deep-link & CLI argument parsing, `$REX_BLOCK` resolution, startup queue |
+| `rex.go` / `remote.go` | Local & remote Rex host/session discovery, `rex events` stream (`url_clicked`), `rex send`, remote file access |
+| `files.go` | Lazy directory listing, file read/write/CRUD, Quick Open search, manual roots |
+| `watcher.go` | `fsnotify` directory & file watching with debounced Wails events |
+| `middleware.go` | Workspace-scoped `/__local__/<root-id>/...` HTTP middleware using `http.ServeContent()` |
+| `settings.go` | Persistent user settings (themes, editor preferences, hidden Rex hosts) |
+| `platform_windows.go` / `platform_darwin.go` | Native Explorer/Finder reveal, URL-scheme hooks, macOS login-shell `rex` lookup & Edit menu |
+| `frontend/src/` | React + TypeScript + Tailwind CSS carded UI, CodeMirror 6, viewers, context menus, 9 themes |
 
-Clicking a printed `loupe://...` link inside a Rex terminal also opens it directly in Loupe.
+---
 
-### Local CLI Usage
+## Contributing & Security
 
-```bash
-# Open a local file (relative or absolute)
-loupe path/to/file.md
-
-# Open a local file and jump straight to line 42
-loupe src/app.ts:42
-
-# Open via deep-link URL
-loupe "loupe://open?path=docs/guide.md&mode=split"
-```
-
-## Keyboard Shortcuts
-
-| Action | Windows / Linux | macOS |
-| --- | --- | --- |
-| Quick Open | `Ctrl+P` | `⌘P` |
-| Toggle Sidebar | `Ctrl+B` | `⌘B` |
-| Save File | `Ctrl+S` | `⌘S` |
-| Close Tab | `Ctrl+W` | `⌘W` |
-| Toggle Preview / Split / Source | `Ctrl+Shift+V` | `⌘⇧V` |
-| Find in Editor | `Ctrl+F` | `⌘F` |
-| Word Wrap | `Alt+Z` | `⌥Z` |
-| Settings | `Ctrl+,` | `⌘,` |
-
-## Contributing
-
-Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, cross-platform guidelines, and test commands.
+- Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, guidelines, and test commands.
+- Please report security vulnerabilities responsibly via [SECURITY.md](SECURITY.md).
+- Community expectations are outlined in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
-

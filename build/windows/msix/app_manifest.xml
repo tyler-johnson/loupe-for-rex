@@ -14,9 +14,9 @@
     ProcessorArchitecture="x64" />
   
   <Properties>
-    <DisplayName>Loupe</DisplayName>
+    <DisplayName>Loupe for Rex</DisplayName>
     <PublisherDisplayName>Loupe</PublisherDisplayName>
-    <Description>Cross-platform desktop companion for Rex</Description>
+    <Description>Lightweight cross-platform desktop companion for Rex</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   
@@ -31,8 +31,8 @@
   <Applications>
     <Application Id="dev.loupe.rex" Executable="loupe.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Loupe"
-        Description="Cross-platform desktop companion for Rex"
+        DisplayName="Loupe for Rex"
+        Description="Lightweight cross-platform desktop companion for Rex"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

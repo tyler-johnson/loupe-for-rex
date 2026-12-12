@@ -1,0 +1,592 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Leave empty for a dry-run artifact build without publishing a GitHub Release."
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as a prerelease (auto-enabled if tag contains '-')"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  WAILS_VERSION: "v3.1.0"
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      numeric_version: ${{ steps.meta.outputs.numeric_version }}
+      publish: ${{ steps.meta.outputs.publish }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Resolve version and release mode
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            PUBLISH="true"
+          else
+            TAG="$(printf '%s' "${INPUT_TAG:-}" | xargs)"
+            if [ -n "$TAG" ]; then
+              if [[ "$TAG" != v* ]]; then
+                TAG="v${TAG}"
+              fi
+              PUBLISH="true"
+            else
+              PUBLISH="false"
+            fi
+          fi
+
+          if [ -n "$TAG" ]; then
+            VERSION="${TAG#v}"
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            VERSION="0.0.0-dev.${SHORT_SHA}"
+          fi
+
+          if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            NUMERIC_VERSION="${BASH_REMATCH[1]}"
+          else
+            NUMERIC_VERSION="0.0.0"
+          fi
+
+          PRERELEASE="false"
+          if [ "${INPUT_PRERELEASE:-false}" = "true" ] || [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "numeric_version=${NUMERIC_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+          echo "Release tag:       ${TAG:-<dry-run>}"
+          echo "Release version:   ${VERSION}"
+          echo "Numeric version:   ${NUMERIC_VERSION}"
+          echo "Publish release:   ${PUBLISH}"
+          echo "Prerelease:        ${PRERELEASE}"
+
+  build-windows:
+    name: Build Windows (amd64 & arm64)
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      NUMERIC_VERSION: ${{ needs.prepare.outputs.numeric_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails v3 CLI (${{ env.WAILS_VERSION }})
+        shell: pwsh
+        run: |
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@$env:WAILS_VERSION"
+          $goBin = Join-Path (go env GOPATH) "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+
+      - name: Ensure NSIS (makensis) is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $nsisDir = "C:\Program Files (x86)\NSIS"
+            if (Test-Path (Join-Path $nsisDir "makensis.exe")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            } else {
+              choco install nsis -y --no-progress
+              Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            }
+          }
+
+      - name: Build frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Inject release version into Windows metadata
+        shell: pwsh
+        run: |
+          $infoPath = "build/windows/info.json"
+          $info = Get-Content -Raw -Encoding UTF8 $infoPath | ConvertFrom-Json
+          $info.fixed.file_version = $env:NUMERIC_VERSION
+          $info.fixed.product_version = $env:NUMERIC_VERSION
+          $info.info."0409".FileVersion = $env:RELEASE_VERSION
+          $info.info."0409".ProductVersion = $env:RELEASE_VERSION
+          $info | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 $infoPath
+
+          $manifestPath = "build/windows/wails.exe.manifest"
+          $manifest = Get-Content -Raw -Encoding UTF8 $manifestPath
+          $manifest = [regex]::Replace($manifest, '(<assemblyIdentity\b[^>]*name="dev\.loupe\.rex"[^>]*\bversion=")[^"]+(")', "`${1}$($env:NUMERIC_VERSION).0`$2")
+          Set-Content -Encoding UTF8 -NoNewline -Path $manifestPath -Value $manifest
+
+      - name: Build Windows amd64 binary, NSIS installer, and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path bin/amd64, dist-artifacts | Out-Null
+
+          wails3 generate syso `
+            -arch amd64 `
+            -icon build/windows/icon.ico `
+            -manifest build/windows/wails.exe.manifest `
+            -info build/windows/info.json `
+            -out wails_windows_amd64.syso
+
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          $env:CGO_ENABLED = "0"
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o bin/amd64/loupe.exe .
+          Remove-Item -Force -ErrorAction SilentlyContinue wails_windows_amd64.syso
+
+          # Build NSIS installer
+          wails3 generate webview2bootstrapper -dir build/windows/nsis
+          $amd64Exe = (Resolve-Path "bin/amd64/loupe.exe").Path
+          Push-Location build/windows/nsis
+          try {
+            makensis `
+              "-DINFO_PRODUCTNAME=Loupe for Rex" `
+              "-DINFO_COMPANYNAME=Loupe" `
+              "-DINFO_PRODUCTVERSION=$env:RELEASE_VERSION" `
+              "-DINFO_NUMERICVERSION=$env:NUMERIC_VERSION" `
+              "-DARG_WAILS_AMD64_BINARY=$amd64Exe" `
+              project.nsi
+          } finally {
+            Pop-Location
+          }
+
+          $installerSrc = "bin/loupe-amd64-installer.exe"
+          if (-not (Test-Path $installerSrc)) {
+            throw "Expected NSIS installer not found at $installerSrc"
+          }
+          Move-Item -Force $installerSrc "dist-artifacts/Loupe-for-Rex-$env:RELEASE_VERSION-windows-amd64-setup.exe"
+
+          # Build portable ZIP
+          $stage = "bin/stage-windows-amd64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "bin/amd64/loupe.exe", "LICENSE", "README.md" -Destination $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist-artifacts/Loupe-for-Rex-$env:RELEASE_VERSION-windows-amd64-portable.zip" -Force
+
+      - name: Build Windows arm64 binary and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path bin/arm64, dist-artifacts | Out-Null
+
+          wails3 generate syso `
+            -arch arm64 `
+            -icon build/windows/icon.ico `
+            -manifest build/windows/wails.exe.manifest `
+            -info build/windows/info.json `
+            -out wails_windows_arm64.syso
+
+          $env:GOOS = "windows"
+          $env:GOARCH = "arm64"
+          $env:CGO_ENABLED = "0"
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o bin/arm64/loupe.exe .
+          Remove-Item -Force -ErrorAction SilentlyContinue wails_windows_arm64.syso
+
+          $stage = "bin/stage-windows-arm64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "bin/arm64/loupe.exe", "LICENSE", "README.md" -Destination $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist-artifacts/Loupe-for-Rex-$env:RELEASE_VERSION-windows-arm64-portable.zip" -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-artifacts/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (Universal arm64 + amd64)
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      NUMERIC_VERSION: ${{ needs.prepare.outputs.numeric_version }}
+      CGO_CFLAGS: "-mmacosx-version-min=12.0"
+      CGO_LDFLAGS: "-mmacosx-version-min=12.0"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Universal macOS binary (arm64 + amd64)
+        run: |
+          set -euo pipefail
+          mkdir -p bin dist-artifacts
+
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 \
+            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/loupe-arm64 .
+
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 \
+            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/loupe-amd64 .
+
+          lipo -create -output bin/loupe bin/loupe-arm64 bin/loupe-amd64
+          lipo -info bin/loupe
+          rm -f bin/loupe-arm64 bin/loupe-amd64
+
+      - name: Assemble Loupe for Rex.app bundle
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="bin/Loupe for Rex.app"
+          rm -rf "$APP_BUNDLE"
+          mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+
+          cp bin/loupe "$APP_BUNDLE/Contents/MacOS/loupe"
+          chmod +x "$APP_BUNDLE/Contents/MacOS/loupe"
+          cp build/darwin/icons.icns "$APP_BUNDLE/Contents/Resources/icons.icns"
+          if [ -f build/darwin/Assets.car ]; then
+            cp build/darwin/Assets.car "$APP_BUNDLE/Contents/Resources/Assets.car"
+          fi
+          cp build/darwin/Info.plist "$APP_BUNDLE/Contents/Info.plist"
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${RELEASE_VERSION}" "$APP_BUNDLE/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NUMERIC_VERSION}" "$APP_BUNDLE/Contents/Info.plist"
+          plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+
+          xattr -cr "$APP_BUNDLE"
+
+      - name: Code sign app bundle (Developer ID if configured, otherwise ad-hoc)
+        id: sign
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="bin/Loupe for Rex.app"
+
+          if [ -n "${APPLE_CERTIFICATE_P12:-}" ] && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+            echo "Developer ID certificate detected; configuring temporary keychain..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/loupe-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_PATH="$RUNNER_TEMP/certificate.p12"
+
+            printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            rm -f "$CERT_PATH"
+
+            IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ { print $2; exit }')"
+            if [ -z "$IDENTITY" ]; then
+              echo "ERROR: No 'Developer ID Application' identity found in imported certificate." >&2
+              exit 1
+            fi
+
+            codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP_BUNDLE"
+            codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+            echo "signed=developer_id" >> "$GITHUB_OUTPUT"
+            echo "identity=${IDENTITY}" >> "$GITHUB_OUTPUT"
+            echo "keychain=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Developer ID secrets configured; applying ad-hoc signature..."
+            codesign --force --deep --sign - "$APP_BUNDLE"
+            codesign --verify --deep --strict "$APP_BUNDLE"
+            echo "signed=adhoc" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package macOS Universal ZIP and DMG (with optional notarization)
+        env:
+          SIGN_MODE: ${{ steps.sign.outputs.signed }}
+          SIGN_IDENTITY: ${{ steps.sign.outputs.identity }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="bin/Loupe for Rex.app"
+          ZIP_PATH="dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-macos-universal.zip"
+          DMG_PATH="dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-macos-universal.dmg"
+
+          CAN_NOTARIZE="false"
+          if [ "$SIGN_MODE" = "developer_id" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            CAN_NOTARIZE="true"
+          fi
+
+          # Create initial ZIP (preserves symlinks, code signatures, and bundle metadata)
+          ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+
+          if [ "$CAN_NOTARIZE" = "true" ]; then
+            echo "Submitting app bundle for Apple notarization..."
+            xcrun notarytool submit "$ZIP_PATH" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+            xcrun stapler staple "$APP_BUNDLE"
+            rm -f "$ZIP_PATH"
+            ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+          fi
+
+          # Create DMG with Applications symlink
+          DMG_STAGE="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$DMG_STAGE"
+          ditto "$APP_BUNDLE" "$DMG_STAGE/Loupe for Rex.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+
+          hdiutil create \
+            -volname "Loupe for Rex" \
+            -srcfolder "$DMG_STAGE" \
+            -ov \
+            -format UDZO \
+            -imagekey zlib-level=9 \
+            "$DMG_PATH"
+          rm -rf "$DMG_STAGE"
+
+          if [ "$SIGN_MODE" = "developer_id" ]; then
+            codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+            if [ "$CAN_NOTARIZE" = "true" ]; then
+              echo "Submitting DMG for Apple notarization..."
+              xcrun notarytool submit "$DMG_PATH" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+              xcrun stapler staple "$DMG_PATH"
+            fi
+          fi
+
+      - name: Clean up temporary signing keychain
+        if: always() && steps.sign.outputs.keychain != ''
+        env:
+          KEYCHAIN_PATH: ${{ steps.sign.outputs.keychain }}
+        run: |
+          security delete-keychain "$KEYCHAIN_PATH" || true
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist-artifacts/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (amd64 .deb, .AppImage, .tar.gz)
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build and packaging dependencies (GTK4 / WebKitGTK 6.0 / X11)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev \
+            libx11-dev \
+            dpkg-dev \
+            libglib2.0-bin \
+            libgirepository1.0-dev \
+            librsvg2-dev \
+            librsvg2-common \
+            desktop-file-utils \
+            patchelf \
+            file \
+            wget \
+            curl \
+            imagemagick
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails v3 CLI (${{ env.WAILS_VERSION }})
+        run: |
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Linux amd64 binary
+        run: |
+          set -euo pipefail
+          mkdir -p bin dist-artifacts
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=1 \
+            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/loupe .
+          chmod +x bin/loupe
+
+      - name: Validate desktop entry
+        run: desktop-file-validate build/linux/desktop
+
+      - name: Build .deb package
+        run: |
+          set -euo pipefail
+          sed -i "s/^version: .*/version: \"${RELEASE_VERSION}\"/" build/linux/nfpm/nfpm.yaml
+          GOARCH=amd64 wails3 tool package \
+            -name loupe \
+            -format deb \
+            -config ./build/linux/nfpm/nfpm.yaml \
+            -out ./bin
+          mv bin/loupe.deb "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.deb"
+          dpkg-deb --info "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.deb"
+
+      - name: Build .AppImage package
+        run: |
+          set -euo pipefail
+          mkdir -p build/linux/appimage/build
+          cp build/linux/desktop build/linux/loupe.desktop
+          # Downscale a temporary copy to 512x512 for strict XDG / linuxdeploy icon validation
+          convert build/appicon.png -resize 512x512 build/linux/appimage/loupe.png
+          wails3 generate appimage \
+            -binary ./bin/loupe \
+            -icon ./build/linux/appimage/loupe.png \
+            -desktopfile ./build/linux/loupe.desktop \
+            -outputdir ./bin \
+            -builddir ./build/linux/appimage/build
+          mv bin/loupe-x86_64.AppImage "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.AppImage"
+          chmod +x "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.AppImage"
+
+      - name: Build portable .tar.gz archive
+        run: |
+          set -euo pipefail
+          STAGE_NAME="Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64"
+          STAGE_DIR="$RUNNER_TEMP/${STAGE_NAME}"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          cp bin/loupe "$STAGE_DIR/loupe"
+          cp build/appicon.png "$STAGE_DIR/loupe.png"
+          cp build/linux/desktop "$STAGE_DIR/loupe.desktop"
+          cp LICENSE README.md "$STAGE_DIR/"
+          tar -czf "dist-artifacts/${STAGE_NAME}.tar.gz" -C "$RUNNER_TEMP" "$STAGE_NAME"
+          rm -rf "$STAGE_DIR"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-artifacts/*
+          if-no-files-found: error
+
+  release:
+    name: Checksums & GitHub Release
+    needs: [prepare, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      SHOULD_PUBLISH: ${{ needs.prepare.outputs.publish }}
+      IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          ls -lh
+          sha256sum Loupe-for-Rex-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Loupe-for-Rex-${{ needs.prepare.outputs.version }}-all-platforms
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Loupe for Rex ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*
+          body: |
+            ## Downloads
+
+            | Platform | Architecture | File | Notes |
+            | --- | --- | --- | --- |
+            | **Windows** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-windows-amd64-setup.exe` | NSIS installer (Start Menu, Desktop shortcut, `loupe://` protocol handler) |
+            | **Windows** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-windows-amd64-portable.zip` | Portable executable archive |
+            | **Windows** | ARM64 (`arm64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-windows-arm64-portable.zip` | Portable ARM64 executable archive |
+            | **macOS** | Universal (`arm64` + `x86_64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-macos-universal.dmg` | Drag **Loupe for Rex.app** to Applications |
+            | **macOS** | Universal (`arm64` + `x86_64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-macos-universal.zip` | Zipped `Loupe for Rex.app` bundle |
+            | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-linux-amd64.deb` | Debian / Ubuntu 24.04+ package (GTK4 + WebKitGTK 6.0) |
+            | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-linux-amd64.AppImage` | Portable AppImage (`chmod +x` and run) |
+            | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-linux-amd64.tar.gz` | Portable tarball with binary, icon, and `.desktop` entry |
+            | **Checksums** | All | `SHA256SUMS.txt` | SHA-256 verification checksums for every artifact |
+
+            > **macOS Gatekeeper note:** If this release is ad-hoc signed (without an Apple Developer ID notarization certificate), macOS may warn that the app cannot be verified on first launch. Right-click **Loupe for Rex.app** → **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Loupe for Rex.app"`.
+
+      - name: Dry-run notice
+        if: needs.prepare.outputs.publish != 'true'
+        run: |
+          echo "Dry-run build completed for version ${RELEASE_VERSION}."
+          echo "No GitHub Release was published. Download the built binaries from the workflow artifact 'Loupe-for-Rex-${RELEASE_VERSION}-all-platforms'."

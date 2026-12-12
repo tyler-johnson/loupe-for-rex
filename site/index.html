@@ -1,0 +1,1160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loupe for Rex — A visual workspace for Rex. Zero Electron.</title>
+  <meta
+    name="description"
+    content="Loupe for Rex is a fast, native Windows (WebView2) and macOS (WKWebView) desktop companion for the Rex terminal multiplexer. Built with Go and Wails v3 for AI coding CLI workflows."
+  />
+  <meta name="theme-color" content="#080a0f" />
+  <meta property="og:title" content="Loupe for Rex — Visual Workspace for Rex. Zero Electron." />
+  <meta
+    property="og:description"
+    content="Inspect AI-generated Markdown, HTML, PDFs, media, and code across local and remote Rex hosts in a ~15 MB native desktop app."
+  />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="assets/icon.png" />
+
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <link rel="apple-touch-icon" href="assets/icon.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Ambient Background Layers -->
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-cyan" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-indigo" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-bronze" aria-hidden="true"></div>
+
+  <!-- Sticky Glass Navbar -->
+  <header class="navbar" id="top">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="Loupe for Rex home">
+        <img src="assets/icon.png" alt="Loupe for Rex icon" class="brand-icon" width="30" height="30" />
+        <span class="brand-name">Loupe <span class="brand-accent">for Rex</span></span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#workflow">Rex Workflow</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#themes">Themes</a>
+        <a href="#cli">Agent CLI</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a
+          href="https://github.com/tyler-johnson/loupe-for-rex"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-ghost btn-sm"
+        >
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a
+          href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-primary btn-sm"
+        >
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Download</span>
+        </a>
+        <button
+          class="nav-toggle"
+          id="nav-toggle"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-expanded="false"
+        >
+          <span></span>
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <!-- Optical Lens Badge -->
+        <div class="hero-lens-stage reveal">
+          <div class="optical-ring optical-ring-outer" aria-hidden="true"></div>
+          <div class="optical-ring optical-ring-mid" aria-hidden="true"></div>
+          <div class="optical-ring optical-ring-inner" aria-hidden="true"></div>
+          <div class="lens-glow" aria-hidden="true"></div>
+          <div class="hero-icon-badge">
+            <img src="assets/icon.png" alt="Loupe for Rex precision lens icon" width="84" height="84" />
+          </div>
+        </div>
+
+        <div class="hero-eyebrow reveal">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>Native Go + Wails v3</span>
+          <span class="sep">·</span>
+          <span>Windows &amp; macOS</span>
+          <span class="sep">·</span>
+          <span>MIT Open Source</span>
+        </div>
+
+        <h1 class="hero-title reveal">
+          A visual workspace for Rex.<br />
+          <span class="text-gradient">Zero Electron.</span>
+        </h1>
+
+        <p class="hero-subtitle reveal">
+          Built for developers running <strong>Claude Code</strong>, <strong>Codex</strong>, and
+          <strong>Antigravity</strong> inside <a href="https://www.superlogical.com/rex" target="_blank" rel="noopener noreferrer">Rex</a>.
+          Inspect local &amp; remote Markdown, HTML reports, PDFs, media, and source files in a razor-fast
+          native desktop companion.
+        </p>
+
+        <!-- OS-Aware Download CTAs -->
+        <div class="hero-cta-row reveal" id="hero-cta-row">
+          <a
+            href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-lg btn-download"
+            data-os-cta="windows"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M3 5.55 10.94 4.5v7.05H3V5.55Zm8.94-1.18L21 3v8.55h-9.06V4.37ZM3 12.5h7.94v7.05L3 18.45V12.5Zm8.94 0H21V21l-9.06-1.32V12.5Z" />
+            </svg>
+            <span class="btn-label">Download for Windows</span>
+            <span class="os-detected-pill">Your OS</span>
+          </a>
+
+          <a
+            href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-lg btn-download"
+            data-os-cta="macos"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.37 2.83ZM15.97 6.33c.68-.83 1.14-1.99 1.01-3.15-.98.04-2.17.65-2.87 1.48-.63.72-1.18 1.9-1.03 3.03 1.1.08 2.21-.56 2.89-1.36Z" />
+            </svg>
+            <span class="btn-label">Download for macOS</span>
+            <span class="os-detected-pill">Your OS</span>
+          </a>
+
+          <a
+            href="https://github.com/tyler-johnson/loupe-for-rex"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-lg btn-ghost"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+            <span>View on GitHub</span>
+          </a>
+        </div>
+
+        <p class="hero-os-note reveal">
+          Native <strong>WebView2</strong> on Windows 10/11 &amp; <strong>WKWebView</strong> on macOS (Apple Silicon &amp; Intel) ·
+          <a href="https://github.com/tyler-johnson/loupe-for-rex/releases" target="_blank" rel="noopener noreferrer">All downloads</a>
+        </p>
+
+        <!-- Hero Interactive Screenshot Showcase (Windows / macOS) -->
+        <div class="hero-showcase reveal">
+          <div class="showcase-toolbar">
+            <div class="os-switcher" role="tablist" aria-label="Operating system screenshot switcher">
+              <button
+                type="button"
+                role="tab"
+                class="os-tab active"
+                data-hero-os="windows"
+                aria-selected="true"
+              >
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M3 5.55 10.94 4.5v7.05H3V5.55Zm8.94-1.18L21 3v8.55h-9.06V4.37ZM3 12.5h7.94v7.05L3 18.45V12.5Zm8.94 0H21V21l-9.06-1.32V12.5Z" />
+                </svg>
+                <span>Windows</span>
+                <span class="tab-engine">WebView2</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="os-tab"
+                data-hero-os="macos"
+                aria-selected="false"
+              >
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.37 2.83ZM15.97 6.33c.68-.83 1.14-1.99 1.01-3.15-.98.04-2.17.65-2.87 1.48-.63.72-1.18 1.9-1.03 3.03 1.1.08 2.21-.56 2.89-1.36Z" />
+                </svg>
+                <span>macOS</span>
+                <span class="tab-engine">WKWebView</span>
+              </button>
+            </div>
+            <div class="showcase-caption-pill">
+              <span class="mono" id="hero-file-label">assets/screenshots/hero-windows.png</span>
+            </div>
+          </div>
+
+          <div class="hero-frame" data-os="windows" id="hero-frame">
+            <!-- Windows Slot -->
+            <div class="screenshot-slot hero-slot active" data-slot-os="windows" data-state="loading">
+              <img
+                src="assets/screenshots/hero-windows.png"
+                alt="Loupe for Rex running on Windows 11 with WebView2"
+                class="screenshot-img"
+                loading="eager"
+              />
+              <!-- Graceful Annotated Loupe-Styled Placeholder -->
+              <div class="placeholder-shell placeholder-shell-windows" aria-hidden="true">
+                <div class="mock-titlebar">
+                  <div class="mock-title-left">
+                    <img src="assets/icon.png" alt="" width="15" height="15" />
+                    <span>Loupe for Rex</span>
+                    <span class="mock-badge-rex">rex live · 2 hosts</span>
+                  </div>
+                  <div class="mock-title-search">
+                    <span>Search files across Rex roots…</span>
+                    <kbd>Ctrl+P</kbd>
+                  </div>
+                  <div class="mock-win-controls">
+                    <span>─</span><span>□</span><span class="close">×</span>
+                  </div>
+                </div>
+                <div class="mock-workspace">
+                  <aside class="mock-sidebar">
+                    <div class="mock-section-hdr">REX SESSIONS</div>
+                    <div class="mock-host-row">
+                      <span class="mock-dot-live"></span>
+                      <span>local · api-service</span>
+                    </div>
+                    <div class="mock-tree-item active"><span>MD</span> ARCHITECTURE.md</div>
+                    <div class="mock-tree-item"><span>HT</span> benchmark-report.html</div>
+                    <div class="mock-tree-item"><span>GO</span> server/router.go</div>
+                    <div class="mock-tree-item"><span>PD</span> spec-v2.pdf</div>
+                    <div class="mock-section-hdr" style="margin-top:14px">REMOTE HOSTS</div>
+                    <div class="mock-host-row">
+                      <span class="mock-dot-remote"></span>
+                      <span>build-box · gpu-train</span>
+                    </div>
+                    <div class="mock-tree-item"><span>PY</span> eval_metrics.py</div>
+                    <div class="mock-tree-item"><span>PN</span> loss_curve.png</div>
+                  </aside>
+                  <div class="mock-editor-card">
+                    <div class="mock-tabs">
+                      <div class="mock-tab active">ARCHITECTURE.md</div>
+                      <div class="mock-tab">benchmark-report.html</div>
+                      <div class="mock-tab">router.go</div>
+                      <div class="mock-mode-pills">
+                        <span>Preview</span>
+                        <span class="active">Split</span>
+                        <span>Source</span>
+                      </div>
+                    </div>
+                    <div class="mock-split-body">
+                      <div class="mock-code-pane">
+                        <div><span class="ln">1</span><span class="syn-h"># Request Pipeline</span></div>
+                        <div><span class="ln">2</span></div>
+                        <div><span class="ln">3</span><span class="syn-t">Zero-copy middleware streams local</span></div>
+                        <div><span class="ln">4</span><span class="syn-t">and remote Rex workspaces over</span></div>
+                        <div><span class="ln">5</span><span class="syn-k">/__local__/&lt;root-id&gt;/...</span></div>
+                        <div><span class="ln">6</span></div>
+                        <div><span class="ln">7</span><span class="syn-c">&gt; [!NOTE] Deep-linked via rex open</span></div>
+                      </div>
+                      <div class="mock-preview-pane">
+                        <div class="mock-md-h1">Request Pipeline</div>
+                        <div class="mock-md-p">Zero-copy middleware streams local and remote Rex workspaces directly into native WebView2.</div>
+                        <div class="mock-md-callout">Deep-linked from Claude Code via <code>rex open</code></div>
+                      </div>
+                    </div>
+                    <div class="mock-statusbar">
+                      <span>Obsidian Dark · Markdown · Split</span>
+                      <span>local · Ctrl+S to save · UTF-8</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="placeholder-overlay">
+                  <div class="placeholder-card">
+                    <span class="placeholder-tag">Windows Screenshot Slot</span>
+                    <div class="placeholder-filename">site/assets/screenshots/hero-windows.png</div>
+                    <div class="placeholder-dims">Recommended capture: 1920 × 1100 · Auto-loads when added</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- macOS Slot -->
+            <div class="screenshot-slot hero-slot" data-slot-os="macos" data-state="loading">
+              <img
+                src="assets/screenshots/hero-macos.png"
+                alt="Loupe for Rex running on macOS with WKWebView"
+                class="screenshot-img"
+                loading="lazy"
+              />
+              <!-- Graceful Annotated macOS Placeholder -->
+              <div class="placeholder-shell placeholder-shell-macos" aria-hidden="true">
+                <div class="mock-titlebar mock-titlebar-mac">
+                  <div class="mock-mac-lights">
+                    <span class="light-red"></span>
+                    <span class="light-yellow"></span>
+                    <span class="light-green"></span>
+                  </div>
+                  <div class="mock-title-search">
+                    <span>Search files across Rex roots…</span>
+                    <kbd>⌘P</kbd>
+                  </div>
+                  <div class="mock-title-right">
+                    <span class="mock-badge-rex">rex live · 2 hosts</span>
+                  </div>
+                </div>
+                <div class="mock-workspace">
+                  <aside class="mock-sidebar">
+                    <div class="mock-section-hdr">REX SESSIONS</div>
+                    <div class="mock-host-row">
+                      <span class="mock-dot-live"></span>
+                      <span>local · web-studio</span>
+                    </div>
+                    <div class="mock-tree-item active"><span>HT</span> interactive-diff.html</div>
+                    <div class="mock-tree-item"><span>MD</span> RELEASE_NOTES.md</div>
+                    <div class="mock-tree-item"><span>TS</span> src/renderer.ts</div>
+                    <div class="mock-section-hdr" style="margin-top:14px">REMOTE HOSTS</div>
+                    <div class="mock-host-row">
+                      <span class="mock-dot-remote"></span>
+                      <span>dev-server · backend</span>
+                    </div>
+                    <div class="mock-tree-item"><span>GO</span> internal/worker.go</div>
+                    <div class="mock-tree-item"><span>PD</span> profiling.pdf</div>
+                  </aside>
+                  <div class="mock-editor-card">
+                    <div class="mock-tabs">
+                      <div class="mock-tab active">interactive-diff.html</div>
+                      <div class="mock-tab">RELEASE_NOTES.md</div>
+                      <div class="mock-tab">renderer.ts</div>
+                      <div class="mock-mode-pills">
+                        <span class="active">Preview</span>
+                        <span>Source</span>
+                      </div>
+                    </div>
+                    <div class="mock-browser-bar">
+                      <span>←</span><span>→</span><span>↻</span>
+                      <div class="mock-url-pill">file:///Users/dev/web-studio/interactive-diff.html</div>
+                    </div>
+                    <div class="mock-html-preview">
+                      <div class="mock-chart-bars">
+                        <span style="height:42%"></span>
+                        <span style="height:72%"></span>
+                        <span style="height:58%"></span>
+                        <span style="height:92%"></span>
+                        <span style="height:64%"></span>
+                        <span style="height:84%"></span>
+                      </div>
+                      <div class="mock-chart-meta">
+                        <strong>WKWebView Sandboxed HTML Preview</strong>
+                        <span>Relative CSS, ES modules, images &amp; SVG load natively</span>
+                      </div>
+                    </div>
+                    <div class="mock-statusbar">
+                      <span>Obsidian Dark · HTML Browser</span>
+                      <span>macOS · ⌘⇧V toggle source</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="placeholder-overlay">
+                  <div class="placeholder-card">
+                    <span class="placeholder-tag">macOS Screenshot Slot</span>
+                    <div class="placeholder-filename">site/assets/screenshots/hero-macos.png</div>
+                    <div class="placeholder-dims">Recommended capture: 1920 × 1100 (or 2880 × 1650 @2×) · Auto-loads when added</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture / Key Numbers Strip -->
+    <section class="metrics-strip reveal" aria-label="Key technical highlights">
+      <div class="container metrics-grid">
+        <div class="metric-item">
+          <div class="metric-value">~15 MB</div>
+          <div class="metric-label">Native Go + Wails v3 binary</div>
+        </div>
+        <div class="metric-item">
+          <div class="metric-value">Zero Electron</div>
+          <div class="metric-label">Native WebView2 &amp; WKWebView</div>
+        </div>
+        <div class="metric-item">
+          <div class="metric-value">100+ Languages</div>
+          <div class="metric-label">CodeMirror 6 source editor</div>
+        </div>
+        <div class="metric-item">
+          <div class="metric-value">Local + Remote</div>
+          <div class="metric-label">Live <code>rex hosts</code> workspace sync</div>
+        </div>
+        <div class="metric-item">
+          <div class="metric-value">9 Themes</div>
+          <div class="metric-label">Carded dark &amp; light palettes</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Bento Feature Grid -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">Features &amp; Rex Integration</span>
+          <h2 class="section-title">Everything your terminal can’t render.<br />Nothing you don’t need.</h2>
+          <p class="section-subtitle">
+            Keep your AI coding agents flying in Rex while Loupe handles live workspace browsing,
+            rich previews, instant edits, and round-trip file references.
+          </p>
+        </div>
+
+        <div class="bento-grid" id="workflow">
+          <!-- Card 1: Live Rex Session & Remote Host Sync (Wide) -->
+          <article class="bento-card bento-span-7 spotlight-card reveal">
+            <div class="bento-top">
+              <div class="bento-icon bento-icon-cyan">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M8 21h8" />
+                  <path d="M12 17v4" />
+                  <path d="m7 9 3 2-3 2" />
+                  <path d="M13 13h4" />
+                </svg>
+              </div>
+              <span class="bento-pill">Live Rex Sync</span>
+            </div>
+            <h3>Live Rex Session &amp; Remote Host Sync</h3>
+            <p>
+              Automatically tracks every active local and remote Rex session via <code>rex hosts</code>,
+              deduplicates shared working directories across panes, streams instant updates with
+              <code>rex events</code>, and lets you hide noisy hosts in one click.
+            </p>
+            <div class="mini-rex-panel" aria-hidden="true">
+              <div class="mini-rex-row">
+                <span class="status-dot status-local"></span>
+                <span class="mini-rex-host">local</span>
+                <span class="mini-rex-path">~/dev/loupe-for-rex</span>
+                <span class="mini-rex-meta">3 panes · deduped</span>
+              </div>
+              <div class="mini-rex-row">
+                <span class="status-dot status-remote"></span>
+                <span class="mini-rex-host">workstation</span>
+                <span class="mini-rex-path">/srv/inference-engine</span>
+                <span class="mini-rex-meta">SSH via Rex</span>
+              </div>
+              <div class="mini-rex-row mini-rex-muted">
+                <span class="status-dot status-hidden"></span>
+                <span class="mini-rex-host">staging-db</span>
+                <span class="mini-rex-path">/var/log/postgres</span>
+                <span class="mini-rex-meta">Hidden · 1 click</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 2: Send Context Back to Rex (Narrow) -->
+          <article class="bento-card bento-span-5 spotlight-card reveal">
+            <div class="bento-top">
+              <div class="bento-icon bento-icon-indigo">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m22 2-7 20-4-9-9-4Z" />
+                  <path d="M22 2 11 13" />
+                </svg>
+              </div>
+              <span class="bento-pill">Zero Auto-Submit</span>
+            </div>
+            <h3>Send Context Back to Rex</h3>
+            <p>
+              Right-click any file or folder to inject its path straight into the focused Rex terminal
+              block — <em>without</em> pressing Enter, so you stay in control of the prompt.
+            </p>
+            <div class="mini-context-menu" aria-hidden="true">
+              <div class="ctx-header">Send to Rex · claude-code</div>
+              <div class="ctx-item ctx-active">
+                <span>Insert <code>@relative/path</code></span>
+                <span class="ctx-key">@</span>
+              </div>
+              <div class="ctx-item">
+                <span>Insert <code>relative/path</code></span>
+                <span class="ctx-key">rel</span>
+              </div>
+              <div class="ctx-item">
+                <span>Insert <code>absolute/path</code></span>
+                <span class="ctx-key">abs</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 3: Open Files Straight from AI Agents (Full Width Feature Callout) -->
+          <article class="bento-card bento-span-12 spotlight-card bento-agent-card reveal">
+            <div class="bento-agent-copy">
+              <div class="bento-top">
+                <div class="bento-icon bento-icon-bronze">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                  </svg>
+                </div>
+                <span class="bento-pill">loupe:// + rex open</span>
+              </div>
+              <h3>Open Files Straight from AI Agents — Local &amp; Remote</h3>
+              <p>
+                Loupe registers the <code>loupe://</code> URL scheme and runs as a single instance.
+                Your AI agent or shell runs <code>rex open</code> from <strong>either a local pane or a remote Rex host</strong>
+                with zero remote software installed — Loupe resolves <code>$REX_BLOCK</code>, opens the tab, and jumps straight to the line.
+              </p>
+            </div>
+            <div class="bento-agent-code">
+              <div class="code-box">
+                <div class="code-box-header">
+                  <span class="code-box-dots"><i></i><i></i><i></i></span>
+                  <span class="code-box-title">rex shell · local or remote host</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy='rex open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"'
+                  >
+                    <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre><code><span class="tok-prompt">$</span> <span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html&amp;line=42"</span></code></pre>
+              </div>
+              <div class="agent-chips">
+                <span class="chip">Single-instance focus</span>
+                <span class="chip">Auto-infers remote host &amp; CWD</span>
+                <span class="chip">Clickable <code>loupe://</code> terminal links</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 4: All Your Dev Artifacts in One Tabbed Window (Wide) -->
+          <article class="bento-card bento-span-8 spotlight-card reveal">
+            <div class="bento-top">
+              <div class="bento-icon bento-icon-cyan">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+              </div>
+              <span class="bento-pill">Built-In Viewers &amp; Editor</span>
+            </div>
+            <h3>All Your Dev Artifacts in One Tabbed Window</h3>
+            <p>
+              No more juggling browser tabs, PDF windows, and heavy editors every time an agent outputs a report or asset.
+            </p>
+            <div class="viewer-matrix">
+              <div class="viewer-chip">
+                <strong>Markdown (GFM)</strong>
+                <span>Preview · Split · Source, tables, callouts &amp; relative links</span>
+              </div>
+              <div class="viewer-chip">
+                <strong>HTML / SVG Browser</strong>
+                <span>Back/Forward history, <code>file:///</code> bar &amp; local asset resolution</span>
+              </div>
+              <div class="viewer-chip">
+                <strong>Inline PDF</strong>
+                <span>Bundled <code>pdfjs-dist</code> page/zoom controls + native fallback</span>
+              </div>
+              <div class="viewer-chip">
+                <strong>Images</strong>
+                <span>Smooth zoom controls &amp; transparency checkerboard toggle</span>
+              </div>
+              <div class="viewer-chip">
+                <strong>Video &amp; Audio</strong>
+                <span>HTTP <code>206 Partial Content</code> Range scrubbing &amp; speed controls</span>
+              </div>
+              <div class="viewer-chip">
+                <strong>CodeMirror 6 Editor</strong>
+                <span>100+ languages, <code>Mod+F</code> find, line jump &amp; <code>Mod+S</code> save</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 5: Live Disk Watching & Quick Open (Narrow) -->
+          <article class="bento-card bento-span-4 spotlight-card reveal">
+            <div class="bento-top">
+              <div class="bento-icon bento-icon-indigo">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+              </div>
+              <span class="bento-pill">fsnotify + Fuzzy Open</span>
+            </div>
+            <h3>Instant Disk Sync &amp; Quick Open</h3>
+            <p>
+              Watch agent edits appear live via <code>fsnotify</code>. Dirty editor buffers surface a
+              non-intrusive reload banner so you never lose unsaved changes.
+            </p>
+            <div class="shortcut-stack">
+              <div class="shortcut-row">
+                <span>Quick Open across all Rex roots</span>
+                <span class="kbd-pair"><kbd>Ctrl+P</kbd><kbd>⌘P</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span>Toggle Preview / Split / Source</span>
+                <span class="kbd-pair"><kbd>Ctrl+Shift+V</kbd><kbd>⌘⇧V</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span>Toggle Sidebar</span>
+                <span class="kbd-pair"><kbd>Ctrl+B</kbd><kbd>⌘B</kbd></span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Live Theme Switcher Section -->
+    <section class="section section-themes" id="themes">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">Carded Modern Shell</span>
+          <h2 class="section-title">9 Built-In Themes.<br />Try them live right here.</h2>
+          <p class="section-subtitle">
+            Every surface, card hairline, syntax highlight, and active accent adapts cleanly across
+            dark, light, and system palettes. Click any swatch to re-theme the preview.
+          </p>
+        </div>
+
+        <div class="theme-studio reveal">
+          <!-- Swatch Picker -->
+          <div class="theme-picker" role="radiogroup" aria-label="Choose a Loupe for Rex theme">
+            <button type="button" class="theme-pill active" data-theme-select="dark" role="radio" aria-checked="true">
+              <span class="swatches">
+                <i style="background:#0f1115"></i>
+                <i style="background:#161920"></i>
+                <i style="background:#5b8af5"></i>
+              </span>
+              <span class="theme-pill-name">Obsidian Dark</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="light" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#ffffff"></i>
+                <i style="background:#f3f5f8"></i>
+                <i style="background:#3b6ae0"></i>
+              </span>
+              <span class="theme-pill-name">Daylight Light</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="catppuccin-mocha" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#1e1e2e"></i>
+                <i style="background:#181825"></i>
+                <i style="background:#cba6f7"></i>
+              </span>
+              <span class="theme-pill-name">Catppuccin Mocha</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="tokyo-night" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#1a1b26"></i>
+                <i style="background:#16161e"></i>
+                <i style="background:#7aa2f7"></i>
+              </span>
+              <span class="theme-pill-name">Tokyo Night</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="nord" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#2e3440"></i>
+                <i style="background:#272c36"></i>
+                <i style="background:#88c0d0"></i>
+              </span>
+              <span class="theme-pill-name">Nord</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="gruvbox-dark" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#1d2021"></i>
+                <i style="background:#282828"></i>
+                <i style="background:#fabd2f"></i>
+              </span>
+              <span class="theme-pill-name">Gruvbox Dark</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="rose-pine" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#191724"></i>
+                <i style="background:#1f1d2e"></i>
+                <i style="background:#ebbcba"></i>
+              </span>
+              <span class="theme-pill-name">Rosé Pine</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="solarized-light" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#fdf6e3"></i>
+                <i style="background:#eee8d5"></i>
+                <i style="background:#268bd2"></i>
+              </span>
+              <span class="theme-pill-name">Solarized Light</span>
+            </button>
+            <button type="button" class="theme-pill" data-theme-select="system" role="radio" aria-checked="false">
+              <span class="swatches">
+                <i style="background:#0f1115"></i>
+                <i style="background:#f6f7f9"></i>
+                <i style="background:#5b8af5"></i>
+              </span>
+              <span class="theme-pill-name">System Auto</span>
+            </button>
+          </div>
+
+          <!-- Live Re-Themed Mini Loupe Preview -->
+          <div class="live-loupe-window" id="live-loupe-preview" data-loupe-theme="dark">
+            <div class="ll-titlebar">
+              <div class="ll-title-brand">
+                <img src="assets/icon.png" alt="" width="16" height="16" />
+                <span>Loupe for Rex</span>
+                <span class="ll-pill" id="ll-theme-badge">Obsidian Dark</span>
+              </div>
+              <div class="ll-search">Quick Open (Ctrl+P / ⌘P)</div>
+              <div class="ll-controls" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+            </div>
+
+            <div class="ll-shell">
+              <aside class="ll-sidebar">
+                <div class="ll-section-label">REX WORKSPACES</div>
+                <div class="ll-folder">▾ api-gateway <span class="ll-tag">local</span></div>
+                <div class="ll-file ll-file-active">
+                  <span class="ll-ext">MD</span> DEPLOY_PLAN.md
+                </div>
+                <div class="ll-file">
+                  <span class="ll-ext">GO</span> middleware.go
+                </div>
+                <div class="ll-file">
+                  <span class="ll-ext">HT</span> trace-flamegraph.html
+                </div>
+                <div class="ll-folder" style="margin-top:10px">▾ gpu-node <span class="ll-tag">remote</span></div>
+                <div class="ll-file">
+                  <span class="ll-ext">PY</span> eval_suite.py
+                </div>
+              </aside>
+
+              <div class="ll-card">
+                <div class="ll-tabbar">
+                  <div class="ll-tab ll-tab-active">DEPLOY_PLAN.md</div>
+                  <div class="ll-tab">middleware.go</div>
+                  <div class="ll-tab">trace-flamegraph.html</div>
+                  <div class="ll-modes">
+                    <span>Preview</span>
+                    <span class="ll-mode-active">Split</span>
+                    <span>Source</span>
+                  </div>
+                </div>
+
+                <div class="ll-panes">
+                  <div class="ll-code">
+                    <div class="ll-line"><span>1</span><code># Zero-Downtime Rollout</code></div>
+                    <div class="ll-line"><span>2</span><code></code></div>
+                    <div class="ll-line ll-line-active"><span>3</span><code>- [x] Verify WebView2 &amp; WKWebView builds</code></div>
+                    <div class="ll-line"><span>4</span><code>- [x] Stream remote files via `rex open`</code></div>
+                    <div class="ll-line"><span>5</span><code>- [ ] Promote canary to 100%</code></div>
+                    <div class="ll-line"><span>6</span><code></code></div>
+                    <div class="ll-line"><span>7</span><code>```bash</code></div>
+                    <div class="ll-line"><span>8</span><code>rex open "loupe://open?block=$REX_BLOCK&amp;path=DEPLOY_PLAN.md"</code></div>
+                    <div class="ll-line"><span>9</span><code>```</code></div>
+                  </div>
+                  <div class="ll-markdown">
+                    <h4>Zero-Downtime Rollout</h4>
+                    <ul>
+                      <li><span class="ll-check done">✓</span> Verify WebView2 &amp; WKWebView builds</li>
+                      <li><span class="ll-check done">✓</span> Stream remote files via <code>rex open</code></li>
+                      <li><span class="ll-check"></span> Promote canary to 100%</li>
+                    </ul>
+                    <div class="ll-callout">
+                      <strong>Live Theme Engine:</strong> Carded shell tokens, borders, selection highlights, and CodeMirror gutters stay crisp in every palette.
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ll-status">
+                  <span>UTF-8 · Markdown · Line 3, Col 42</span>
+                  <span>Send to Rex ready · ⌘, Settings</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshot Gallery (Windows & macOS Only) -->
+    <section class="section" id="screenshots">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">Windows &amp; macOS Showcase</span>
+          <h2 class="section-title">Designed to feel native on both desktops.</h2>
+          <p class="section-subtitle">
+            Clean carded surfaces, crisp typography, and native platform integration on Windows 11 and macOS.
+          </p>
+        </div>
+
+        <div class="gallery-grid">
+          <!-- Gallery 1: Markdown Split (Windows) -->
+          <figure class="gallery-card spotlight-card reveal">
+            <div class="screenshot-slot gallery-slot" data-state="loading">
+              <img
+                src="assets/screenshots/markdown-split-windows.png"
+                alt="Markdown Split Preview and CodeMirror Editor on Windows"
+                class="screenshot-img"
+                loading="lazy"
+              />
+              <div class="gallery-placeholder" aria-hidden="true">
+                <div class="gp-wire gp-wire-split">
+                  <div class="gp-col"></div>
+                  <div class="gp-col gp-col-accent"></div>
+                </div>
+                <div class="gp-meta">
+                  <span class="gp-os">Windows</span>
+                  <span class="gp-file">assets/screenshots/markdown-split-windows.png</span>
+                  <span class="gp-size">1600 × 1000 · Drop PNG to auto-display</span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="gallery-caption">
+              <div>
+                <strong>Markdown Split Preview &amp; Editor</strong>
+                <span>Side-by-side CodeMirror 6 editing with live GFM tables, callouts &amp; syntax highlighting.</span>
+              </div>
+              <span class="os-badge os-badge-win">Windows</span>
+            </figcaption>
+          </figure>
+
+          <!-- Gallery 2: HTML Browser (macOS) -->
+          <figure class="gallery-card spotlight-card reveal">
+            <div class="screenshot-slot gallery-slot" data-state="loading">
+              <img
+                src="assets/screenshots/html-browser-macos.png"
+                alt="Built-in HTML Preview and Browser Controls on macOS"
+                class="screenshot-img"
+                loading="lazy"
+              />
+              <div class="gallery-placeholder" aria-hidden="true">
+                <div class="gp-wire gp-wire-browser">
+                  <div class="gp-bar"></div>
+                  <div class="gp-canvas"></div>
+                </div>
+                <div class="gp-meta">
+                  <span class="gp-os">macOS</span>
+                  <span class="gp-file">assets/screenshots/html-browser-macos.png</span>
+                  <span class="gp-size">1600 × 1000 · Drop PNG to auto-display</span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="gallery-caption">
+              <div>
+                <strong>Built-in HTML Preview &amp; Browser Controls</strong>
+                <span>Inspect AI-generated interactive HTML &amp; SVG dashboards with Back/Forward &amp; <code>file:///</code> bar.</span>
+              </div>
+              <span class="os-badge os-badge-mac">macOS</span>
+            </figcaption>
+          </figure>
+
+          <!-- Gallery 3: Remote Rex Host (Windows) -->
+          <figure class="gallery-card spotlight-card reveal">
+            <div class="screenshot-slot gallery-slot" data-state="loading">
+              <img
+                src="assets/screenshots/remote-rex-windows.png"
+                alt="Remote Rex Host Explorer and Send to Rex context menu on Windows"
+                class="screenshot-img"
+                loading="lazy"
+              />
+              <div class="gallery-placeholder" aria-hidden="true">
+                <div class="gp-wire gp-wire-remote">
+                  <div class="gp-side"></div>
+                  <div class="gp-menu"></div>
+                </div>
+                <div class="gp-meta">
+                  <span class="gp-os">Windows</span>
+                  <span class="gp-file">assets/screenshots/remote-rex-windows.png</span>
+                  <span class="gp-size">1600 × 1000 · Drop PNG to auto-display</span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="gallery-caption">
+              <div>
+                <strong>Remote Rex Host Explorer &amp; Send to Rex</strong>
+                <span>Browse remote SSH machines managed by Rex and insert <code>@relative/path</code> back into the prompt.</span>
+              </div>
+              <span class="os-badge os-badge-win">Windows</span>
+            </figcaption>
+          </figure>
+
+          <!-- Gallery 4: Themes & Settings (macOS) -->
+          <figure class="gallery-card spotlight-card reveal">
+            <div class="screenshot-slot gallery-slot" data-state="loading">
+              <img
+                src="assets/screenshots/themes-settings-macos.png"
+                alt="Themes and Editor Settings modal on macOS"
+                class="screenshot-img"
+                loading="lazy"
+              />
+              <div class="gallery-placeholder" aria-hidden="true">
+                <div class="gp-wire gp-wire-modal">
+                  <div class="gp-dialog">
+                    <span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+                <div class="gp-meta">
+                  <span class="gp-os">macOS</span>
+                  <span class="gp-file">assets/screenshots/themes-settings-macos.png</span>
+                  <span class="gp-size">1600 × 1000 · Drop PNG to auto-display</span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="gallery-caption">
+              <div>
+                <strong>Themes &amp; Editor Settings</strong>
+                <span>Switch between 9 built-in themes, font sizes, word wrap, and hidden Rex hosts in milliseconds.</span>
+              </div>
+              <span class="os-badge os-badge-mac">macOS</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Agent Integration & Quick Start CLI Section -->
+    <section class="section" id="cli">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">Developer Quick Start</span>
+          <h2 class="section-title">Wire Loupe into your agent loop in seconds.</h2>
+          <p class="section-subtitle">
+            Drop a single command into your CLAUDE.md, system prompt, or shell alias — works across local and remote Rex sessions.
+          </p>
+        </div>
+
+        <div class="cli-card reveal">
+          <div class="cli-tabs" role="tablist" aria-label="Quick start commands">
+            <button type="button" role="tab" class="cli-tab active" data-cli-tab="deeplinks" aria-selected="true">
+              Rex Agent Deep Links
+            </button>
+            <button type="button" role="tab" class="cli-tab" data-cli-tab="local" aria-selected="false">
+              Local CLI
+            </button>
+            <button type="button" role="tab" class="cli-tab" data-cli-tab="source" aria-selected="false">
+              Build from Source
+            </button>
+          </div>
+
+          <!-- Panel 1: Rex Agent Deep Links -->
+          <div class="cli-panel active" data-cli-panel="deeplinks">
+            <div class="code-box">
+              <div class="code-box-header">
+                <span class="code-box-title">bash · works from local &amp; remote Rex panes</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy='# Open a file relative to the current Rex terminal block (local or remote!)
+rex open "loupe://open?block=$REX_BLOCK&path=report.html"
+
+# Jump directly to line 42 in source mode
+rex open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=source&line=42"
+
+# Open a file on a specific remote Rex host in split Markdown view
+rex open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"'
+                >
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre><code><span class="tok-comment"># Open a file relative to the current Rex terminal block (local or remote!)</span>
+<span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html"</span>
+
+<span class="tok-comment"># Jump directly to line 42 in source mode</span>
+<span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=source&amp;line=42"</span>
+
+<span class="tok-comment"># Open a file on a specific remote Rex host in split Markdown view</span>
+<span class="tok-cmd">rex open</span> <span class="tok-str">"loupe://open?host=workstation&amp;path=/home/dev/project/README.md&amp;mode=split"</span></code></pre>
+            </div>
+            <div class="param-strip">
+              <span><code>path</code> file path</span>
+              <span><code>block</code> <code>$REX_BLOCK</code> CWD &amp; host</span>
+              <span><code>session</code> <code>$REX_SESSION</code></span>
+              <span><code>host</code> explicit remote host</span>
+              <span><code>mode</code> preview | split | source</span>
+              <span><code>line</code> 1-based line jump</span>
+            </div>
+          </div>
+
+          <!-- Panel 2: Local CLI -->
+          <div class="cli-panel" data-cli-panel="local">
+            <div class="code-box">
+              <div class="code-box-header">
+                <span class="code-box-title">shell · Windows PowerShell or macOS zsh</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy='# Open a local file (relative or absolute)
+loupe path/to/file.md
+
+# Open a source file and jump straight to line 42
+loupe src/app.ts:42
+
+# Open via deep-link URL
+loupe "loupe://open?path=docs/guide.md&mode=split"'
+                >
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre><code><span class="tok-comment"># Open a local file (relative or absolute)</span>
+<span class="tok-cmd">loupe</span> path/to/file.md
+
+<span class="tok-comment"># Open a source file and jump straight to line 42</span>
+<span class="tok-cmd">loupe</span> src/app.ts:42
+
+<span class="tok-comment"># Open via deep-link URL</span>
+<span class="tok-cmd">loupe</span> <span class="tok-str">"loupe://open?path=docs/guide.md&amp;mode=split"</span></code></pre>
+            </div>
+            <p class="cli-footnote">
+              Loupe runs as a single instance — invoking <code>loupe</code> or clicking a <code>loupe://</code> link inside Rex focuses the existing window and opens the tab immediately.
+            </p>
+          </div>
+
+          <!-- Panel 3: Build from Source -->
+          <div class="cli-panel" data-cli-panel="source">
+            <div class="source-grid">
+              <div class="code-box">
+                <div class="code-box-header">
+                  <span class="code-box-title">Windows (PowerShell)</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy='git clone https://github.com/tyler-johnson/loupe-for-rex.git
+cd loupe-for-rex
+go install github.com/wailsapp/wails/v3/cmd/wails3@latest
+wails3 build   # outputs bin/loupe.exe'
+                  >
+                    <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre><code><span class="tok-cmd">git clone</span> https://github.com/tyler-johnson/loupe-for-rex.git
+<span class="tok-cmd">cd</span> loupe-for-rex
+<span class="tok-cmd">go install</span> github.com/wailsapp/wails/v3/cmd/wails3@latest
+<span class="tok-cmd">wails3 build</span>   <span class="tok-comment"># outputs bin/loupe.exe</span></code></pre>
+              </div>
+
+              <div class="code-box">
+                <div class="code-box-header">
+                  <span class="code-box-title">macOS (zsh)</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy='git clone https://github.com/tyler-johnson/loupe-for-rex.git
+cd loupe-for-rex
+go install github.com/wailsapp/wails/v3/cmd/wails3@latest
+wails3 package # outputs bin/loupe.app'
+                  >
+                    <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre><code><span class="tok-cmd">git clone</span> https://github.com/tyler-johnson/loupe-for-rex.git
+<span class="tok-cmd">cd</span> loupe-for-rex
+<span class="tok-cmd">go install</span> github.com/wailsapp/wails/v3/cmd/wails3@latest
+<span class="tok-cmd">wails3 package</span> <span class="tok-comment"># outputs bin/loupe.app</span></code></pre>
+              </div>
+            </div>
+            <p class="cli-footnote">
+              Requires Go 1.26+ and Node.js 20+. Run <code>wails3 dev</code> for instant hot-reload development or <code>go test ./...</code> for backend tests.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Closing CTA -->
+    <section class="section section-cta">
+      <div class="container">
+        <div class="cta-banner spotlight-card reveal">
+          <div class="cta-glow" aria-hidden="true"></div>
+          <img src="assets/icon.png" alt="" class="cta-icon" width="56" height="56" />
+          <h2>Give your Rex sessions eyes.</h2>
+          <p>Free, MIT-licensed, and built for developers who live in the terminal.</p>
+          <div class="cta-actions">
+            <a
+              href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-primary btn-lg"
+            >
+              Download Latest Release
+            </a>
+            <a
+              href="https://github.com/tyler-johnson/loupe-for-rex"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-ghost btn-lg"
+            >
+              Star on GitHub
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/icon.png" alt="Loupe for Rex icon" width="24" height="24" />
+        <div>
+          <strong>Loupe for Rex</strong>
+          <span>Native Windows &amp; macOS companion for Rex · MIT License</span>
+        </div>
+      </div>
+      <nav class="footer-links" aria-label="Footer links">
+        <a href="https://github.com/tyler-johnson/loupe-for-rex" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/tyler-johnson/loupe-for-rex/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/tyler-johnson/loupe-for-rex/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/tyler-johnson/loupe-for-rex/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing</a>
+        <a href="https://github.com/tyler-johnson/loupe-for-rex/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        <a href="https://github.com/tyler-johnson/loupe-for-rex/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Lightbox for loaded screenshots -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Expanded screenshot">
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close preview">×</button>
+    <img src="" alt="" id="lightbox-img" />
+    <div class="lightbox-caption" id="lightbox-caption"></div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>

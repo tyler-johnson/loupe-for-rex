@@ -19,11 +19,11 @@ Unicode true
 ####
 ## The following information is taken from the wails_tools.nsh file, but they can be overwritten here.
 ####
-## !define INFO_PROJECTNAME    "my-project" # Default "loupe"
-## !define INFO_COMPANYNAME    "My Company" # Default "Loupe"
-## !define INFO_PRODUCTNAME    "My Product Name" # Default "Loupe"
-## !define INFO_PRODUCTVERSION "1.0.0"     # Default "0.1.0"
-## !define INFO_COPYRIGHT      "(c) Now, My Company" # Default "© 2026, My Company"
+## !define INFO_PROJECTNAME    "loupe"           # Default "loupe"
+## !define INFO_COMPANYNAME    "Loupe"           # Default "Loupe"
+## !define INFO_PRODUCTNAME    "Loupe for Rex"   # Default "Loupe for Rex"
+## !define INFO_PRODUCTVERSION "0.1.0"           # Default "0.1.0"
+## !define INFO_COPYRIGHT      "© 2026, Loupe"   # Default "© 2026, Loupe"
 ###
 ## !define PRODUCT_EXECUTABLE  "Application.exe"      # Default "${INFO_PROJECTNAME}.exe"
 ## !define UNINST_KEY_NAME     "UninstKeyInRegistry"  # Default "${INFO_COMPANYNAME}${INFO_PRODUCTNAME}"
@@ -35,9 +35,12 @@ Unicode true
 ####
 !include "wails_tools.nsh"
 
-# The version information for this two must consist of 4 parts
-VIProductVersion "${INFO_PRODUCTVERSION}.0"
-VIFileVersion    "${INFO_PRODUCTVERSION}.0"
+# The version information for these two must consist of 4 numeric parts (X.Y.Z.0)
+!ifndef INFO_NUMERICVERSION
+    !define INFO_NUMERICVERSION "${INFO_PRODUCTVERSION}"
+!endif
+VIProductVersion "${INFO_NUMERICVERSION}.0"
+VIFileVersion    "${INFO_NUMERICVERSION}.0"
 
 VIAddVersionKey "CompanyName"     "${INFO_COMPANYNAME}"
 VIAddVersionKey "FileDescription" "${INFO_PRODUCTNAME} Installer"

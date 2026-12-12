@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -423,7 +424,7 @@ func shouldRegisterURLSchemeForExe(exePath string) bool {
 		return false
 	}
 	lowerPath := strings.ToLower(strings.ReplaceAll(trimmed, "/", `\`))
-	base := strings.ToLower(filepath.Base(trimmed))
+	base := strings.ToLower(path.Base(strings.ReplaceAll(trimmed, `\`, "/")))
 	if strings.HasSuffix(base, ".test.exe") || strings.HasSuffix(base, ".test") {
 		return false
 	}
