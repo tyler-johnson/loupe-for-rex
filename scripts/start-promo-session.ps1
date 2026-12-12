@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Launches an isolated promo Rex window and an isolated promo Loupe for Rex window
-    pre-seeded with Claude Haiku, snapped side-by-side at 1600x800 (800x800 + 800x800).
+    pre-seeded with Claude Haiku, snapped side-by-side at 1920x1080 (960x1080 + 960x1080).
 
 .DESCRIPTION
     Creates a brand-new Rex session, opens a separate Rex window, selects only the new
@@ -390,8 +390,8 @@ if (-not $SkipClaude) {
 }
 
 # 8. Launch isolated Loupe for Rex filtered to this single session
-Write-Host ("Launching isolated Loupe for Rex (--session {0} --size 800x800)..." -f $sessionId) -ForegroundColor Cyan
-$loupeProc = Start-Process -FilePath $ExePath -ArgumentList @("--session", $sessionId, "--size", "800x800") -PassThru
+Write-Host ("Launching isolated Loupe for Rex (--session {0} --size 960x1080)..." -f $sessionId) -ForegroundColor Cyan
+$loupeProc = Start-Process -FilePath $ExePath -ArgumentList @("--session", $sessionId, "--size", "960x1080") -PassThru
 
 $loupeDeadline = (Get-Date).AddSeconds(10)
 while ((Get-Date) -lt $loupeDeadline) {
@@ -410,9 +410,9 @@ if ($loupeProc.MainWindowHandle -eq [IntPtr]::Zero) {
     Write-Warning ("Timed out waiting for Loupe (PID {0}) window handle; attempting arrange anyway." -f $loupeProc.Id)
 }
 
-# 9. Snap ONLY the two new windows to 1600x800 (50/50 split)
+# 9. Snap ONLY the two new windows to 1920x1080 (50/50 split)
 $arrangeScript = Join-Path $PSScriptRoot "arrange-demo-windows.ps1"
-& $arrangeScript -Preset 800p -RexHwnd $newRexHwnd -LoupePid $loupeProc.Id
+& $arrangeScript -Preset 1080p -RexHwnd $newRexHwnd -LoupePid $loupeProc.Id
 
 # 10. Summary
 Write-Host ""

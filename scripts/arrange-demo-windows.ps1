@@ -18,7 +18,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet("800p", "900p", "1080p", "720p")]
-    [string]$Preset = "800p",
+    [string]$Preset = "1080p",
 
     [int]$Width = 0,
     [int]$Height = 0,

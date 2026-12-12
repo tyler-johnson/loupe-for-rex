@@ -98,7 +98,7 @@ function TreeNodes({
     return (
       <div
         className="text-xs text-[var(--text-muted)] py-1 select-none"
-        style={{ paddingLeft: `${depth * 15 + 24}px` }}
+        style={{ paddingLeft: `${depth * 12 + 22}px` }}
       >
         Loading...
       </div>
@@ -109,7 +109,7 @@ function TreeNodes({
     return (
       <div
         className="text-xs text-[var(--text-muted)] py-1 italic select-none"
-        style={{ paddingLeft: `${depth * 15 + 24}px` }}
+        style={{ paddingLeft: `${depth * 12 + 22}px` }}
       >
         Empty
       </div>
@@ -150,9 +150,9 @@ function TreeNodes({
                 }
               }}
               onContextMenu={(e) => onContextMenu(e, entry, rootPath, host, sessionId, blockId)}
-              style={{ paddingLeft: `${depth * 15 + 10}px` }}
+              style={{ paddingLeft: `${depth * 12 + 10}px` }}
               title={host ? `[${host}] ${entry.path}` : entry.path}
-              className={`group flex items-center gap-2 h-[25px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
+              className={`group flex items-center gap-1.5 h-[25px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
                 isActive
                   ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
                   : entry.isIgnored
@@ -161,7 +161,7 @@ function TreeNodes({
               }`}
             >
               <span
-                className={`w-4 h-4 flex items-center justify-center shrink-0 text-[var(--text-muted)]${
+                className={`w-3.5 h-3.5 flex items-center justify-center shrink-0 text-[var(--text-muted)]${
                   entry.isIgnored ? " opacity-55 group-hover:opacity-80 transition-opacity" : ""
                 }`}
               >
@@ -507,9 +507,9 @@ export function Sidebar({
                                 )
                               }
                               title={rootHost ? `[${rootHost}] ${root.path}` : root.path}
-                              className="flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                              className="flex items-center justify-between pl-2.5 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                             >
-                              <div className="flex items-center gap-2 min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0">
                                 {isRootExpanded ? (
                                   <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                                 ) : (
@@ -529,7 +529,7 @@ export function Sidebar({
                                 blockId={rootBlockId}
                                 dirPath={root.path}
                                 rootPath={root.path}
-                                depth={2}
+                                depth={1}
                                 osName={osName}
                                 activeTabId={activeTabId}
                                 dirCache={dirCache}
@@ -652,9 +652,9 @@ export function Sidebar({
                         onContextMenu(e, makeRootEntry(root.path, root.name), root.path, "")
                       }
                       title={root.path}
-                      className="group flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                      className="group flex items-center justify-between pl-2.5 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         {isRootExpanded ? (
                           <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                         ) : (
@@ -685,7 +685,7 @@ export function Sidebar({
                         blockId=""
                         dirPath={root.path}
                         rootPath={root.path}
-                        depth={2}
+                        depth={1}
                         osName={osName}
                         activeTabId={activeTabId}
                         dirCache={dirCache}
