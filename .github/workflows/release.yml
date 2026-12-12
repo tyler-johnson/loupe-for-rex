@@ -168,7 +168,7 @@ jobs:
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
           $env:CGO_ENABLED = "0"
-          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o bin/amd64/loupe.exe .
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui -X main.AppVersion=${{ needs.prepare.outputs.version }}" -o bin/amd64/loupe.exe .
           Remove-Item -Force -ErrorAction SilentlyContinue wails_windows_amd64.syso
 
           # Build NSIS installer
@@ -215,7 +215,7 @@ jobs:
           $env:GOOS = "windows"
           $env:GOARCH = "arm64"
           $env:CGO_ENABLED = "0"
-          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui" -o bin/arm64/loupe.exe .
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui -X main.AppVersion=${{ needs.prepare.outputs.version }}" -o bin/arm64/loupe.exe .
           Remove-Item -Force -ErrorAction SilentlyContinue wails_windows_arm64.syso
 
           $stage = "bin/stage-windows-arm64"
@@ -265,10 +265,10 @@ jobs:
           mkdir -p bin dist-artifacts
 
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 \
-            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/loupe-arm64 .
+            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -X main.AppVersion=${{ needs.prepare.outputs.version }}" -o bin/loupe-arm64 .
 
           GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 \
-            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/loupe-amd64 .
+            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -X main.AppVersion=${{ needs.prepare.outputs.version }}" -o bin/loupe-amd64 .
 
           lipo -create -output bin/loupe bin/loupe-arm64 bin/loupe-amd64
           lipo -info bin/loupe
@@ -471,7 +471,7 @@ jobs:
           set -euo pipefail
           mkdir -p bin dist-artifacts
           GOOS=linux GOARCH=amd64 CGO_ENABLED=1 \
-            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/loupe .
+            go build -tags production -trimpath -buildvcs=false -ldflags="-w -s -X main.AppVersion=${{ needs.prepare.outputs.version }}" -o bin/loupe .
           chmod +x bin/loupe
 
       - name: Validate desktop entry

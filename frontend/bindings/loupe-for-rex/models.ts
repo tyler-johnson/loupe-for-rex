@@ -3,10 +3,13 @@
 
 export interface AgentIntegrationStatus {
     "agentsSkillInstalled": boolean;
+    "agentsSkillOutdated": boolean;
     "agentsSkillPath": string;
     "claudeSkillInstalled": boolean;
+    "claudeSkillOutdated": boolean;
     "claudeSkillPath": string;
     "claudeHookInstalled": boolean;
+    "claudeHookOutdated": boolean;
     "claudeSettingsPath": string;
 }
 
@@ -82,6 +85,11 @@ export interface AppSettings {
     "defaultRexPathFormat": string;
     "appendTrailingSpaceOnSend": boolean;
     "hiddenRemoteHosts": string[] | null;
+
+    /**
+     * Updates
+     */
+    "checkForUpdates": boolean;
 }
 
 export interface ContextMenuActionEvent {
@@ -116,6 +124,10 @@ export interface DemoPresetState {
     "tabs": DemoTabSpec[] | null;
     "activeTabIndex": number;
     "openSettingsTab": string;
+    "openContextMenuHost": string;
+    "openContextMenuPath": string;
+    "openContextMenuRootPath": string;
+    "openContextMenuSubmenu": boolean;
 }
 
 /**
@@ -283,4 +295,42 @@ export interface TreeContextMenuRequest {
     "name": string;
     "isDir": boolean;
     "hasTargetRexBlock": boolean;
+}
+
+/**
+ * UpdateInfo describes the latest GitHub Release check result for Loupe for Rex.
+ */
+export interface UpdateInfo {
+    "currentVersion": string;
+    "latestVersion": string;
+    "updateAvailable": boolean;
+    "isDevBuild": boolean;
+    "releaseUrl": string;
+    "releaseNotes": string;
+    "publishedAt": string;
+    "assetName": string;
+    "assetUrl": string;
+    "assetSize": number;
+    "checksumsUrl": string;
+
+    /**
+     * "installer" | "portable" | "app-bundle" | "appimage" | "manual"
+     */
+    "installKind": string;
+    "checkedAt": string;
+    "error": string;
+}
+
+/**
+ * UpdateProgressEvent streams download, verification, extraction, and install progress to the frontend.
+ */
+export interface UpdateProgressEvent {
+    /**
+     * "downloading" | "verifying" | "extracting" | "installing" | "ready" | "error"
+     */
+    "stage": string;
+    "downloaded": number;
+    "total": number;
+    "percent": number;
+    "message": string;
 }

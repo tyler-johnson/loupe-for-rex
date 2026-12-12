@@ -3,12 +3,15 @@
 package main
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows/registry"
@@ -137,4 +140,181 @@ func registerURLScheme() error {
 	}
 	defer cmdKey.Close()
 	return cmdKey.SetStringValue("", fmt.Sprintf(`"%s" "%%1"`, exePath))
+}
+
+func psSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func extractWindowsPortableExe(zipPath, destPath string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("open portable zip: %w", err)
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if !strings.EqualFold(filepath.Base(f.Name), "loupe.exe") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("open loupe.exe in archive: %w", err)
+		}
+		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		if err != nil {
+			_ = rc.Close()
+			return fmt.Errorf("create extracted loupe.exe: %w", err)
+		}
+		_, copyErr := io.Copy(out, rc)
+		closeRcErr := rc.Close()
+		closeOutErr := out.Close()
+		if copyErr != nil {
+			_ = os.Remove(destPath)
+			return fmt.Errorf("extract loupe.exe: %w", copyErr)
+		}
+		if closeRcErr != nil {
+			_ = os.Remove(destPath)
+			return closeRcErr
+		}
+		if closeOutErr != nil {
+			_ = os.Remove(destPath)
+			return closeOutErr
+		}
+		return nil
+	}
+
+	return fmt.Errorf("loupe.exe not found inside %s", filepath.Base(zipPath))
+}
+
+func applyDownloadedUpdate(
+	info UpdateInfo,
+	downloadedPath string,
+	exePath string,
+	emit func(UpdateProgressEvent),
+	quit func(),
+) error {
+	if emit == nil {
+		emit = func(UpdateProgressEvent) {}
+	}
+
+	switch info.InstallKind {
+	case "installer":
+		emit(UpdateProgressEvent{
+			Stage:   "installing",
+			Percent: 100,
+			Message: "Launching installer...",
+		})
+		cmd := exec.Command(downloadedPath)
+		cmd.Dir = filepath.Dir(downloadedPath)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("launch installer: %w", err)
+		}
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Installer launched. Closing Loupe for Rex...",
+		})
+		if quit != nil {
+			time.AfterFunc(300*time.Millisecond, quit)
+		}
+		return nil
+
+	case "portable":
+		if strings.TrimSpace(exePath) == "" {
+			return fmt.Errorf("unable to determine current executable path for portable swap")
+		}
+		tempDir := filepath.Dir(downloadedPath)
+		emit(UpdateProgressEvent{
+			Stage:   "extracting",
+			Percent: 100,
+			Message: "Extracting updated loupe.exe...",
+		})
+		newExePath := filepath.Join(tempDir, "loupe-new.exe")
+		if err := extractWindowsPortableExe(downloadedPath, newExePath); err != nil {
+			return err
+		}
+
+		emit(UpdateProgressEvent{
+			Stage:   "installing",
+			Percent: 100,
+			Message: "Applying update and restarting...",
+		})
+
+		scriptPath := filepath.Join(tempDir, "apply-update.ps1")
+		script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+$targetPid = %d
+$newExe = %s
+$targetExe = %s
+$tempDir = %s
+
+$deadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $deadline) {
+    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 250
+}
+
+$moved = $false
+for ($i = 0; $i -lt 20; $i++) {
+    try {
+        Move-Item -LiteralPath $newExe -Destination $targetExe -Force
+        $moved = $true
+        break
+    } catch {
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+if ($moved) {
+    Start-Process -FilePath $targetExe
+}
+
+Start-Sleep -Milliseconds 500
+Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+`, os.Getpid(), psSingleQuote(newExePath), psSingleQuote(exePath), psSingleQuote(tempDir))
+
+		if err := os.WriteFile(scriptPath, []byte(script), 0600); err != nil {
+			return fmt.Errorf("write portable update script: %w", err)
+		}
+
+		cmd := exec.Command(
+			"powershell.exe",
+			"-NoProfile",
+			"-NonInteractive",
+			"-ExecutionPolicy", "Bypass",
+			"-WindowStyle", "Hidden",
+			"-File", scriptPath,
+		)
+		hideCmdWindow(cmd)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("start portable update helper: %w", err)
+		}
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Restarting Loupe for Rex...",
+		})
+		if quit != nil {
+			time.AfterFunc(300*time.Millisecond, quit)
+		}
+		return nil
+
+	default:
+		target := info.ReleaseURL
+		if target == "" {
+			target = defaultGitHubReleasesPageURL
+		}
+		if err := openWithDefaultApp(target); err != nil {
+			return err
+		}
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Opened release page.",
+		})
+		return nil
+	}
 }

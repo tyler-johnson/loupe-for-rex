@@ -1,10 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Code2, Copy, Eye, Monitor, Plus, RotateCcw, Server, Sparkles, Terminal, X } from "lucide-react";
+import { Events } from "@wailsio/runtime";
+import {
+  Check,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  Monitor,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  Sparkles,
+  Terminal,
+  X,
+} from "lucide-react";
+import { UpdateProgress } from "../../bindings/events";
 import type {
   AgentIntegrationStatus,
   AgentSnippets,
   AppSettings,
   RexHost,
+  UpdateInfo,
+  UpdateProgressEvent,
 } from "../../bindings/loupe-for-rex/models";
 import {
   GetSnippets,
@@ -14,16 +33,26 @@ import {
   RemoveClaudeSessionHook,
   RemoveSkill,
 } from "../../bindings/loupe-for-rex/agentintegrationservice";
+import {
+  CheckForUpdates,
+  DownloadAndInstallUpdate,
+  GetCurrentVersion,
+  GetLatestUpdateInfo,
+  OpenReleasePage,
+} from "../../bindings/loupe-for-rex/updateservice";
 import { writeClipboardText } from "../lib/clipboard";
+import { formatBytes } from "../lib/platform";
 import { THEMES } from "../lib/themes";
 
-export type SettingsCategory = "editor" | "appearance" | "viewers" | "rex";
+export type SettingsCategory = "editor" | "appearance" | "viewers" | "rex" | "updates";
 
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsCategory;
   settings: AppSettings;
   rexHosts: RexHost[];
+  updateInfo: UpdateInfo | null;
+  onUpdateInfoChange: (next: UpdateInfo | null) => void;
   onClose: () => void;
   onUpdate: (patch: Partial<AppSettings>) => void;
   onToggleRemoteHost: (hostLabel: string, enabled: boolean) => void;
@@ -114,6 +143,8 @@ export function SettingsModal({
   initialTab,
   settings,
   rexHosts,
+  updateInfo,
+  onUpdateInfoChange,
   onClose,
   onUpdate,
   onToggleRemoteHost,
@@ -127,6 +158,12 @@ export function SettingsModal({
   const [agentError, setAgentError] = useState<string | null>(null);
   const [copiedSnippet, setCopiedSnippet] = useState<"prompt" | "hook" | "skill" | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  const [currentVersion, setCurrentVersion] = useState<string>("");
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateActionError, setUpdateActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open && initialTab) {
@@ -178,7 +215,85 @@ export function SettingsModal({
     };
   }, [open, category]);
 
+  useEffect(() => {
+    if (!open || category !== "updates") return;
+    let cancelled = false;
+    setUpdateActionError(null);
+    Promise.all([GetCurrentVersion(), GetLatestUpdateInfo()])
+      .then(([ver, latest]) => {
+        if (cancelled) return;
+        setCurrentVersion(ver || "dev");
+        if (latest) {
+          onUpdateInfoChange(latest);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, category, onUpdateInfoChange]);
+
+  useEffect(() => {
+    if (!open) return;
+    const off = Events.On(UpdateProgress, (ev) => {
+      const data = ev.data as UpdateProgressEvent;
+      if (!data) return;
+      setUpdateProgress(data);
+      if (data.stage === "error") {
+        setInstallingUpdate(false);
+        if (data.message) setUpdateActionError(data.message);
+      } else if (data.stage === "ready") {
+        setInstallingUpdate(false);
+      }
+    });
+    return () => off();
+  }, [open]);
+
   if (!open) return null;
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdates(true);
+    setUpdateActionError(null);
+    setUpdateProgress(null);
+    try {
+      const info = await CheckForUpdates(true);
+      onUpdateInfoChange(info);
+      if (info.currentVersion) {
+        setCurrentVersion(info.currentVersion);
+      }
+    } catch (err) {
+      setUpdateActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setUpdateActionError(null);
+    setUpdateProgress({
+      stage: "downloading",
+      downloaded: 0,
+      total: updateInfo?.assetSize ?? 0,
+      percent: 0,
+      message: "Starting update...",
+    });
+    try {
+      await DownloadAndInstallUpdate();
+    } catch (err) {
+      setUpdateActionError(err instanceof Error ? err.message : String(err));
+      setInstallingUpdate(false);
+    }
+  };
+
+  const handleOpenReleases = async () => {
+    setUpdateActionError(null);
+    try {
+      await OpenReleasePage();
+    } catch (err) {
+      setUpdateActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const handleAgentAction = async (
     actionKey: string,
@@ -225,18 +340,21 @@ export function SettingsModal({
     onUpdate({ excludedFiles: excludedFiles.filter((p) => p !== pattern) });
   };
 
-  const navItem = (id: Category, label: string, icon: React.ReactNode) => (
+  const navItem = (id: Category, label: string, icon: React.ReactNode, badge?: boolean) => (
     <button
       type="button"
       onClick={() => setCategory(id)}
-      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13.5px] transition-colors cursor-pointer text-left ${
+      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-[13.5px] transition-colors cursor-pointer text-left ${
         category === id
           ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-heading)]"
       }`}
     >
-      {icon}
-      <span>{label}</span>
+      <span className="flex items-center gap-2.5 min-w-0">
+        {icon}
+        <span className="truncate">{label}</span>
+      </span>
+      {badge && <span className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" />}
     </button>
   );
 
@@ -270,6 +388,12 @@ export function SettingsModal({
               {navItem("appearance", "Appearance", <Monitor className="w-4 h-4 text-[#a78bfa]" />)}
               {navItem("viewers", "Viewers & Preview", <Eye className="w-4 h-4 text-[#34d399]" />)}
               {navItem("rex", "Rex Integration", <Terminal className="w-4 h-4 text-[#f59e0b]" />)}
+              {navItem(
+                "updates",
+                "Updates",
+                <Download className="w-4 h-4 text-[#38bdf8]" />,
+                Boolean(updateInfo?.updateAvailable),
+              )}
             </div>
 
             <button
@@ -754,8 +878,9 @@ export function SettingsModal({
                         fullPath: agentStatus?.agentsSkillPath ?? "",
                         description: "Antigravity, Codex, & standard agent CLIs",
                         installed: Boolean(agentStatus?.agentsSkillInstalled),
-                        onInstall: () => handleAgentAction("agents", () => InstallSkill("agents")),
-                        onRemove: () => handleAgentAction("agents", () => RemoveSkill("agents")),
+                        outdated: Boolean(agentStatus?.agentsSkillOutdated),
+                        onInstall: () => handleAgentAction("agents:install", () => InstallSkill("agents")),
+                        onRemove: () => handleAgentAction("agents:remove", () => RemoveSkill("agents")),
                       },
                       {
                         key: "claude",
@@ -764,8 +889,9 @@ export function SettingsModal({
                         fullPath: agentStatus?.claudeSkillPath ?? "",
                         description: "Claude Code",
                         installed: Boolean(agentStatus?.claudeSkillInstalled),
-                        onInstall: () => handleAgentAction("claude", () => InstallSkill("claude")),
-                        onRemove: () => handleAgentAction("claude", () => RemoveSkill("claude")),
+                        outdated: Boolean(agentStatus?.claudeSkillOutdated),
+                        onInstall: () => handleAgentAction("claude:install", () => InstallSkill("claude")),
+                        onRemove: () => handleAgentAction("claude:remove", () => RemoveSkill("claude")),
                       },
                       {
                         key: "claude-hook",
@@ -775,12 +901,17 @@ export function SettingsModal({
                         description:
                           "Injects a tiny loupe:// context reminder automatically when running inside Rex ($REX_BLOCK set)",
                         installed: Boolean(agentStatus?.claudeHookInstalled),
-                        onInstall: () => handleAgentAction("claude-hook", () => InstallClaudeSessionHook()),
-                        onRemove: () => handleAgentAction("claude-hook", () => RemoveClaudeSessionHook()),
+                        outdated: Boolean(agentStatus?.claudeHookOutdated),
+                        onInstall: () =>
+                          handleAgentAction("claude-hook:install", () => InstallClaudeSessionHook()),
+                        onRemove: () =>
+                          handleAgentAction("claude-hook:remove", () => RemoveClaudeSessionHook()),
                       },
                     ].map((item) => {
-                      const isBusy = agentBusy === item.key;
+                      const isInstalling = agentBusy === `${item.key}:install`;
+                      const isRemoving = agentBusy === `${item.key}:remove`;
                       const anyBusy = agentBusy !== null;
+                      const showUpdateAvailable = item.installed && item.outdated;
                       return (
                         <div
                           key={item.key}
@@ -799,17 +930,29 @@ export function SettingsModal({
                               </code>
                               <span
                                 className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border text-[11px] shrink-0 ${
-                                  item.installed
-                                    ? "bg-[#34d399]/10 border-[#34d399]/30 text-[#10b981]"
-                                    : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                                  showUpdateAvailable
+                                    ? "bg-[#f59e0b]/10 border-[#f59e0b]/35 text-[#f59e0b]"
+                                    : item.installed
+                                      ? "bg-[#34d399]/10 border-[#34d399]/30 text-[#10b981]"
+                                      : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
                                 }`}
                               >
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full ${
-                                    item.installed ? "bg-[#34d399]" : "bg-[var(--text-muted)]"
+                                    showUpdateAvailable
+                                      ? "bg-[#f59e0b]"
+                                      : item.installed
+                                        ? "bg-[#34d399]"
+                                        : "bg-[var(--text-muted)]"
                                   }`}
                                 />
-                                <span>{item.installed ? "Installed" : "Not installed"}</span>
+                                <span>
+                                  {showUpdateAvailable
+                                    ? "Update Available"
+                                    : item.installed
+                                      ? "Installed"
+                                      : "Not installed"}
+                                </span>
                               </span>
                             </div>
                             <div className="text-[12px] text-[var(--text-secondary)] leading-relaxed">
@@ -817,24 +960,36 @@ export function SettingsModal({
                             </div>
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={anyBusy}
-                            onClick={item.installed ? item.onRemove : item.onInstall}
-                            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                              item.installed
-                                ? "bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                                : "bg-[var(--accent)] text-white hover:opacity-90"
-                            }`}
-                          >
-                            {isBusy
-                              ? item.installed
-                                ? "Removing..."
-                                : "Installing..."
-                              : item.installed
-                                ? "Remove"
-                                : "Install"}
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {showUpdateAvailable && (
+                              <button
+                                type="button"
+                                disabled={anyBusy}
+                                onClick={item.onInstall}
+                                className="px-3 py-1.5 rounded-md text-xs font-medium bg-[#f59e0b] text-[#111827] hover:brightness-105 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                {isInstalling ? "Updating..." : "Update"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={anyBusy}
+                              onClick={item.installed ? item.onRemove : item.onInstall}
+                              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                item.installed
+                                  ? "bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                  : "bg-[var(--accent)] text-white hover:opacity-90"
+                              }`}
+                            >
+                              {item.installed
+                                ? isRemoving
+                                  ? "Removing..."
+                                  : "Remove"
+                                : isInstalling
+                                  ? "Installing..."
+                                  : "Install"}
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -906,6 +1061,204 @@ export function SettingsModal({
                 </div>
               </div>
             )}
+
+            {category === "updates" && (() => {
+              const displayVersion = currentVersion || updateInfo?.currentVersion || "dev";
+              const formattedVersion =
+                displayVersion === "dev"
+                  ? "dev"
+                  : displayVersion.startsWith("v")
+                    ? displayVersion
+                    : `v${displayVersion}`;
+              const latestLabel = updateInfo?.latestVersion
+                ? updateInfo.latestVersion.startsWith("v")
+                  ? updateInfo.latestVersion
+                  : `v${updateInfo.latestVersion}`
+                : "";
+              const publishedDate = updateInfo?.publishedAt
+                ? (() => {
+                    const d = new Date(updateInfo.publishedAt);
+                    return Number.isNaN(d.getTime())
+                      ? updateInfo.publishedAt
+                      : d.toLocaleDateString(undefined, {
+                          year: "numeric",
+                          month: "short",
+                          day: "numeric",
+                        });
+                  })()
+                : "";
+              const isManualLinkOnly =
+                updateInfo?.installKind === "manual" &&
+                !(updateInfo.assetName || "").toLowerCase().endsWith(".dmg");
+              const showReleaseCard = Boolean(
+                updateInfo &&
+                  !updateInfo.error &&
+                  updateInfo.latestVersion &&
+                  (updateInfo.updateAvailable || updateInfo.isDevBuild),
+              );
+
+              return (
+                <div className="space-y-4">
+                  {/* Version & Check Card */}
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center flex-wrap gap-2">
+                          <span className="text-[14.5px] font-semibold text-[var(--text-heading)]">
+                            Loupe for Rex
+                          </span>
+                          <code className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-primary)]">
+                            {formattedVersion}
+                          </code>
+                          {updateInfo && !updateInfo.error && (
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] ${
+                                updateInfo.updateAvailable
+                                  ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]"
+                                  : updateInfo.isDevBuild
+                                    ? "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                                    : "bg-[#34d399]/10 border-[#34d399]/30 text-[#10b981]"
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  updateInfo.updateAvailable
+                                    ? "bg-[var(--accent)]"
+                                    : updateInfo.isDevBuild
+                                      ? "bg-[var(--text-muted)]"
+                                      : "bg-[#34d399]"
+                                }`}
+                              />
+                              <span>
+                                {updateInfo.updateAvailable
+                                  ? `${latestLabel} available`
+                                  : updateInfo.isDevBuild
+                                    ? "Development build"
+                                    : "Up to date"}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[12.5px] text-[var(--text-secondary)]">
+                          Downloads are verified with SHA-256 checksums directly from GitHub Releases.
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={checkingUpdates || installingUpdate}
+                        onClick={() => void handleCheckForUpdates()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? "animate-spin" : ""}`} />
+                        <span>{checkingUpdates ? "Checking..." : "Check for Updates"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenReleases()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                        <span>View Releases on GitHub</span>
+                      </button>
+                    </div>
+
+                    {(updateInfo?.error || updateActionError) && (
+                      <div className="px-3 py-2 rounded-md border border-[#f59e0b]/40 bg-[#f59e0b]/10 text-xs text-[#f59e0b]">
+                        {updateActionError || updateInfo?.error}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Release Preview & Installer Card */}
+                  {showReleaseCard && updateInfo && (
+                    <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-base)] p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center flex-wrap gap-2">
+                            <span className="text-[13.5px] font-semibold text-[var(--text-heading)]">
+                              {updateInfo.updateAvailable
+                                ? `Version ${latestLabel} Available`
+                                : `Latest Release: ${latestLabel}`}
+                            </span>
+                            {publishedDate && (
+                              <span className="text-[11.5px] text-[var(--text-muted)]">
+                                Released {publishedDate}
+                              </span>
+                            )}
+                          </div>
+                          {updateInfo.assetName && (
+                            <div className="text-[11.5px] font-mono text-[var(--text-secondary)] truncate">
+                              {updateInfo.assetName}
+                              {updateInfo.assetSize > 0 ? ` (${formatBytes(updateInfo.assetSize)})` : ""}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={installingUpdate || checkingUpdates}
+                          onClick={() => void handleInstallUpdate()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {installingUpdate
+                              ? "Installing..."
+                              : isManualLinkOnly
+                                ? "Download from GitHub"
+                                : "Download & Install Update"}
+                          </span>
+                        </button>
+                      </div>
+
+                      {updateProgress && updateProgress.stage !== "error" && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex items-center justify-between text-[11.5px] text-[var(--text-secondary)]">
+                            <span>{updateProgress.message || "Updating..."}</span>
+                            <span className="font-mono">
+                              {updateProgress.stage === "downloading" && updateProgress.total > 0
+                                ? `${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)} (${updateProgress.percent}%)`
+                                : `${updateProgress.percent}%`}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
+                              style={{ width: `${Math.max(4, Math.min(100, updateProgress.percent))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {updateInfo.releaseNotes && (
+                        <div className="space-y-1">
+                          <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                            Release Notes
+                          </div>
+                          <div className="max-h-40 overflow-y-auto rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed font-mono">
+                            {updateInfo.releaseNotes}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Startup Check Preference */}
+                  <div className="pt-1 border-t border-[var(--border-subtle)]">
+                    <Toggle
+                      checked={settings.checkForUpdates}
+                      onChange={(v) => onUpdate({ checkForUpdates: v })}
+                      label="Check for updates quietly on startup"
+                      description="Check GitHub Releases once in the background after startup. Shows only a quiet status bar pill when an update is ready — never popups."
+                    />
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>

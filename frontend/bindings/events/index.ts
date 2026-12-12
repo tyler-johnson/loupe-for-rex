@@ -38,3 +38,13 @@ export const UiContextAction = "ui:context-action";
  */
 export const UiOpenTarget = "ui:open-target";
 
+/**
+ * Name of the custom event "update:available".
+ */
+export const UpdateAvailable = "update:available";
+
+/**
+ * Name of the custom event "update:progress".
+ */
+export const UpdateProgress = "update:progress";
+

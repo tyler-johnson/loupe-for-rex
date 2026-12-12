@@ -52,6 +52,7 @@ export interface ContextMenuState {
   blockId?: string;
   entry: FileEntry;
   rootPath: string;
+  defaultRexSubOpen?: boolean;
 }
 
 export interface TabContextMenuState {

@@ -62,15 +62,19 @@ type DemoTabSpec struct {
 // DemoPresetState is returned to the frontend when --demo is active so the UI
 // opens reproducible tabs, expanded tree nodes, and modals automatically.
 type DemoPresetState struct {
-	Active           bool              `json:"active"`
-	Preset           string            `json:"preset"`
-	Theme            string            `json:"theme"`
-	LocalRootPath    string            `json:"localRootPath"`
-	DisplayLocalRoot string            `json:"displayLocalRoot"`
-	ExpandedDirs     []DemoExpandedDir `json:"expandedDirs"`
-	Tabs             []DemoTabSpec     `json:"tabs"`
-	ActiveTabIndex   int               `json:"activeTabIndex"`
-	OpenSettingsTab  string            `json:"openSettingsTab"`
+	Active                  bool              `json:"active"`
+	Preset                  string            `json:"preset"`
+	Theme                   string            `json:"theme"`
+	LocalRootPath           string            `json:"localRootPath"`
+	DisplayLocalRoot        string            `json:"displayLocalRoot"`
+	ExpandedDirs            []DemoExpandedDir `json:"expandedDirs"`
+	Tabs                    []DemoTabSpec     `json:"tabs"`
+	ActiveTabIndex          int               `json:"activeTabIndex"`
+	OpenSettingsTab         string            `json:"openSettingsTab"`
+	OpenContextMenuHost     string            `json:"openContextMenuHost"`
+	OpenContextMenuPath     string            `json:"openContextMenuPath"`
+	OpenContextMenuRootPath string            `json:"openContextMenuRootPath"`
+	OpenContextMenuSubmenu  bool              `json:"openContextMenuSubmenu"`
 }
 
 // isDemoFlagWithValue returns true for flags whose value is passed as the next CLI argument.
@@ -260,6 +264,7 @@ func (d *DemoBackend) InitialSettings() AppSettings {
 	s.Theme = d.theme
 	s.PinnedCollapsed = true
 	s.SidebarWidth = 270
+	s.CheckForUpdates = false
 	return sanitizeSettings(s)
 }
 
@@ -498,6 +503,10 @@ func (d *DemoBackend) PresetState() *DemoPresetState {
 			{Host: demoRemoteHostLabel, Path: remoteReport, RootPath: demoRemoteRootPath, ViewMode: "split"},
 			{Host: "", Path: archMD, RootPath: d.localRootDir, ViewMode: "split"},
 		}
+		state.OpenContextMenuHost = demoRemoteHostLabel
+		state.OpenContextMenuPath = remoteEval
+		state.OpenContextMenuRootPath = demoRemoteRootPath
+		state.OpenContextMenuSubmenu = true
 	case "settings":
 		state.ExpandedDirs = []DemoExpandedDir{localRootExpand}
 		state.Tabs = []DemoTabSpec{

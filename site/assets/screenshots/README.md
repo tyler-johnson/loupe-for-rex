@@ -3,33 +3,66 @@
 Drop captured PNGs directly into this folder (`site/assets/screenshots/`) using the exact filenames below.  
 Both the **GitHub Pages landing site** (`site/index.html`) and **`README.md`** automatically pick up these files as soon as they exist — no HTML or Markdown edits required.
 
+## One-Command Automated Capture
+
+Loupe for Rex ships with automated screenshot capture scripts backed by **`--demo`** mode. Each script launches an isolated demo workspace (zero real user settings, hostnames, or Rex sessions touched), waits for the UI, fonts, and preset state (including the **Send to Rex** submenu on `--demo-preset remote`) to settle, crops flush to the window bounds without drop shadows, and writes all PNGs directly into `site/assets/screenshots/`.
+
+### Windows (PowerShell)
+
+```powershell
+# Capture all 3 Windows screenshots (hero-windows.png, markdown-split-windows.png, remote-rex-windows.png)
+.\scripts\capture-screenshots.ps1
+
+# Optional: capture a subset, adjust settle delay, or capture all 5 presets
+.\scripts\capture-screenshots.ps1 -Only hero,remote
+.\scripts\capture-screenshots.ps1 -WaitSeconds 4.0
+.\scripts\capture-screenshots.ps1 -IncludeAll
+```
+
+- Automatically enables Per-Monitor V2 DPI awareness and reads `DWMWA_EXTENDED_FRAME_BOUNDS` so captures have exact pixel dimensions with no invisible Windows 11 shadow borders.
+- Uses `bin\loupe.exe` by default (override with `-ExePath`).
+
+### macOS (Terminal)
+
+```bash
+# Capture all 3 macOS screenshots (hero-macos.png, html-browser-macos.png, themes-settings-macos.png)
+./scripts/capture-screenshots.sh
+
+# Optional: capture a subset, adjust settle delay, or point at a specific .app bundle
+./scripts/capture-screenshots.sh --only hero,html
+./scripts/capture-screenshots.sh --wait 4.0
+./scripts/capture-screenshots.sh --app "/Applications/Loupe for Rex.app"
+```
+
+- Auto-discovers the built binary from `bin/Loupe for Rex.app`, `bin/loupe.app`, `/Applications/Loupe for Rex.app`, or `bin/loupe`.
+- Captures flush borderless windows via `screencapture -l <CGWindowID> -o -x` (ensure your terminal has **Screen Recording** permission in **System Settings → Privacy & Security → Screen & System Audio Recording**).
+
 ## Hero Showcase
 
-| Filename | Platform | Recommended Size | What to Capture |
+| Filename | Platform | Default Size | What to Capture |
 | --- | --- | --- | --- |
-| `hero-windows.png` | Windows 11 | `1920×1100` (16:9 / wide) | Full Loupe window in **Obsidian Dark** showing the Rex sidebar with active local + remote sessions, multiple open tabs, and a rich Markdown Split Preview or HTML preview. |
-| `hero-macos.png` | macOS | `1920×1100` (or `2880×1650` @2×) | Full Loupe window on macOS in **Obsidian Dark** with native traffic-light window controls, Rex workspace sidebar, and code/preview tabs. |
+| `hero-windows.png` | Windows 11 | `1600×920` (scaled by DPI) | Full Loupe window in **Obsidian Dark** showing the Rex sidebar with active local + remote sessions, multiple open tabs, and a rich Markdown Split Preview. |
+| `hero-macos.png` | macOS | `1600×920` (`3200×1840` @2×) | Full Loupe window on macOS in **Obsidian Dark** with native traffic-light window controls, Rex workspace sidebar, and code/preview tabs. |
 
 ## Feature Gallery
 
-| Filename | Platform | Recommended Size | What to Capture |
+| Filename | Platform | Default Size | What to Capture |
 | --- | --- | --- | --- |
 | `markdown-split-windows.png` | Windows | `1600×1000` | Markdown file open in **Split** mode (CodeMirror 6 source on the left, rendered GFM with tables/callouts/code blocks on the right). |
-| `html-browser-macos.png` | macOS | `1600×1000` | Built-in **HTML / SVG Browser** preview showing an AI-generated interactive HTML report with the Back/Forward buttons and `file:///` location bar visible. |
-| `remote-rex-windows.png` | Windows | `1600×1000` | Expanded **remote Rex host** in the sidebar with the right-click context menu open showing **Send to Rex** (`@relative/path`, `relative/path`, `absolute/path`). |
-| `themes-settings-macos.png` | macOS | `1600×1000` | **Settings modal** open over a colorful theme (e.g., **Catppuccin Mocha** or **Tokyo Night**) showing the 9 built-in theme swatches and editor preferences. |
+| `html-browser-macos.png` | macOS | `1600×1000` | Built-in **HTML / SVG Browser** preview showing an AI-generated interactive HTML report with the Back/Forward buttons and sanitized `file:///` location bar visible. |
+| `remote-rex-windows.png` | Windows | `1600×1000` | Expanded **remote Rex host** (`build-box`) in the sidebar with the right-click context menu automatically open on `eval_metrics.py` showing **Send to Rex** (`@relative/path`, `relative/path`, `absolute/path`). |
+| `themes-settings-macos.png` | macOS | `1600×1000` | **Settings modal** open over **Tokyo Night** showing the 9 built-in theme swatches and editor preferences. |
 
-## Capturing with `--demo` Mode (Windows & macOS)
+## Manual Per-Preset Reference (`--demo` Flags)
 
-Loupe for Rex includes a self-contained **`--demo`** mode that creates an isolated temporary workspace with sanitized local (`api-gateway`) and remote (`build-box` / `/srv/gpu-train`) Rex sessions, rich sample files, and automatic preset layout — without running `rex`, modifying your settings/pinned folders, or colliding with an already-open Loupe window.
+If you want to launch a single preset interactively (for tweaking or manual captures):
 
-Supported flags:
 - `--demo` (or `LOUPE_DEMO=1`): enables isolated demo mode and cleans up the temp workspace on exit.
 - `--size <W>x<H>`: sets the exact initial window size (e.g. `1600x920` or `1600x1000`).
-- `--demo-preset <hero|markdown|html|remote|settings>`: selects the pre-opened tabs, expanded tree, and modal state (default: `hero`).
+- `--demo-preset <hero|markdown|html|remote|settings>`: selects the pre-opened tabs, expanded tree, context menu, and modal state (default: `hero`).
 - `--demo-theme <themeId>`: overrides the preset theme (`dark`, `tokyo-night`, `catppuccin-mocha`, `nord`, `gruvbox-dark`, `rose-pine`, `light`, `solarized-light`).
 
-### Windows (PowerShell)
+### Windows (Manual)
 
 ```powershell
 # 1. hero-windows.png (Obsidian Dark · local + remote sessions · Markdown split + tabs)
@@ -38,11 +71,11 @@ Supported flags:
 # 2. markdown-split-windows.png (Markdown Split view with GFM table, checklist, callout & code)
 .\bin\loupe.exe --demo --size 1600x1000 --demo-preset markdown
 
-# 3. remote-rex-windows.png (Expanded build-box remote host; right-click eval_metrics.py for Send to Rex menu)
+# 3. remote-rex-windows.png (Expanded build-box remote host + Send to Rex submenu on eval_metrics.py)
 .\bin\loupe.exe --demo --size 1600x1000 --demo-preset remote
 ```
 
-### macOS (Terminal)
+### macOS (Manual)
 
 ```bash
 # 4. hero-macos.png (Obsidian Dark · native traffic lights · local + remote sessions)
@@ -60,5 +93,5 @@ open -n -a "Loupe for Rex" --args --demo --size 1600x1000 --demo-preset settings
 ## Capture Tips
 
 - `--demo` mode guarantees 100% sanitized hostnames, session names, and display paths with zero real user state touched.
-- Keep window framing consistent with a subtle drop shadow or flush borderless crop (the site wraps screenshots in a crisp dark frame automatically).
+- Keep window framing consistent with a flush borderless crop (the site wraps screenshots in a crisp dark frame automatically).
 - Optimize PNGs with `oxipng` / `pngquant` if files exceed ~1 MB for instant GitHub Pages loading.

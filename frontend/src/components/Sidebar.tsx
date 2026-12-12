@@ -126,6 +126,8 @@ function TreeNodes({
             <div
               role="button"
               tabIndex={0}
+              data-entry-host={host}
+              data-entry-path={entry.path}
               onClick={() => {
                 if (entry.isDir) {
                   onToggleDir(host, entry.path, sessionId, blockId);

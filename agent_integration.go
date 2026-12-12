@@ -22,10 +22,13 @@ const (
 
 type AgentIntegrationStatus struct {
 	AgentsSkillInstalled bool   `json:"agentsSkillInstalled"`
+	AgentsSkillOutdated  bool   `json:"agentsSkillOutdated"`
 	AgentsSkillPath      string `json:"agentsSkillPath"`
 	ClaudeSkillInstalled bool   `json:"claudeSkillInstalled"`
+	ClaudeSkillOutdated  bool   `json:"claudeSkillOutdated"`
 	ClaudeSkillPath      string `json:"claudeSkillPath"`
 	ClaudeHookInstalled  bool   `json:"claudeHookInstalled"`
+	ClaudeHookOutdated   bool   `json:"claudeHookOutdated"`
 	ClaudeSettingsPath   string `json:"claudeSettingsPath"`
 }
 
@@ -141,6 +144,18 @@ func skillMarkdownContent() string {
 	return strings.TrimRight(embeddedLoupeSkillMD, "\r\n") + "\n"
 }
 
+func normalizeSkillContent(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+func isSkillFileOutdated(path string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return normalizeSkillContent(string(raw)) != normalizeSkillContent(embeddedLoupeSkillMD)
+}
+
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
@@ -156,12 +171,19 @@ func getAgentIntegrationStatusInHome(homeDir string) AgentIntegrationStatus {
 	claudePath := claudeSkillPath(homeDir)
 	settingsPath := claudeSettingsPath(homeDir)
 
+	agentsInstalled := fileExists(agentsPath)
+	claudeInstalled := fileExists(claudePath)
+	hookInstalled, hookOutdated := inspectLoupeSessionHookInFile(settingsPath)
+
 	return AgentIntegrationStatus{
-		AgentsSkillInstalled: fileExists(agentsPath),
+		AgentsSkillInstalled: agentsInstalled,
+		AgentsSkillOutdated:  agentsInstalled && isSkillFileOutdated(agentsPath),
 		AgentsSkillPath:      agentsPath,
-		ClaudeSkillInstalled: fileExists(claudePath),
+		ClaudeSkillInstalled: claudeInstalled,
+		ClaudeSkillOutdated:  claudeInstalled && isSkillFileOutdated(claudePath),
 		ClaudeSkillPath:      claudePath,
-		ClaudeHookInstalled:  hasLoupeSessionHookInFile(settingsPath),
+		ClaudeHookInstalled:  hookInstalled,
+		ClaudeHookOutdated:   hookInstalled && hookOutdated,
 		ClaudeSettingsPath:   settingsPath,
 	}
 }
@@ -266,17 +288,17 @@ func isLoupeHookMap(m map[string]any) bool {
 	return ok && strings.Contains(cmd, loupeSessionHookMarker)
 }
 
-func hasLoupeSessionHook(root map[string]any) bool {
+func inspectLoupeSessionHook(root map[string]any) (installed bool, outdated bool) {
 	if root == nil {
-		return false
+		return false, false
 	}
 	hooksMap, ok := root["hooks"].(map[string]any)
 	if !ok || hooksMap == nil {
-		return false
+		return false, false
 	}
 	entries, ok := hooksMap["SessionStart"].([]any)
 	if !ok {
-		return false
+		return false, false
 	}
 	for _, rawEntry := range entries {
 		entryMap, ok := rawEntry.(map[string]any)
@@ -284,33 +306,49 @@ func hasLoupeSessionHook(root map[string]any) bool {
 			continue
 		}
 		if isLoupeHookMap(entryMap) {
-			return true
+			installed = true
+			if cmd, _ := entryMap["command"].(string); cmd != loupeSessionHookCommand {
+				outdated = true
+			}
 		}
 		if nested, ok := entryMap["hooks"].([]any); ok {
 			for _, rawHook := range nested {
 				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
-					return true
+					installed = true
+					if cmd, _ := hookMap["command"].(string); cmd != loupeSessionHookCommand {
+						outdated = true
+					}
 				}
 			}
 		}
 	}
-	return false
+	return installed, outdated
 }
 
-func hasLoupeSessionHookInFile(settingsPath string) bool {
+func hasLoupeSessionHook(root map[string]any) bool {
+	installed, _ := inspectLoupeSessionHook(root)
+	return installed
+}
+
+func inspectLoupeSessionHookInFile(settingsPath string) (installed bool, outdated bool) {
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
-		return false
+		return false, false
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return false
+		return false, false
 	}
 	var root map[string]any
 	if err := json.Unmarshal(trimmed, &root); err != nil {
-		return false
+		return false, false
 	}
-	return hasLoupeSessionHook(root)
+	return inspectLoupeSessionHook(root)
+}
+
+func hasLoupeSessionHookInFile(settingsPath string) bool {
+	installed, _ := inspectLoupeSessionHookInFile(settingsPath)
+	return installed
 }
 
 func readJSONObjectFile(path string) (map[string]any, bool, error) {
@@ -384,19 +422,14 @@ func installClaudeSessionHookInHome(homeDir string) error {
 		if isLoupeHookMap(entryMap) {
 			entryMap["command"] = loupeSessionHookCommand
 			updated = true
-			break
 		}
 		if nested, ok := entryMap["hooks"].([]any); ok {
 			for _, rawHook := range nested {
 				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
 					hookMap["command"] = loupeSessionHookCommand
 					updated = true
-					break
 				}
 			}
-		}
-		if updated {
-			break
 		}
 	}
 	if !updated {
@@ -546,6 +579,13 @@ func runSkillCLICommand(args []string, homeDir string, stdout, stderr io.Writer)
 		}
 		return 0
 
+	case "status":
+		st := getAgentIntegrationStatusInHome(homeDir)
+		fmt.Fprintf(stdout, "Agent Skill (%s): %s\n", st.AgentsSkillPath, formatSkillStatusLabel(st.AgentsSkillInstalled, st.AgentsSkillOutdated))
+		fmt.Fprintf(stdout, "Claude Code Skill (%s): %s\n", st.ClaudeSkillPath, formatSkillStatusLabel(st.ClaudeSkillInstalled, st.ClaudeSkillOutdated))
+		fmt.Fprintf(stdout, "Claude Code SessionStart Hook (%s): %s\n", st.ClaudeSettingsPath, formatSkillStatusLabel(st.ClaudeHookInstalled, st.ClaudeHookOutdated))
+		return 0
+
 	case "remove":
 		statusBefore := getAgentIntegrationStatusInHome(homeDir)
 		if err := removeAgentSkillInHome(homeDir, "all"); err != nil {
@@ -581,10 +621,21 @@ func runSkillCLICommand(args []string, homeDir string, stdout, stderr io.Writer)
 	}
 }
 
+func formatSkillStatusLabel(installed, outdated bool) string {
+	if !installed {
+		return "Not Installed"
+	}
+	if outdated {
+		return "Update Available"
+	}
+	return "Installed"
+}
+
 func printSkillCLIUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: loupe skill <setup|remove|print>")
+	fmt.Fprintln(w, "Usage: loupe skill <setup|status|remove|print>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "  setup   Install ~/.agents/skills/loupe/SKILL.md (and ~/.claude/skills/loupe/SKILL.md if ~/.claude exists)")
+	fmt.Fprintln(w, "  status  Show installation and update status for Loupe for Rex skills and hooks")
 	fmt.Fprintln(w, "  remove  Remove installed Loupe for Rex agent skills")
 	fmt.Fprintln(w, "  print   Print the embedded Loupe for Rex SKILL.md to stdout")
 }

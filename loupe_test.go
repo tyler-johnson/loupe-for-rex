@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1598,5 +1601,424 @@ func TestDemoBackendIsolationAndRemoteServing(t *testing.T) {
 	}
 	if _, err := os.Stat(baseDir); !os.IsNotExist(err) {
 		t.Fatalf("expected demo temp dir %s to be removed on shutdown, err=%v", baseDir, err)
+	}
+}
+
+func TestDemoRemotePresetContextMenu(t *testing.T) {
+	remoteDemo, err := NewDemoBackend("remote", "")
+	if err != nil {
+		t.Fatalf("NewDemoBackend(remote) failed: %v", err)
+	}
+	defer remoteDemo.Cleanup()
+
+	st := remoteDemo.PresetState()
+	if st == nil || !st.Active || st.Preset != "remote" {
+		t.Fatalf("unexpected remote preset state: %+v", st)
+	}
+	if st.OpenContextMenuHost != "build-box" ||
+		st.OpenContextMenuPath != "/srv/gpu-train/eval_metrics.py" ||
+		st.OpenContextMenuRootPath != "/srv/gpu-train" ||
+		!st.OpenContextMenuSubmenu {
+		t.Fatalf("expected remote preset to open Send to Rex context menu on eval_metrics.py, got: %+v", st)
+	}
+
+	for _, name := range []string{"hero", "markdown", "html", "settings"} {
+		d, err := NewDemoBackend(name, "")
+		if err != nil {
+			t.Fatalf("NewDemoBackend(%s) failed: %v", name, err)
+		}
+		ps := d.PresetState()
+		d.Cleanup()
+		if ps.OpenContextMenuHost != "" || ps.OpenContextMenuPath != "" || ps.OpenContextMenuSubmenu {
+			t.Fatalf("preset %q should not auto-open context menu, got: %+v", name, ps)
+		}
+	}
+}
+
+func TestAgentSkillAndHookOutdatedDetectionAndUpdate(t *testing.T) {
+	tmpHome := t.TempDir()
+	svc := newAgentIntegrationServiceWithHome(tmpHome)
+
+	// 1. Fresh install of both skills and Claude hook -> Installed=true, Outdated=false.
+	st, err := svc.InstallSkill("all")
+	if err != nil {
+		t.Fatalf("InstallSkill(all) failed: %v", err)
+	}
+	st, err = svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook failed: %v", err)
+	}
+	if !st.AgentsSkillInstalled || st.AgentsSkillOutdated {
+		t.Fatalf("expected agents skill installed & up to date, got %+v", st)
+	}
+	if !st.ClaudeSkillInstalled || st.ClaudeSkillOutdated {
+		t.Fatalf("expected claude skill installed & up to date, got %+v", st)
+	}
+	if !st.ClaudeHookInstalled || st.ClaudeHookOutdated {
+		t.Fatalf("expected claude hook installed & up to date, got %+v", st)
+	}
+
+	// 2. CRLF line endings on SKILL.md should NOT be flagged as outdated.
+	crlfContent := strings.ReplaceAll(skillMarkdownContent(), "\n", "\r\n")
+	if err := os.WriteFile(st.AgentsSkillPath, []byte(crlfContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if stCRLF := svc.GetStatus(); stCRLF.AgentsSkillOutdated {
+		t.Fatalf("expected CRLF-only difference not to mark skill outdated, got %+v", stCRLF)
+	}
+
+	// 3. Simulate older skill files and older Claude SessionStart hook (retaining marker).
+	if err := os.WriteFile(st.AgentsSkillPath, []byte("# Old Loupe Skill v0.0.1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.ClaudeSkillPath, []byte("# Old Claude Skill v0.0.1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldHookSettings := map[string]any{
+		"model": "claude-sonnet-4-6",
+		"hooks": map[string]any{
+			"SessionStart": []any{
+				map[string]any{
+					"matcher": "startup",
+					"hooks": []any{
+						map[string]any{"type": "command", "command": "echo keep-existing"},
+					},
+				},
+				map[string]any{
+					"hooks": []any{
+						map[string]any{
+							"type":    "command",
+							"command": `if [ -n "$REX_BLOCK" ]; then echo 'old loupe://open?block=$REX_BLOCK&path=foo'; fi`,
+						},
+					},
+				},
+			},
+		},
+	}
+	oldBytes, err := marshalIndentedJSON(oldHookSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.ClaudeSettingsPath, oldBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stOutdated := svc.GetStatus()
+	if !stOutdated.AgentsSkillInstalled || !stOutdated.AgentsSkillOutdated {
+		t.Fatalf("expected agents skill installed & outdated, got %+v", stOutdated)
+	}
+	if !stOutdated.ClaudeSkillInstalled || !stOutdated.ClaudeSkillOutdated {
+		t.Fatalf("expected claude skill installed & outdated, got %+v", stOutdated)
+	}
+	if !stOutdated.ClaudeHookInstalled || !stOutdated.ClaudeHookOutdated {
+		t.Fatalf("expected claude hook installed & outdated, got %+v", stOutdated)
+	}
+
+	// 4. Verify `loupe skill status` CLI prints Update Available for all 3.
+	var outBuf, errBuf bytes.Buffer
+	if code := runSkillCLICommand([]string{"status"}, tmpHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("runSkillCLICommand(status) exited %d: %s", code, errBuf.String())
+	}
+	if got := strings.Count(outBuf.String(), "Update Available"); got != 3 {
+		t.Fatalf("expected 3 'Update Available' lines in CLI status output, got %d:\n%s", got, outBuf.String())
+	}
+
+	// 5. Re-install/update in place -> Outdated becomes false and no duplicate hook is added.
+	if _, err := svc.InstallSkill("all"); err != nil {
+		t.Fatalf("update InstallSkill(all) failed: %v", err)
+	}
+	stUpdated, err := svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("update InstallClaudeSessionHook failed: %v", err)
+	}
+	if stUpdated.AgentsSkillOutdated || stUpdated.ClaudeSkillOutdated || stUpdated.ClaudeHookOutdated {
+		t.Fatalf("expected all targets up to date after update, got %+v", stUpdated)
+	}
+
+	rawSettings, err := os.ReadFile(st.ClaudeSettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rawSettings, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	ssEntries := parsed["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ssEntries) != 2 {
+		t.Fatalf("expected in-place hook update with 2 SessionStart entries (no duplicates), got %d:\n%s", len(ssEntries), string(rawSettings))
+	}
+
+	outBuf.Reset()
+	if code := runSkillCLICommand([]string{"status"}, tmpHome, &outBuf, &errBuf); code != 0 {
+		t.Fatalf("runSkillCLICommand(status) after update exited %d: %s", code, errBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "Update Available") || strings.Count(outBuf.String(), ": Installed") != 3 {
+		t.Fatalf("expected 3 ': Installed' lines after update, got:\n%s", outBuf.String())
+	}
+}
+
+func TestCompareSemver(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"v0.1.0", "0.1.0", 0},
+		{"0.1.0", "0.2.0", -1},
+		{"v0.2.0", "v0.1.9", 1},
+		{"1.0.0-beta.1", "1.0.0", -1},
+		{"0.1.0-rc.1", "0.1.0", -1},
+		{"1.0.0", "1.0.0-beta.1", 1},
+		{"1.0.0-alpha.1", "1.0.0-beta.1", -1},
+		{"1.0.0-rc.2", "1.0.0-rc.10", -1},
+		{"v1.2.3+build.42", "1.2.3", 0},
+		{"dev", "0.1.0", -1},
+		{"0.1.0", "dev", 1},
+		{"dev", "dev", 0},
+	}
+
+	for _, tc := range cases {
+		if got := compareSemver(tc.a, tc.b); got != tc.want {
+			t.Errorf("compareSemver(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestSelectReleaseAsset(t *testing.T) {
+	assets := []githubReleaseAsset{
+		{Name: "Loupe-for-Rex-0.2.0-windows-amd64-setup.exe", BrowserDownloadURL: "https://example.invalid/setup.exe", Size: 100},
+		{Name: "Loupe-for-Rex-0.2.0-windows-amd64-portable.zip", BrowserDownloadURL: "https://example.invalid/win-amd64.zip", Size: 101},
+		{Name: "Loupe-for-Rex-0.2.0-windows-arm64-portable.zip", BrowserDownloadURL: "https://example.invalid/win-arm64.zip", Size: 102},
+		{Name: "Loupe-for-Rex-0.2.0-macos-universal.zip", BrowserDownloadURL: "https://example.invalid/macos.zip", Size: 103},
+		{Name: "Loupe-for-Rex-0.2.0-macos-universal.dmg", BrowserDownloadURL: "https://example.invalid/macos.dmg", Size: 104},
+		{Name: "Loupe-for-Rex-0.2.0-linux-amd64.deb", BrowserDownloadURL: "https://example.invalid/linux.deb", Size: 105},
+		{Name: "Loupe-for-Rex-0.2.0-linux-amd64.AppImage", BrowserDownloadURL: "https://example.invalid/linux.AppImage", Size: 106},
+		{Name: "Loupe-for-Rex-0.2.0-linux-amd64.tar.gz", BrowserDownloadURL: "https://example.invalid/linux.tar.gz", Size: 107},
+		{Name: "SHA256SUMS.txt", BrowserDownloadURL: "https://example.invalid/SHA256SUMS.txt", Size: 50},
+	}
+
+	// 1. Windows installed copy (uninstall.exe next to loupe.exe) -> NSIS installer
+	winInstalledDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(winInstalledDir, "uninstall.exe"), []byte("uninst"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	asset, sums, kind := selectReleaseAsset(assets, "windows", "amd64", filepath.Join(winInstalledDir, "loupe.exe"))
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-windows-amd64-setup.exe" || kind != "installer" || sums == "" {
+		t.Fatalf("expected Windows NSIS installer, got asset=%+v kind=%q sums=%q", asset, kind, sums)
+	}
+
+	// 2. Windows Program Files path -> NSIS installer
+	asset, _, kind = selectReleaseAsset(assets, "windows", "amd64", `C:\Program Files\Loupe\Loupe for Rex\loupe.exe`)
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-windows-amd64-setup.exe" || kind != "installer" {
+		t.Fatalf("expected Windows Program Files installer, got asset=%+v kind=%q", asset, kind)
+	}
+
+	// 3. Windows portable amd64 -> portable zip
+	portableDir := t.TempDir()
+	asset, _, kind = selectReleaseAsset(assets, "windows", "amd64", filepath.Join(portableDir, "loupe.exe"))
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-windows-amd64-portable.zip" || kind != "portable" {
+		t.Fatalf("expected Windows amd64 portable zip, got asset=%+v kind=%q", asset, kind)
+	}
+
+	// 4. Windows arm64 -> arm64 portable zip (even if uninstall.exe exists)
+	asset, _, kind = selectReleaseAsset(assets, "windows", "arm64", filepath.Join(winInstalledDir, "loupe.exe"))
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-windows-arm64-portable.zip" || kind != "portable" {
+		t.Fatalf("expected Windows arm64 portable zip, got asset=%+v kind=%q", asset, kind)
+	}
+
+	// 5. macOS writable .app bundle -> universal zip
+	asset, _, kind = selectReleaseAssetWithEnv(
+		assets,
+		"darwin",
+		"arm64",
+		"/Applications/Loupe for Rex.app/Contents/MacOS/loupe",
+		func(string) bool { return true },
+		"",
+	)
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-macos-universal.zip" || kind != "app-bundle" {
+		t.Fatalf("expected macOS app-bundle zip, got asset=%+v kind=%q", asset, kind)
+	}
+
+	// 6. macOS read-only / non-bundle -> universal dmg manual
+	asset, _, kind = selectReleaseAssetWithEnv(
+		assets,
+		"darwin",
+		"arm64",
+		"/Volumes/Loupe for Rex/Loupe for Rex.app/Contents/MacOS/loupe",
+		isWritableMacAppBundle,
+		"",
+	)
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-macos-universal.dmg" || kind != "manual" {
+		t.Fatalf("expected macOS dmg manual, got asset=%+v kind=%q", asset, kind)
+	}
+
+	// 7. Linux AppImage -> AppImage
+	t.Setenv("APPIMAGE", "/home/user/Applications/Loupe.AppImage")
+	asset, _, kind = selectReleaseAsset(assets, "linux", "amd64", "/tmp/.mount_loupe/usr/bin/loupe")
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-linux-amd64.AppImage" || kind != "appimage" {
+		t.Fatalf("expected Linux AppImage, got asset=%+v kind=%q", asset, kind)
+	}
+
+	// 8. Linux without APPIMAGE -> .deb manual
+	t.Setenv("APPIMAGE", "")
+	asset, _, kind = selectReleaseAsset(assets, "linux", "amd64", "/usr/bin/loupe")
+	if asset == nil || asset.Name != "Loupe-for-Rex-0.2.0-linux-amd64.deb" || kind != "manual" {
+		t.Fatalf("expected Linux .deb manual, got asset=%+v kind=%q", asset, kind)
+	}
+}
+
+func TestUpdateServiceCheckAndVerifySHA256(t *testing.T) {
+	assetPayload := []byte("loupe-for-rex-fake-release-zip-payload-0123456789")
+	sumBytes := sha256.Sum256(assetPayload)
+	validHash := hex.EncodeToString(sumBytes[:])
+	badHash := strings.Repeat("0", 64)
+
+	assetName := "Loupe-for-Rex-0.2.0-windows-amd64-portable.zip"
+	corruptChecksum := false
+	serverHits := 0
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverHits++
+		switch r.URL.Path {
+		case "/repos/" + GitHubRepo + "/releases/latest":
+			if !strings.HasPrefix(r.Header.Get("User-Agent"), "Loupe-for-Rex/") {
+				t.Errorf("unexpected User-Agent: %q", r.Header.Get("User-Agent"))
+			}
+			rel := githubRelease{
+				TagName:     "v0.2.0",
+				HTMLURL:     srv.URL + "/releases/tag/v0.2.0",
+				Body:        "## What's New\n- Built-in updater",
+				PublishedAt: "2026-06-01T12:00:00Z",
+				Assets: []githubReleaseAsset{
+					{
+						Name:               assetName,
+						BrowserDownloadURL: srv.URL + "/download/" + assetName,
+						Size:               int64(len(assetPayload)),
+					},
+					{
+						Name:               "SHA256SUMS.txt",
+						BrowserDownloadURL: srv.URL + "/download/SHA256SUMS.txt",
+						Size:               128,
+					},
+				},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(rel)
+
+		case "/download/" + assetName:
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(assetPayload)))
+			_, _ = w.Write(assetPayload)
+
+		case "/download/SHA256SUMS.txt":
+			hash := validHash
+			if corruptChecksum {
+				hash = badHash
+			}
+			fmt.Fprintf(w, "%s  %s\n", hash, assetName)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	portableDir := t.TempDir()
+	fakeExe := filepath.Join(portableDir, "loupe.exe")
+
+	// 1. Version 0.1.0 -> detects v0.2.0 available.
+	svc := NewUpdateService(NewSettingsService())
+	svc.apiBaseURL = srv.URL
+	svc.versionOverride = "0.1.0"
+	svc.goos = "windows"
+	svc.goarch = "amd64"
+	svc.exePathFn = func() (string, error) { return fakeExe, nil }
+
+	info := svc.CheckForUpdates(false)
+	if info.Error != "" {
+		t.Fatalf("unexpected CheckForUpdates error: %s", info.Error)
+	}
+	if !info.UpdateAvailable || info.IsDevBuild || info.LatestVersion != "0.2.0" {
+		t.Fatalf("expected update 0.2.0 available, got %+v", info)
+	}
+	if info.AssetName != assetName || info.InstallKind != "portable" || info.ChecksumsURL == "" {
+		t.Fatalf("unexpected selected asset info: %+v", info)
+	}
+
+	// 2. Valid SHA-256 download + verification succeeds and emits progress events.
+	dlDir := t.TempDir()
+	var stages []string
+	downloadedPath, err := svc.downloadAndVerifyAsset(context.Background(), info, dlDir, func(ev UpdateProgressEvent) {
+		stages = append(stages, ev.Stage)
+	})
+	if err != nil {
+		t.Fatalf("downloadAndVerifyAsset(valid) failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(downloadedPath)
+	if err != nil || !bytes.Equal(gotBytes, assetPayload) {
+		t.Fatalf("downloaded file mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+	if !strings.Contains(strings.Join(stages, ","), "downloading") || !strings.Contains(strings.Join(stages, ","), "verifying") {
+		t.Fatalf("expected downloading & verifying progress stages, got %v", stages)
+	}
+
+	// 3. Corrupted SHA-256 MUST fail cleanly AND delete the downloaded temp file.
+	corruptChecksum = true
+	badDir := t.TempDir()
+	_, err = svc.downloadAndVerifyAsset(context.Background(), info, badDir, nil)
+	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("expected SHA-256 mismatch error, got: %v", err)
+	}
+	if fileExists(filepath.Join(badDir, assetName)) {
+		t.Fatalf("expected corrupted temp download file to be deleted")
+	}
+
+	// 4. Dev build: passive check does not hit network & UpdateAvailable=false; manual check reports LatestVersion cleanly.
+	hitsBeforeDev := serverHits
+	devSvc := NewUpdateService(NewSettingsService())
+	devSvc.apiBaseURL = srv.URL
+	devSvc.versionOverride = "dev"
+	devSvc.goos = "windows"
+	devSvc.goarch = "amd64"
+	devSvc.exePathFn = func() (string, error) { return fakeExe, nil }
+
+	passiveDev := devSvc.CheckForUpdates(false)
+	if !passiveDev.IsDevBuild || passiveDev.UpdateAvailable || serverHits != hitsBeforeDev {
+		t.Fatalf("expected passive dev check to skip network & stay UpdateAvailable=false, got %+v (hits %d -> %d)", passiveDev, hitsBeforeDev, serverHits)
+	}
+	manualDev := devSvc.CheckForUpdates(true)
+	if !manualDev.IsDevBuild || manualDev.UpdateAvailable || manualDev.LatestVersion != "0.2.0" || manualDev.AssetURL == "" {
+		t.Fatalf("expected manual dev check to report LatestVersion=0.2.0 cleanly, got %+v", manualDev)
+	}
+
+	// 5. Demo mode never touches network.
+	demo, err := NewDemoBackend("hero", "")
+	if err != nil {
+		t.Fatalf("NewDemoBackend failed: %v", err)
+	}
+	defer demo.Cleanup()
+	hitsBeforeDemo := serverHits
+	demoSvc := NewUpdateService(NewSettingsService())
+	demoSvc.apiBaseURL = srv.URL
+	demoSvc.versionOverride = "0.1.0"
+	demoSvc.setDemo(demo)
+	demoInfo := demoSvc.CheckForUpdates(true)
+	if demoInfo.Error == "" || serverHits != hitsBeforeDemo {
+		t.Fatalf("expected demo mode to block update checks without network calls, got %+v", demoInfo)
+	}
+
+	// 6. Settings backward compatibility for checkForUpdates.
+	missingKeySettings, err := unmarshalSettingsJSON([]byte(`{"theme":"nord"}`))
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(missing key) failed: %v", err)
+	}
+	if !missingKeySettings.CheckForUpdates {
+		t.Fatalf("expected missing checkForUpdates key to default to true")
+	}
+	explicitFalseSettings, err := unmarshalSettingsJSON([]byte(`{"theme":"nord","checkForUpdates":false}`))
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(false) failed: %v", err)
+	}
+	if explicitFalseSettings.CheckForUpdates {
+		t.Fatalf("expected explicit checkForUpdates:false to remain false")
 	}
 }

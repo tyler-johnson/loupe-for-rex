@@ -6,6 +6,7 @@ import * as DeepLinkService from "./deeplinkservice.js";
 import * as FileService from "./fileservice.js";
 import * as RexService from "./rexservice.js";
 import * as SettingsService from "./settingsservice.js";
+import * as UpdateService from "./updateservice.js";
 import * as WatcherService from "./watcherservice.js";
 export {
     AgentIntegrationService,
@@ -13,6 +14,7 @@ export {
     FileService,
     RexService,
     SettingsService,
+    UpdateService,
     WatcherService
 };
 
@@ -38,5 +40,7 @@ export type {
     RexSession,
     RexState,
     TopBarMenuRequest,
-    TreeContextMenuRequest
+    TreeContextMenuRequest,
+    UpdateInfo,
+    UpdateProgressEvent
 } from "./models.js";

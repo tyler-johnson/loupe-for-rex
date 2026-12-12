@@ -7,6 +7,7 @@ import {
   RexStateChanged,
   UiAppCommand,
   UiOpenTarget,
+  UpdateAvailable,
 } from "../bindings/events";
 import type {
   AppCommandEvent,
@@ -18,6 +19,7 @@ import type {
   ManualRoot,
   OpenTargetRequest,
   RexState,
+  UpdateInfo,
 } from "../bindings/loupe-for-rex/models";
 import { ConsumePendingOpenTargets } from "../bindings/loupe-for-rex/deeplinkservice";
 import {
@@ -54,6 +56,7 @@ import {
   ResetSettings,
   SaveSettings,
 } from "../bindings/loupe-for-rex/settingsservice";
+import { GetLatestUpdateInfo } from "../bindings/loupe-for-rex/updateservice";
 import type {
   ContextMenuState,
   PromptDialogState,
@@ -135,6 +138,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultRexPathFormat: "at",
   appendTrailingSpaceOnSend: true,
   hiddenRemoteHosts: [],
+  checkForUpdates: true,
 };
 
 const ZOOM_STEPS = [85, 90, 100, 110, 115, 125, 135, 150];
@@ -171,6 +175,7 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsCategory | undefined>(
     undefined
   );
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [demoPreset, setDemoPreset] = useState<DemoPresetState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
@@ -230,16 +235,19 @@ export default function App() {
       ignoredOverride?: boolean,
       sessionId = "",
       blockId = ""
-    ) => {
+    ): Promise<FileEntry[]> => {
       const useIgnored = ignoredOverride ?? showIgnoredRef.current;
       const key = scopedPathKey(host, dirPath, osNameRef.current);
       try {
-        const entries = host
-          ? await ListDirRemote(host, sessionId, blockId, dirPath, useIgnored)
-          : await ListDir(dirPath, useIgnored);
-        setDirCache((prev) => ({ ...prev, [key]: entries ?? [] }));
+        const entries =
+          (host
+            ? await ListDirRemote(host, sessionId, blockId, dirPath, useIgnored)
+            : await ListDir(dirPath, useIgnored)) ?? [];
+        setDirCache((prev) => ({ ...prev, [key]: entries }));
+        return entries;
       } catch {
         setDirCache((prev) => ({ ...prev, [key]: [] }));
+        return [];
       }
     },
     []
@@ -450,6 +458,17 @@ export default function App() {
       })
       .catch(() => {});
 
+    GetLatestUpdateInfo()
+      .then((info) => {
+        if (info) setUpdateInfo(info);
+      })
+      .catch(() => {});
+
+    const offUpdateAvailable = Events.On(UpdateAvailable, (ev) => {
+      const info = ev.data as UpdateInfo;
+      if (info) setUpdateInfo(info);
+    });
+
     const offRex = Events.On(RexStateChanged, (ev) => {
       const next = ev.data as RexState;
       if (next) setRexState(next);
@@ -524,6 +543,7 @@ export default function App() {
       offRex();
       offDir();
       offFile();
+      offUpdateAvailable();
     };
   }, [loadDirectory]);
 
@@ -549,7 +569,7 @@ export default function App() {
       const key = scopedPathKey(host, dirPath, osOverride || osNameRef.current);
       expandedDirMetaRef.current[key] = { host, path: dirPath, sessionId, blockId };
       setExpandedDirs((prev) => ({ ...prev, [key]: true }));
-      void loadDirectory(host, dirPath, undefined, sessionId, blockId);
+      return loadDirectory(host, dirPath, undefined, sessionId, blockId);
     },
     [loadDirectory]
   );
@@ -759,23 +779,35 @@ export default function App() {
     };
   }, [handleOpenTarget]);
 
-  // Auto-configure tabs, expanded directories, and Settings tab when launched with --demo.
+  // Auto-configure tabs, expanded directories, Settings tab, and context menu when launched with --demo.
   useEffect(() => {
     let cancelled = false;
     void Promise.all([GetState().catch(() => null), GetDemoPreset().catch(() => null)]).then(
       async ([st, preset]) => {
         if (cancelled || !preset || !preset.active) return;
 
+        if (st) {
+          setRexState(st);
+        }
         const effectiveOs = st?.os || osNameRef.current;
         if (st?.os) {
           osNameRef.current = st.os;
         }
         setDemoPreset(preset);
 
-        for (const dir of preset.expandedDirs ?? []) {
-          if (cancelled) return;
-          expandDir(dir.host || "", dir.path, dir.sessionId || "", dir.blockId || "", effectiveOs);
-        }
+        const loadedDirResults = await Promise.all(
+          (preset.expandedDirs ?? []).map(async (dir) => {
+            const entries = await expandDir(
+              dir.host || "",
+              dir.path,
+              dir.sessionId || "",
+              dir.blockId || "",
+              effectiveOs
+            );
+            return { dir, entries };
+          })
+        );
+        if (cancelled) return;
 
         const tabSpecs = preset.tabs ?? [];
         const openedKeys: string[] = [];
@@ -806,6 +838,83 @@ export default function App() {
         ) {
           setSettingsInitialTab(preset.openSettingsTab);
           setSettingsOpen(true);
+        }
+
+        if (!cancelled && preset.openContextMenuPath) {
+          const targetHost = preset.openContextMenuHost || "";
+          const targetPath = preset.openContextMenuPath;
+          let matchedEntry: FileEntry | undefined;
+          let matchedSessionId = "";
+          let matchedBlockId = "";
+          for (const { dir, entries } of loadedDirResults) {
+            if ((dir.host || "") !== targetHost) continue;
+            const found = entries.find((e) => e.path === targetPath);
+            if (found) {
+              matchedEntry = found;
+              matchedSessionId = dir.sessionId || "";
+              matchedBlockId = dir.blockId || "";
+              break;
+            }
+          }
+
+          if (!matchedEntry) {
+            const name = targetPath.split(/[\\/]/).pop() || targetPath;
+            const dotIdx = name.lastIndexOf(".");
+            matchedEntry = {
+              name,
+              path: targetPath,
+              isDir: false,
+              size: 0,
+              modTime: 0,
+              ext: dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : "",
+              isHidden: name.startsWith("."),
+              isIgnored: false,
+            };
+          }
+
+          const findRow = (): HTMLElement | null => {
+            const rows = document.querySelectorAll<HTMLElement>("[data-entry-path]");
+            for (const row of rows) {
+              if (
+                (row.dataset.entryHost || "") === targetHost &&
+                row.dataset.entryPath === targetPath
+              ) {
+                return row;
+              }
+            }
+            return null;
+          };
+
+          // Wait for expanded sidebar tree and editor layout to settle before reading bounds.
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+          if (cancelled) return;
+
+          let rowEl = findRow();
+          for (let attempt = 0; attempt < 10 && !rowEl && !cancelled; attempt++) {
+            await new Promise<void>((resolve) =>
+              window.requestAnimationFrame(() => resolve())
+            );
+            rowEl = findRow();
+          }
+          if (cancelled || !rowEl) return;
+
+          rowEl.scrollIntoView({ block: "nearest" });
+          await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+          if (cancelled) return;
+
+          const rect = rowEl.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            setContextMenu({
+              x: Math.round(rect.left + Math.min(140, rect.width * 0.6)),
+              y: Math.round(rect.top + rect.height * 0.65),
+              host: targetHost,
+              sessionId: matchedSessionId || undefined,
+              blockId: matchedBlockId || undefined,
+              entry: matchedEntry,
+              rootPath: preset.openContextMenuRootPath || "",
+              defaultRexSubOpen: Boolean(preset.openContextMenuSubmenu),
+            });
+          }
         }
       }
     );
@@ -1878,6 +1987,11 @@ export default function App() {
           activeTab && void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath)
         }
         formatDisplayPath={formatStatusBarPath}
+        updateAvailableVersion={updateInfo?.updateAvailable ? updateInfo.latestVersion : ""}
+        onOpenUpdates={() => {
+          setSettingsInitialTab("updates");
+          setSettingsOpen(true);
+        }}
       />
 
       {/* Custom VS Code-style Context Menu (with iframe click-shield & window blur auto-dismiss) */}
@@ -1885,6 +1999,7 @@ export default function App() {
         menu={contextMenu}
         fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
         hasTargetRexBlock={availableBlocks.length > 0}
+        defaultRexSubOpen={Boolean(contextMenu?.defaultRexSubOpen)}
         onClose={() => setContextMenu(null)}
         onOpen={(host, p, r, forceSrc) => void openFile(host, p, r, forceSrc)}
         onSendToRex={(host, p, r, mode) => void handleSendToRex(host, p, r, mode)}
@@ -1937,6 +2052,8 @@ export default function App() {
         initialTab={settingsInitialTab}
         settings={settings}
         rexHosts={rexState.hosts ?? []}
+        updateInfo={updateInfo}
+        onUpdateInfoChange={setUpdateInfo}
         onClose={() => {
           setSettingsOpen(false);
           setSettingsInitialTab(undefined);

@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -104,4 +106,102 @@ func normalizePathForCompare(p string) string {
 func registerURLScheme() error {
 	// URL scheme registration on Linux is handled via desktop entries.
 	return nil
+}
+
+func shSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func applyDownloadedUpdate(
+	info UpdateInfo,
+	downloadedPath string,
+	_ string,
+	emit func(UpdateProgressEvent),
+	quit func(),
+) error {
+	if emit == nil {
+		emit = func(UpdateProgressEvent) {}
+	}
+
+	switch info.InstallKind {
+	case "appimage":
+		targetAppImage := strings.TrimSpace(os.Getenv("APPIMAGE"))
+		if targetAppImage == "" {
+			target := info.ReleaseURL
+			if target == "" {
+				target = defaultGitHubReleasesPageURL
+			}
+			return openWithDefaultApp(target)
+		}
+
+		if err := os.Chmod(downloadedPath, 0755); err != nil {
+			return fmt.Errorf("chmod downloaded AppImage: %w", err)
+		}
+
+		emit(UpdateProgressEvent{
+			Stage:   "installing",
+			Percent: 100,
+			Message: "Applying AppImage update and restarting...",
+		})
+
+		tempDir := filepath.Dir(downloadedPath)
+		scriptPath := filepath.Join(tempDir, "apply-update.sh")
+		script := fmt.Sprintf(`#!/bin/sh
+TARGET_PID=%d
+NEW_APPIMAGE=%s
+TARGET_APPIMAGE=%s
+TEMP_DIR=%s
+
+i=0
+while [ "$i" -lt 60 ]; do
+  if ! kill -0 "$TARGET_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+  i=$((i + 1))
+done
+
+if mv -f "$NEW_APPIMAGE" "$TARGET_APPIMAGE" 2>/dev/null || cp -f "$NEW_APPIMAGE" "$TARGET_APPIMAGE"; then
+  chmod +x "$TARGET_APPIMAGE"
+  nohup "$TARGET_APPIMAGE" >/dev/null 2>&1 &
+fi
+
+rm -rf "$TEMP_DIR"
+`, os.Getpid(), shSingleQuote(downloadedPath), shSingleQuote(targetAppImage), shSingleQuote(tempDir))
+
+		if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+			return fmt.Errorf("write Linux AppImage update script: %w", err)
+		}
+
+		cmd := exec.Command("/bin/sh", scriptPath)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("start Linux update helper: %w", err)
+		}
+
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Restarting Loupe for Rex...",
+		})
+		if quit != nil {
+			time.AfterFunc(300*time.Millisecond, quit)
+		}
+		return nil
+
+	default:
+		target := info.ReleaseURL
+		if target == "" {
+			target = defaultGitHubReleasesPageURL
+		}
+		if err := openWithDefaultApp(target); err != nil {
+			return err
+		}
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Opened release page.",
+		})
+		return nil
+	}
 }

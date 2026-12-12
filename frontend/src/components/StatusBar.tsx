@@ -1,4 +1,4 @@
-import { Send, Terminal } from "lucide-react";
+import { Download, Send, Terminal } from "lucide-react";
 import type { TabItem, TargetRexBlock } from "../types";
 import { formatBytes, isEditableKind } from "../lib/platform";
 import { detectLanguageLabel } from "../lib/editorLanguages";
@@ -15,6 +15,8 @@ interface StatusBarProps {
   onRefreshRex: () => void;
   onQuickSendActiveFile: () => void;
   formatDisplayPath?: (path: string, host: string) => string;
+  updateAvailableVersion?: string;
+  onOpenUpdates?: () => void;
 }
 
 export function StatusBar({
@@ -29,6 +31,8 @@ export function StatusBar({
   onRefreshRex,
   onQuickSendActiveFile,
   formatDisplayPath,
+  updateAvailableVersion,
+  onOpenUpdates,
 }: StatusBarProps) {
   const isConnecting = rexConnecting && !rexConnected;
   const statusText = rexConnected
@@ -90,8 +94,25 @@ export function StatusBar({
         )}
       </div>
 
-      {/* Right: file info + target Rex block picker */}
+      {/* Right: optional update pill + file info + target Rex block picker */}
       <div className="flex items-center gap-3 shrink-0">
+        {updateAvailableVersion && onOpenUpdates && (
+          <button
+            type="button"
+            onClick={onOpenUpdates}
+            title="Open Settings → Updates to review and install"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[11.5px] leading-tight text-[var(--accent-text)] hover:brightness-110 transition-all cursor-pointer shrink-0"
+          >
+            <Download className="w-3 h-3" />
+            <span>
+              {updateAvailableVersion.startsWith("v")
+                ? updateAvailableVersion
+                : `v${updateAvailableVersion}`}{" "}
+              available
+            </span>
+          </button>
+        )}
+
         {activeTab && (
           <div className="flex items-center gap-2 font-mono text-[12.5px] text-[var(--text-muted)]">
             {isEditableKind(activeTab.kind) && (

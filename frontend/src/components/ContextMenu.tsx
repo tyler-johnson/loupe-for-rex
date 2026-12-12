@@ -20,6 +20,7 @@ interface ContextMenuProps {
   menu: ContextMenuState | null;
   fileManagerLabel: string;
   hasTargetRexBlock: boolean;
+  defaultRexSubOpen?: boolean;
   onClose: () => void;
   onOpen: (host: string, path: string, rootPath: string, forceSource: boolean) => void;
   onSendToRex: (host: string, path: string, rootPath: string, mode: "at" | "relative" | "absolute") => void;
@@ -37,6 +38,7 @@ export function ContextMenu({
   menu,
   fileManagerLabel,
   hasTargetRexBlock,
+  defaultRexSubOpen = false,
   onClose,
   onOpen,
   onSendToRex,
@@ -49,7 +51,7 @@ export function ContextMenu({
   onRename,
   onDelete,
 }: ContextMenuProps) {
-  const [rexSubOpen, setRexSubOpen] = useState(false);
+  const [rexSubOpen, setRexSubOpen] = useState(Boolean(defaultRexSubOpen));
   const closeTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{
@@ -86,9 +88,9 @@ export function ContextMenu({
 
   useEffect(() => {
     clearCloseTimer();
-    setRexSubOpen(false);
+    setRexSubOpen(Boolean(menu && (defaultRexSubOpen || menu.defaultRexSubOpen)));
     return clearCloseTimer;
-  }, [menu]);
+  }, [menu, defaultRexSubOpen]);
 
   useEffect(() => {
     if (!menu) return;
@@ -208,7 +210,9 @@ export function ContextMenu({
             onClick={() => (rexSubOpen ? setRexSubOpen(false) : openSubmenu())}
             className={`w-full flex items-center justify-between px-2.5 py-1.5 text-left text-[13px] rounded transition-colors ${
               hasTargetRexBlock
-                ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                ? `text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer${
+                    rexSubOpen ? " bg-[var(--bg-hover)]" : ""
+                  }`
                 : "text-[var(--text-muted)] opacity-55 cursor-not-allowed"
             }`}
           >

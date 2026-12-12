@@ -20,10 +20,12 @@ func init() {
 	application.RegisterEvent[ContextMenuActionEvent]("ui:context-action")
 	application.RegisterEvent[AppCommandEvent]("ui:app-command")
 	application.RegisterEvent[OpenTargetRequest]("ui:open-target")
+	application.RegisterEvent[UpdateProgressEvent]("update:progress")
+	application.RegisterEvent[UpdateInfo]("update:available")
 }
 
 func main() {
-	// Fast-exit CLI subcommands (`loupe skill setup|remove|print`) before launching Wails GUI.
+	// Fast-exit CLI subcommands (`loupe skill setup|status|remove|print`) before launching Wails GUI.
 	if len(os.Args) >= 2 && os.Args[1] == "skill" {
 		os.Exit(handleSkillCLI(os.Args[2:]))
 	}
@@ -47,12 +49,14 @@ func main() {
 	fileService := NewFileService(registry, watcherService, rexService, remoteCache, settingsService)
 	deepLinkService := NewDeepLinkService(rexService)
 	agentIntegrationService := NewAgentIntegrationService()
+	updateService := NewUpdateService(settingsService)
 
 	if demoBackend != nil {
 		settingsService.setDemo(demoBackend)
 		rexService.setDemo(demoBackend)
 		fileService.setDemo(demoBackend)
 		agentIntegrationService = newAgentIntegrationServiceWithHome(demoBackend.homeDir)
+		updateService.setDemo(demoBackend)
 	}
 
 	var singleInstance *application.SingleInstanceOptions
@@ -75,6 +79,7 @@ func main() {
 			application.NewService(rexService),
 			application.NewService(deepLinkService),
 			application.NewService(agentIntegrationService),
+			application.NewService(updateService),
 		},
 		SingleInstance: singleInstance,
 		Assets: application.AssetOptions{
@@ -92,6 +97,7 @@ func main() {
 	fileService.setApp(app)
 	settingsService.setApp(app)
 	deepLinkService.setApp(app)
+	updateService.setApp(app)
 
 	rexService.setLoupeURLHandler(func(rawURL, host, sessionID, blockID string) {
 		deepLinkService.handleURL(rawURL, host, sessionID, blockID)

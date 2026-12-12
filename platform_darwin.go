@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -156,4 +158,134 @@ func normalizePathForCompare(p string) string {
 func registerURLScheme() error {
 	// URL scheme registration on macOS is declared via CFBundleURLTypes in Info.plist.
 	return nil
+}
+
+func shSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func applyDownloadedUpdate(
+	info UpdateInfo,
+	downloadedPath string,
+	exePath string,
+	emit func(UpdateProgressEvent),
+	quit func(),
+) error {
+	if emit == nil {
+		emit = func(UpdateProgressEvent) {}
+	}
+
+	switch info.InstallKind {
+	case "app-bundle":
+		targetBundle := macAppBundlePath(exePath)
+		if targetBundle == "" {
+			target := info.ReleaseURL
+			if target == "" {
+				target = defaultGitHubReleasesPageURL
+			}
+			return openWithDefaultApp(target)
+		}
+
+		tempDir := filepath.Dir(downloadedPath)
+		extractDir := filepath.Join(tempDir, "extracted")
+		if err := os.MkdirAll(extractDir, 0755); err != nil {
+			return fmt.Errorf("create extract dir: %w", err)
+		}
+
+		emit(UpdateProgressEvent{
+			Stage:   "extracting",
+			Percent: 100,
+			Message: "Extracting Loupe for Rex.app...",
+		})
+		if out, err := exec.Command("ditto", "-xk", downloadedPath, extractDir).CombinedOutput(); err != nil {
+			return fmt.Errorf("ditto extract failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+
+		newBundle := filepath.Join(extractDir, "Loupe for Rex.app")
+		if !dirExists(newBundle) {
+			entries, _ := os.ReadDir(extractDir)
+			for _, e := range entries {
+				if e.IsDir() && strings.HasSuffix(e.Name(), ".app") {
+					newBundle = filepath.Join(extractDir, e.Name())
+					break
+				}
+			}
+		}
+		if !dirExists(newBundle) {
+			return fmt.Errorf("no .app bundle found inside %s", filepath.Base(downloadedPath))
+		}
+
+		emit(UpdateProgressEvent{
+			Stage:   "installing",
+			Percent: 100,
+			Message: "Installing update and restarting...",
+		})
+
+		scriptPath := filepath.Join(tempDir, "apply-update.sh")
+		script := fmt.Sprintf(`#!/bin/sh
+TARGET_PID=%d
+TARGET_APP=%s
+NEW_APP=%s
+TEMP_DIR=%s
+
+i=0
+while [ "$i" -lt 60 ]; do
+  if ! kill -0 "$TARGET_PID" 2>/dev/null; then
+    break
+  fi
+  sleep 0.25
+  i=$((i + 1))
+done
+
+rm -rf "${TARGET_APP}.bak"
+if mv "$TARGET_APP" "${TARGET_APP}.bak"; then
+  if mv "$NEW_APP" "$TARGET_APP"; then
+    rm -rf "${TARGET_APP}.bak"
+    open -a "$TARGET_APP"
+  else
+    mv "${TARGET_APP}.bak" "$TARGET_APP"
+  fi
+fi
+
+rm -rf "$TEMP_DIR"
+`, os.Getpid(), shSingleQuote(targetBundle), shSingleQuote(newBundle), shSingleQuote(tempDir))
+
+		if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+			return fmt.Errorf("write macOS update script: %w", err)
+		}
+
+		cmd := exec.Command("/bin/sh", scriptPath)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("start macOS update helper: %w", err)
+		}
+
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Restarting Loupe for Rex...",
+		})
+		if quit != nil {
+			time.AfterFunc(300*time.Millisecond, quit)
+		}
+		return nil
+
+	default:
+		target := downloadedPath
+		if target == "" || !strings.HasSuffix(strings.ToLower(target), ".dmg") {
+			target = info.ReleaseURL
+			if target == "" {
+				target = defaultGitHubReleasesPageURL
+			}
+		}
+		if err := openWithDefaultApp(target); err != nil {
+			return err
+		}
+		emit(UpdateProgressEvent{
+			Stage:   "ready",
+			Percent: 100,
+			Message: "Opened update package.",
+		})
+		return nil
+	}
 }
