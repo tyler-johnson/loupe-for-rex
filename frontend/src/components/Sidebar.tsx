@@ -382,6 +382,14 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            onClick={onAddManualFolder}
+            title="Open local folder"
+            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={onRefreshRex}
             title="Refresh Rex sessions"
             className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
@@ -401,14 +409,6 @@ export function Sidebar({
             }`}
           >
             <CopyMinus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onAddManualFolder}
-            title="Open local folder"
-            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-          >
-            <FolderPlus className="w-4 h-4" />
           </button>
         </div>
       </div>
