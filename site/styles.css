@@ -1500,6 +1500,13 @@ kbd {
   color: var(--text-secondary);
 }
 
+.shortcut-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
 .kbd-pair {
   display: inline-flex;
   gap: 4px;

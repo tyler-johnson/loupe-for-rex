@@ -49,6 +49,14 @@
     if (heroFrame) {
       heroFrame.setAttribute("data-os", os);
     }
+
+    const osKbds = document.querySelectorAll("kbd[data-kbd-win][data-kbd-mac]");
+    osKbds.forEach((kbd) => {
+      const label = os === "macos"
+        ? kbd.getAttribute("data-kbd-mac")
+        : kbd.getAttribute("data-kbd-win");
+      if (label) kbd.textContent = label;
+    });
   }
 
   heroTabs.forEach((tab) => {
