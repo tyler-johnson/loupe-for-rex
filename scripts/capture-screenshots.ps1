@@ -70,11 +70,11 @@ if (-not (Test-Path -LiteralPath $OutDir -PathType Container)) {
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 
 $AllShots = @(
-    [PSCustomObject]@{ Preset = "hero";     Size = "1600x920";  Filename = "hero-windows.png";            Default = $true  },
-    [PSCustomObject]@{ Preset = "markdown"; Size = "1600x1000"; Filename = "markdown-split-windows.png";  Default = $true  },
-    [PSCustomObject]@{ Preset = "remote";   Size = "1600x1000"; Filename = "remote-rex-windows.png";      Default = $true  },
-    [PSCustomObject]@{ Preset = "html";     Size = "1600x1000"; Filename = "html-browser-windows.png";    Default = $false },
-    [PSCustomObject]@{ Preset = "settings"; Size = "1600x1000"; Filename = "themes-settings-windows.png"; Default = $false }
+    [PSCustomObject]@{ Preset = "hero";     Size = "1360x820"; Filename = "hero-windows.png";            Default = $true;  Crop = $null },
+    [PSCustomObject]@{ Preset = "markdown"; Size = "1120x700"; Filename = "markdown-split-windows.png";  Default = $true;  Crop = $null },
+    [PSCustomObject]@{ Preset = "remote";   Size = "1120x700"; Filename = "remote-rex-windows.png";      Default = $true;  Crop = @{ X = 0.0; Y = 0.28; W = 0.66; H = 0.66 } },
+    [PSCustomObject]@{ Preset = "html";     Size = "1120x700"; Filename = "html-browser-windows.png";    Default = $false; Crop = $null },
+    [PSCustomObject]@{ Preset = "settings"; Size = "1120x700"; Filename = "themes-settings-windows.png"; Default = $false; Crop = $null }
 )
 
 $SelectedShots = @()
@@ -302,7 +302,8 @@ namespace LoupeScreenCapture
 function Save-WindowCapturePng {
     param(
         [IntPtr]$Hwnd,
-        [string]$OutputPath
+        [string]$OutputPath,
+        [hashtable]$Crop = $null
     )
 
     $bounds = [LoupeScreenCapture.NativeCapture]::GetVisibleBounds($Hwnd)
@@ -310,6 +311,23 @@ function Save-WindowCapturePng {
     $top = [int]$bounds[1]
     $width = [int]$bounds[2]
     $height = [int]$bounds[3]
+
+    if ($null -ne $Crop) {
+        $cropX = [int][Math]::Round($width * [double]$Crop.X)
+        $cropY = [int][Math]::Round($height * [double]$Crop.Y)
+        $cropW = [int][Math]::Round($width * [double]$Crop.W)
+        $cropH = [int][Math]::Round($height * [double]$Crop.H)
+        if ($cropX -lt 0) { $cropX = 0 }
+        if ($cropY -lt 0) { $cropY = 0 }
+        if ($cropX + $cropW -gt $width) { $cropW = $width - $cropX }
+        if ($cropY + $cropH -gt $height) { $cropH = $height - $cropY }
+        if ($cropW -gt 0 -and $cropH -gt 0) {
+            $left += $cropX
+            $top += $cropY
+            $width = $cropW
+            $height = $cropH
+        }
+    }
 
     $bmp = New-Object System.Drawing.Bitmap($width, $height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     try {
@@ -408,7 +426,7 @@ foreach ($shot in $SelectedShots) {
             throw ("Loupe exited before capture completed (preset: {0})." -f $shot.Preset)
         }
 
-        $dims = Save-WindowCapturePng -Hwnd $hwnd -OutputPath $outPath
+        $dims = Save-WindowCapturePng -Hwnd $hwnd -OutputPath $outPath -Crop $shot.Crop
         $fileInfo = Get-Item -LiteralPath $outPath
         $sizeKB = [Math]::Round($fileInfo.Length / 1024.0, 1)
 

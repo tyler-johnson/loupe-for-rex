@@ -171,11 +171,11 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 # Shot catalog: preset|size|filename|is_default
 ALL_SHOTS=(
-    "hero|1600x920|hero-macos.png|1"
-    "html|1600x1000|html-browser-macos.png|1"
-    "settings|1600x1000|themes-settings-macos.png|1"
-    "markdown|1600x1000|markdown-split-macos.png|0"
-    "remote|1600x1000|remote-rex-macos.png|0"
+    "hero|1360x820|hero-macos.png|1"
+    "html|1120x700|html-browser-macos.png|1"
+    "settings|1120x700|themes-settings-macos.png|1"
+    "markdown|1120x700|markdown-split-macos.png|0"
+    "remote|1120x700|remote-rex-macos.png|0"
 )
 
 is_valid_preset() {

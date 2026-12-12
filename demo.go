@@ -508,8 +508,9 @@ func (d *DemoBackend) PresetState() *DemoPresetState {
 
 	switch d.preset {
 	case "markdown":
-		state.ExpandedDirs = []DemoExpandedDir{localRootExpand}
+		state.ExpandedDirs = []DemoExpandedDir{remoteRootExpand, localRootExpand}
 		state.Tabs = []DemoTabSpec{
+			{Host: demoRemoteHostLabel, Path: remoteReport, RootPath: demoRemoteRootPath, ViewMode: "split"},
 			{Host: "", Path: archMD, RootPath: d.localRootDir, ViewMode: "split"},
 			{Host: "", Path: routerGo, RootPath: d.localRootDir, ViewMode: "source"},
 		}
