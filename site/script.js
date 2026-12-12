@@ -32,7 +32,6 @@
      ======================================================================== */
   const heroTabs = document.querySelectorAll("[data-hero-os]");
   const heroSlots = document.querySelectorAll(".hero-slot");
-  const heroFileLabel = document.getElementById("hero-file-label");
   const heroFrame = document.getElementById("hero-frame");
 
   function setHeroOS(os) {
@@ -49,12 +48,6 @@
 
     if (heroFrame) {
       heroFrame.setAttribute("data-os", os);
-    }
-    if (heroFileLabel) {
-      heroFileLabel.textContent =
-        os === "macos"
-          ? "assets/screenshots/hero-macos.png"
-          : "assets/screenshots/hero-windows.png";
     }
   }
 
