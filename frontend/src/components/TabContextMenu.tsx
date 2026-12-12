@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { TabContextMenuState } from "../types";
 import { modKeyLabel } from "../lib/platform";
+import { DISMISS_MENUS_EVENT } from "../lib/editActions";
 
 interface TabContextMenuProps {
   menu: TabContextMenuState | null;
@@ -82,12 +83,14 @@ export function TabContextMenu({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    const handleBlur = () => onClose();
+    const handleDismiss = () => onClose();
     window.addEventListener("keydown", handleKey);
-    window.addEventListener("blur", handleBlur);
+    window.addEventListener("blur", handleDismiss);
+    window.addEventListener(DISMISS_MENUS_EVENT, handleDismiss);
     return () => {
       window.removeEventListener("keydown", handleKey);
-      window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("blur", handleDismiss);
+      window.removeEventListener(DISMISS_MENUS_EVENT, handleDismiss);
     };
   }, [menu, onClose]);
 
@@ -126,6 +129,8 @@ export function TabContextMenu({
 
       <div
         style={{ left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` }}
+        onMouseDown={(e) => e.preventDefault()}
+        onContextMenu={(e) => e.preventDefault()}
         className="fixed z-50 w-[248px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
       >
         <button

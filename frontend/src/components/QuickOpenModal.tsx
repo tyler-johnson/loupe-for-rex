@@ -7,12 +7,12 @@ import { FileIcon } from "../lib/fileIcons";
 interface QuickOpenModalProps {
   open: boolean;
   rootPaths: string[];
-  showHidden: boolean;
+  showIgnored: boolean;
   onClose: () => void;
   onSelect: (filePath: string, rootPath: string) => void;
 }
 
-export function QuickOpenModal({ open, rootPaths, showHidden, onClose, onSelect }: QuickOpenModalProps) {
+export function QuickOpenModal({ open, rootPaths, showIgnored, onClose, onSelect }: QuickOpenModalProps) {
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<QuickOpenItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -32,7 +32,7 @@ export function QuickOpenModal({ open, rootPaths, showHidden, onClose, onSelect 
     setLoading(true);
 
     const timer = setTimeout(() => {
-      SearchFiles(rootPaths, query, showHidden, 60)
+      SearchFiles(rootPaths, query, showIgnored, 60)
         .then((res) => {
           if (cancelled) return;
           setItems(res ?? []);
@@ -50,7 +50,7 @@ export function QuickOpenModal({ open, rootPaths, showHidden, onClose, onSelect 
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, rootPaths, showHidden]);
+  }, [open, query, rootPaths, showIgnored]);
 
   if (!open) return null;
 

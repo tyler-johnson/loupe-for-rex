@@ -1,0 +1,267 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Check, ChevronRight } from "lucide-react";
+import { DISMISS_MENUS_EVENT } from "../lib/editActions";
+
+export type PopupMenuEntry =
+  | { type: "separator" }
+  | {
+      type: "item";
+      id?: string;
+      label: string;
+      shortcut?: string;
+      icon?: React.ReactNode;
+      checked?: boolean;
+      disabled?: boolean;
+      danger?: boolean;
+      monoLabel?: boolean;
+      accentLabel?: boolean;
+      onSelect?: () => void;
+      submenu?: PopupMenuEntry[];
+    };
+
+interface MenuPopupProps {
+  x: number;
+  y: number;
+  entries: PopupMenuEntry[];
+  width?: number;
+  onClose: () => void;
+}
+
+export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProps) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: x, top: y });
+  const [openSubKey, setOpenSubKey] = useState<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const openSubmenu = (key: string) => {
+    clearCloseTimer();
+    setOpenSubKey(key);
+  };
+
+  const scheduleCloseSubmenu = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpenSubKey(null);
+    }, 150);
+  };
+
+  useEffect(() => {
+    clearCloseTimer();
+    setOpenSubKey(null);
+    return clearCloseTimer;
+  }, [x, y, entries]);
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    const handleDismiss = () => onClose();
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("blur", handleDismiss);
+    window.addEventListener(DISMISS_MENUS_EVENT, handleDismiss);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("blur", handleDismiss);
+      window.removeEventListener(DISMISS_MENUS_EVENT, handleDismiss);
+    };
+  }, [onClose]);
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    const rect = el?.getBoundingClientRect();
+    const measuredW = rect?.width || width;
+    const measuredH = rect?.height || 260;
+    const clampedLeft = Math.max(8, Math.min(x, window.innerWidth - measuredW - 10));
+    const clampedTop = Math.max(8, Math.min(y, window.innerHeight - measuredH - 10));
+    setPos({ left: clampedLeft, top: clampedTop });
+  }, [x, y, width, entries]);
+
+  const hasAnyIconOrCheck = entries.some(
+    (entry) => entry.type === "item" && (entry.icon !== undefined || entry.checked !== undefined)
+  );
+  const subMenuLeft = pos.left + width + 200 > window.innerWidth;
+
+  const renderItemContent = (
+    item: Extract<PopupMenuEntry, { type: "item" }>,
+    showIconGutter: boolean
+  ) => (
+    <>
+      <span className="flex items-center gap-2.5 min-w-0">
+        {showIconGutter && (
+          <span className="w-4 h-4 flex items-center justify-center shrink-0">
+            {item.checked ? (
+              <Check className="w-3.5 h-3.5 text-[var(--accent)]" />
+            ) : (
+              item.icon ?? null
+            )}
+          </span>
+        )}
+        <span
+          className={`truncate ${
+            item.monoLabel ? "font-mono text-xs" : ""
+          } ${item.accentLabel ? "text-[var(--accent-text)]" : ""}`}
+        >
+          {item.label}
+        </span>
+      </span>
+      {item.submenu ? (
+        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+      ) : item.shortcut ? (
+        <span className="text-[11.5px] font-mono text-[var(--text-muted)] shrink-0">
+          {item.shortcut}
+        </span>
+      ) : null}
+    </>
+  );
+
+  const buttonClass = (item: Extract<PopupMenuEntry, { type: "item" }>) => {
+    if (item.disabled) {
+      return "w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] text-[var(--text-muted)] opacity-45 cursor-not-allowed";
+    }
+    if (item.danger) {
+      return "w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] text-[#ef4444] hover:bg-[#ef4444]/15 transition-colors cursor-pointer";
+    }
+    return "w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer";
+  };
+
+  const portalContent = (
+    <>
+      {/* Full-screen transparent click-shield ABOVE iframes */}
+      <div
+        className="fixed inset-0 z-40"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+
+      <div
+        ref={menuRef}
+        role="menu"
+        style={{
+          left: `${pos.left}px`,
+          top: `${pos.top}px`,
+          width: `${width}px`,
+        }}
+        onMouseDown={(e) => e.preventDefault()}
+        onContextMenu={(e) => e.preventDefault()}
+        className="fixed z-50 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
+      >
+        {entries.map((entry, idx) => {
+          if (entry.type === "separator") {
+            return (
+              <div
+                key={`sep-${idx}`}
+                className="my-1 border-t border-[var(--border-subtle)]"
+              />
+            );
+          }
+
+          const itemKey = entry.id || `${entry.label}-${idx}`;
+          if (entry.submenu && entry.submenu.length > 0) {
+            const subOpen = openSubKey === itemKey && !entry.disabled;
+            const subHasGutter = entry.submenu.some(
+              (sub) => sub.type === "item" && (sub.icon !== undefined || sub.checked !== undefined)
+            );
+            return (
+              <div
+                key={itemKey}
+                className="relative"
+                onMouseEnter={() => {
+                  if (!entry.disabled) openSubmenu(itemKey);
+                }}
+                onMouseLeave={scheduleCloseSubmenu}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={entry.disabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (entry.disabled) return;
+                    setOpenSubKey((cur) => (cur === itemKey ? null : itemKey));
+                  }}
+                  className={buttonClass(entry)}
+                >
+                  {renderItemContent(entry, hasAnyIconOrCheck)}
+                </button>
+
+                {subOpen && (
+                  <div
+                    onMouseEnter={() => openSubmenu(itemKey)}
+                    onMouseLeave={scheduleCloseSubmenu}
+                    className={`absolute -top-1.5 z-50 ${
+                      subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
+                    }`}
+                  >
+                    <div className="w-[196px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                      {entry.submenu.map((sub, subIdx) =>
+                        sub.type === "separator" ? (
+                          <div
+                            key={`sub-sep-${subIdx}`}
+                            className="my-1 border-t border-[var(--border-subtle)]"
+                          />
+                        ) : (
+                          <button
+                            key={sub.id || `${sub.label}-${subIdx}`}
+                            type="button"
+                            role="menuitem"
+                            disabled={sub.disabled}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              if (sub.disabled) return;
+                              onClose();
+                              sub.onSelect?.();
+                            }}
+                            className={buttonClass(sub)}
+                          >
+                            {renderItemContent(sub, subHasGutter)}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <button
+              key={itemKey}
+              type="button"
+              role="menuitem"
+              disabled={entry.disabled}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (entry.disabled) return;
+                onClose();
+                entry.onSelect?.();
+              }}
+              className={buttonClass(entry)}
+            >
+              {renderItemContent(entry, hasAnyIconOrCheck)}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+
+  return createPortal(portalContent, document.body);
+}

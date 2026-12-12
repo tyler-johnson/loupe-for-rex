@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -23,17 +24,6 @@ import (
 
 const maxTextPreviewBytes = 5 * 1024 * 1024 // 5 MB text editor cap
 
-var defaultIgnoredNames = map[string]struct{}{
-	".git":        {},
-	"node_modules": {},
-	"dist":        {},
-	"build":       {},
-	"target":      {},
-	".venv":       {},
-	".ds_store":   {},
-	"__pycache__": {},
-}
-
 type ManualRoot struct {
 	RootID string `json:"rootId"`
 	Path   string `json:"path"`
@@ -41,13 +31,14 @@ type ManualRoot struct {
 }
 
 type FileEntry struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	IsDir      bool   `json:"isDir"`
-	Size       int64  `json:"size"`
-	ModTime    int64  `json:"modTime"`
-	Ext        string `json:"ext"`
-	IsHidden   bool   `json:"isHidden"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"isDir"`
+	Size      int64  `json:"size"`
+	ModTime   int64  `json:"modTime"`
+	Ext       string `json:"ext"`
+	IsHidden  bool   `json:"isHidden"`
+	IsIgnored bool   `json:"isIgnored"`
 }
 
 type FileContent struct {
@@ -119,19 +110,28 @@ type FileService struct {
 	watcher     *WatcherService
 	rex         *RexService
 	remoteCache *RemoteCache
+	settings    *SettingsService
 
 	mu          sync.RWMutex
 	manualRoots []ManualRoot
 }
 
-func NewFileService(registry *RootRegistry, watcher *WatcherService, rex *RexService, remoteCache *RemoteCache) *FileService {
+func NewFileService(registry *RootRegistry, watcher *WatcherService, rex *RexService, remoteCache *RemoteCache, settings *SettingsService) *FileService {
 	return &FileService{
 		registry:    registry,
 		watcher:     watcher,
 		rex:         rex,
 		remoteCache: remoteCache,
+		settings:    settings,
 		manualRoots: []ManualRoot{},
 	}
+}
+
+func (fsSvc *FileService) excludedFiles() []string {
+	if fsSvc.settings == nil {
+		return defaultExcludedFiles()
+	}
+	return fsSvc.settings.GetSettings().ExcludedFiles
 }
 
 func (fsSvc *FileService) setApp(app *application.App) {
@@ -240,7 +240,7 @@ func (fsSvc *FileService) RemoveManualRoot(dirPath string) error {
 	return nil
 }
 
-func (fsSvc *FileService) ListDir(dirPath string, showHidden bool) ([]FileEntry, error) {
+func (fsSvc *FileService) ListDir(dirPath string, showIgnored bool) ([]FileEntry, error) {
 	absDir, err := filepath.Abs(filepath.Clean(dirPath))
 	if err != nil {
 		return nil, err
@@ -255,11 +255,25 @@ func (fsSvc *FileService) ListDir(dirPath string, showHidden bool) ([]FileEntry,
 		fsSvc.watcher.WatchDir(absDir)
 	}
 
-	result := make([]FileEntry, 0, len(entries))
+	excluded := fsSvc.excludedFiles()
+	candidates := make([]os.DirEntry, 0, len(entries))
+	candidateNames := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		hidden := isHiddenOrIgnoredName(name)
-		if !showHidden && hidden {
+		if isExcludedFileName(name, excluded) {
+			continue
+		}
+		candidates = append(candidates, entry)
+		candidateNames = append(candidateNames, name)
+	}
+
+	ignoredSet := gitCheckIgnored(absDir, candidateNames)
+
+	result := make([]FileEntry, 0, len(candidates))
+	for _, entry := range candidates {
+		name := entry.Name()
+		isIgnored := ignoredSet[name]
+		if !showIgnored && isIgnored {
 			continue
 		}
 
@@ -287,13 +301,14 @@ func (fsSvc *FileService) ListDir(dirPath string, showHidden bool) ([]FileEntry,
 		}
 
 		result = append(result, FileEntry{
-			Name:     name,
-			Path:     fullPath,
-			IsDir:    isDir,
-			Size:     size,
-			ModTime:  modTime,
-			Ext:      ext,
-			IsHidden: hidden,
+			Name:      name,
+			Path:      fullPath,
+			IsDir:     isDir,
+			Size:      size,
+			ModTime:   modTime,
+			Ext:       ext,
+			IsHidden:  strings.HasPrefix(name, "."),
+			IsIgnored: isIgnored,
 		})
 	}
 
@@ -400,7 +415,7 @@ func (fsSvc *FileService) WriteFile(filePath string, content string) error {
 	return os.WriteFile(absPath, []byte(content), perm)
 }
 
-func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID string, dirPath string, showHidden bool) ([]FileEntry, error) {
+func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID string, dirPath string, showIgnored bool) ([]FileEntry, error) {
 	if fsSvc.rex == nil {
 		return nil, errors.New("rex service not available")
 	}
@@ -437,7 +452,7 @@ func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID s
 		return nil, fmt.Errorf("remote list_dir failed: %w", err)
 	}
 
-	return parseRemoteListDir(out, cleanedDir, showHidden)
+	return parseRemoteListDir(out, cleanedDir, showIgnored, fsSvc.excludedFiles())
 }
 
 func (fsSvc *FileService) ReadFileRemote(host string, remotePath string) (*FileContent, error) {
@@ -620,13 +635,14 @@ func (fsSvc *FileService) CreateFile(parentDir string, name string) (*FileEntry,
 	}
 
 	return &FileEntry{
-		Name:     cleanName,
-		Path:     fullPath,
-		IsDir:    false,
-		Size:     0,
-		ModTime:  modTime,
-		Ext:      strings.ToLower(filepath.Ext(cleanName)),
-		IsHidden: isHiddenOrIgnoredName(cleanName),
+		Name:      cleanName,
+		Path:      fullPath,
+		IsDir:     false,
+		Size:      0,
+		ModTime:   modTime,
+		Ext:       strings.ToLower(filepath.Ext(cleanName)),
+		IsHidden:  strings.HasPrefix(cleanName, "."),
+		IsIgnored: false,
 	}, nil
 }
 
@@ -654,13 +670,14 @@ func (fsSvc *FileService) CreateFolder(parentDir string, name string) (*FileEntr
 	}
 
 	return &FileEntry{
-		Name:     cleanName,
-		Path:     fullPath,
-		IsDir:    true,
-		Size:     0,
-		ModTime:  modTime,
-		Ext:      "",
-		IsHidden: isHiddenOrIgnoredName(cleanName),
+		Name:      cleanName,
+		Path:      fullPath,
+		IsDir:     true,
+		Size:      0,
+		ModTime:   modTime,
+		Ext:       "",
+		IsHidden:  strings.HasPrefix(cleanName, "."),
+		IsIgnored: false,
 	}, nil
 }
 
@@ -1015,7 +1032,7 @@ func (fsSvc *FileService) ShowTopBarMenu(req TopBarMenuRequest) error {
 
 	case "view":
 		cm.AddCheckbox("Show Sidebar\t" + mod + "B", req.SidebarOpen).OnClick(emitCmd("view.toggle-sidebar"))
-		cm.AddCheckbox("Show Ignored & Dotfiles", req.ShowHidden).OnClick(emitCmd("view.toggle-hidden"))
+		cm.AddCheckbox("Show Git-Ignored Files", req.ShowHidden).OnClick(emitCmd("view.toggle-hidden"))
 		cm.Add("Toggle Preview / Source\t" + mod + "Shift+V").SetEnabled(req.CanTogglePreview).OnClick(emitCmd("view.toggle-preview"))
 		cm.AddSeparator()
 		cm.Add("Zoom In\t" + mod + "=").OnClick(emitCmd("view.zoom-in"))
@@ -1129,11 +1146,12 @@ func (fsSvc *FileService) FormatPathForRex(filePath string, rootPath string, mod
 	}
 }
 
-func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showHidden bool, limit int) ([]QuickOpenItem, error) {
+func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showIgnored bool, limit int) ([]QuickOpenItem, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 60
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	excluded := fsSvc.excludedFiles()
 
 	// Deduplicate roots first.
 	seenRoots := make(map[string]struct{})
@@ -1155,11 +1173,55 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showHidd
 	}
 
 	const maxVisitedPerRoot = 12000
-	var results []QuickOpenItem
+	type scoredCandidate struct {
+		item     QuickOpenItem
+		fromGit  bool
+	}
+	var candidates []scoredCandidate
+
+	appendCandidate := func(rootPath, rootName, fullPath, relSlash string, fromGit bool) {
+		name := path.Base(relSlash)
+		score := scoreQuickOpen(q, name, relSlash)
+		if score < 0 {
+			return
+		}
+		candidates = append(candidates, scoredCandidate{
+			item: QuickOpenItem{
+				Name:     name,
+				Path:     fullPath,
+				RelPath:  relSlash,
+				RootPath: rootPath,
+				RootName: rootName,
+				Ext:      strings.ToLower(filepath.Ext(name)),
+				Score:    score,
+			},
+			fromGit: fromGit,
+		})
+	}
 
 	for _, rootPath := range uniqueRoots {
 		rootName := filepath.Base(rootPath)
 		visited := 0
+
+		// Fast path: when git-ignored files are hidden and rootPath is inside a git repository,
+		// `git ls-files --cached --others --exclude-standard -z` returns every non-ignored file
+		// in a single native call while pruning large ignored directories automatically.
+		if !showIgnored && (os.Getenv("GIT_DIR") != "" || findGitRoot(rootPath) != "") {
+			if relFiles, ok := gitListNonIgnoredFiles(rootPath); ok {
+				for _, relSlash := range relFiles {
+					if relSlash == "" || hasExcludedPathSegment(relSlash, excluded) {
+						continue
+					}
+					visited++
+					if visited > maxVisitedPerRoot {
+						break
+					}
+					fullPath := filepath.Join(rootPath, filepath.FromSlash(relSlash))
+					appendCandidate(rootPath, rootName, fullPath, relSlash, true)
+				}
+				continue
+			}
+		}
 
 		_ = filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -1169,13 +1231,38 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showHidd
 				return nil
 			}
 			name := d.Name()
-			if d.IsDir() {
-				if !showHidden && isHiddenOrIgnoredName(name) {
+			if isExcludedFileName(name, excluded) {
+				if d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if !showHidden && isHiddenOrIgnoredName(name) {
+			if d.IsDir() {
+				// If rootPath itself wasn't a git repo (e.g. parent workspace containing repos),
+				// use git ls-files for any nested git repo when hiding git-ignored files.
+				if !showIgnored {
+					if _, err := os.Stat(filepath.Join(p, ".git")); err == nil {
+						if relFiles, ok := gitListNonIgnoredFiles(p); ok {
+							subRelPrefix, relErr := filepath.Rel(rootPath, p)
+							if relErr == nil {
+								subSlash := filepath.ToSlash(subRelPrefix)
+								for _, subFile := range relFiles {
+									if subFile == "" || hasExcludedPathSegment(subFile, excluded) {
+										continue
+									}
+									visited++
+									if visited > maxVisitedPerRoot {
+										return filepath.SkipAll
+									}
+									combinedRel := subSlash + "/" + subFile
+									fullPath := filepath.Join(p, filepath.FromSlash(subFile))
+									appendCandidate(rootPath, rootName, fullPath, combinedRel, true)
+								}
+								return filepath.SkipDir
+							}
+						}
+					}
+				}
 				return nil
 			}
 
@@ -1189,37 +1276,34 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showHidd
 				return nil
 			}
 			relSlash := filepath.ToSlash(rel)
-
-			score := scoreQuickOpen(q, name, relSlash)
-			if score < 0 {
-				return nil
-			}
-
-			results = append(results, QuickOpenItem{
-				Name:     name,
-				Path:     p,
-				RelPath:  relSlash,
-				RootPath: rootPath,
-				RootName: rootName,
-				Ext:      strings.ToLower(filepath.Ext(name)),
-				Score:    score,
-			})
+			appendCandidate(rootPath, rootName, p, relSlash, false)
 			return nil
 		})
 	}
 
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Score != results[j].Score {
-			return results[i].Score > results[j].Score
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].item.Score != candidates[j].item.Score {
+			return candidates[i].item.Score > candidates[j].item.Score
 		}
-		if len(results[i].RelPath) != len(results[j].RelPath) {
-			return len(results[i].RelPath) < len(results[j].RelPath)
+		if len(candidates[i].item.RelPath) != len(candidates[j].item.RelPath) {
+			return len(candidates[i].item.RelPath) < len(candidates[j].item.RelPath)
 		}
-		return strings.ToLower(results[i].RelPath) < strings.ToLower(results[j].RelPath)
+		return strings.ToLower(candidates[i].item.RelPath) < strings.ToLower(candidates[j].item.RelPath)
 	})
 
-	if len(results) > limit {
-		results = results[:limit]
+	results := make([]QuickOpenItem, 0, limit)
+	for _, c := range candidates {
+		if len(results) >= limit {
+			break
+		}
+		if c.fromGit {
+			// Skip deleted-but-still-indexed files or gitlink submodule directories.
+			info, statErr := os.Stat(c.item.Path)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+		}
+		results = append(results, c.item)
 	}
 	return results, nil
 }
@@ -1269,12 +1353,121 @@ func scoreQuickOpen(query, name, relPath string) int {
 	return score - len(lowerRel)
 }
 
-func isHiddenOrIgnoredName(name string) bool {
-	if strings.HasPrefix(name, ".") {
-		return true
+func isExcludedFileName(name string, patterns []string) bool {
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	if lowerName == "" || len(patterns) == 0 {
+		return false
 	}
-	_, ignored := defaultIgnoredNames[strings.ToLower(name)]
+	for _, raw := range patterns {
+		lp := strings.ToLower(strings.TrimSpace(raw))
+		if lp == "" {
+			continue
+		}
+		if lowerName == lp {
+			return true
+		}
+		if matched, err := path.Match(lp, lowerName); err == nil && matched {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExcludedPathSegment(relSlash string, patterns []string) bool {
+	if len(patterns) == 0 || relSlash == "" {
+		return false
+	}
+	for _, seg := range strings.Split(relSlash, "/") {
+		if isExcludedFileName(seg, patterns) {
+			return true
+		}
+	}
+	return false
+}
+
+func findGitRoot(dirPath string) string {
+	cur := filepath.Clean(dirPath)
+	for {
+		if strings.EqualFold(filepath.Base(cur), ".git") {
+			return ""
+		}
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+}
+
+func gitCheckIgnored(dirPath string, names []string) map[string]bool {
+	if len(names) == 0 {
+		return nil
+	}
+	if os.Getenv("GIT_DIR") == "" && findGitRoot(dirPath) == "" {
+		return nil
+	}
+
+	var stdinBuf bytes.Buffer
+	for _, name := range names {
+		if name == "" || strings.EqualFold(name, ".git") {
+			continue
+		}
+		stdinBuf.WriteString(name)
+		stdinBuf.WriteByte(0)
+	}
+	if stdinBuf.Len() == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-C", dirPath, "check-ignore", "--stdin", "-z")
+	hideCmdWindow(cmd)
+	cmd.Stdin = &stdinBuf
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+
+	// Exit code 0 = at least one ignored; exit code 1 = none ignored; exit code 128 = not a git repo.
+	if err := cmd.Run(); err != nil {
+		return nil
+	}
+
+	ignored := make(map[string]bool)
+	for _, part := range bytes.Split(stdout.Bytes(), []byte{0}) {
+		if len(part) == 0 {
+			continue
+		}
+		ignored[string(part)] = true
+	}
 	return ignored
+}
+
+func gitListNonIgnoredFiles(dirPath string) ([]string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-C", dirPath, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	hideCmdWindow(cmd)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+
+	if err := cmd.Run(); err != nil {
+		return nil, false
+	}
+
+	parts := bytes.Split(stdout.Bytes(), []byte{0})
+	files := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if len(p) == 0 {
+			continue
+		}
+		files = append(files, string(p))
+	}
+	return files, true
 }
 
 func classifyFileKind(ext string) string {

@@ -30,8 +30,9 @@ type AppSettings struct {
 	SidebarWidth        int    `json:"sidebarWidth"`
 	PinnedCollapsed     bool   `json:"pinnedCollapsed"`
 	PinnedHeight        int    `json:"pinnedHeight"`
-	UIScale             int    `json:"uiScale"`
-	ShowHiddenByDefault bool   `json:"showHiddenByDefault"`
+	UIScale             int      `json:"uiScale"`
+	ShowHiddenByDefault bool     `json:"showHiddenByDefault"`
+	ExcludedFiles       []string `json:"excludedFiles"`
 
 	// Viewers & Preview
 	MarkdownFontSize     int    `json:"markdownFontSize"`
@@ -45,6 +46,10 @@ type AppSettings struct {
 	DefaultRexPathFormat      string   `json:"defaultRexPathFormat"` // at | relative | absolute
 	AppendTrailingSpaceOnSend bool     `json:"appendTrailingSpaceOnSend"`
 	HiddenRemoteHosts         []string `json:"hiddenRemoteHosts"`
+}
+
+func defaultExcludedFiles() []string {
+	return []string{".git", ".DS_Store", "Thumbs.db", "desktop.ini"}
 }
 
 func defaultAppSettings() AppSettings {
@@ -66,6 +71,7 @@ func defaultAppSettings() AppSettings {
 		PinnedHeight:              190,
 		UIScale:                   100,
 		ShowHiddenByDefault:       false,
+		ExcludedFiles:             defaultExcludedFiles(),
 		MarkdownFontSize:          15,
 		DefaultMarkdownView:       "preview",
 		DefaultHtmlView:           "preview",
@@ -132,8 +138,27 @@ func sanitizeSettings(s AppSettings) AppSettings {
 	default:
 		s.DefaultRexPathFormat = def.DefaultRexPathFormat
 	}
+	s.ExcludedFiles = sanitizeExcludedFiles(s.ExcludedFiles)
 	s.HiddenRemoteHosts = sanitizeStringSlice(s.HiddenRemoteHosts)
 	return s
+}
+
+func sanitizeExcludedFiles(in []string) []string {
+	out := []string{}
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 func sanitizeStringSlice(in []string) []string {
@@ -176,8 +201,12 @@ func (ss *SettingsService) ServiceStartup(_ context.Context, _ application.Servi
 
 func (ss *SettingsService) GetSettings() AppSettings {
 	ss.mu.RLock()
-	defer ss.mu.RUnlock()
-	return ss.settings
+	s := ss.settings
+	ss.mu.RUnlock()
+
+	s.ExcludedFiles = append([]string{}, s.ExcludedFiles...)
+	s.HiddenRemoteHosts = append([]string{}, s.HiddenRemoteHosts...)
+	return s
 }
 
 func (ss *SettingsService) SaveSettings(next AppSettings) (AppSettings, error) {
@@ -205,6 +234,26 @@ func settingsFilePath() string {
 	return filepath.Join(cfgDir, "loupe", "settings.json")
 }
 
+func unmarshalSettingsJSON(raw []byte) (AppSettings, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil {
+		return defaultAppSettings(), err
+	}
+
+	merged := defaultAppSettings()
+	if err := json.Unmarshal(raw, &merged); err != nil {
+		return defaultAppSettings(), err
+	}
+
+	// Preserve sensible defaults for existing settings.json files that predate "excludedFiles",
+	// while respecting an explicit empty array [] when the user cleared all exclusions.
+	if rawExcluded, ok := rawMap["excludedFiles"]; !ok || strings.TrimSpace(string(rawExcluded)) == "null" {
+		merged.ExcludedFiles = defaultExcludedFiles()
+	}
+
+	return sanitizeSettings(merged), nil
+}
+
 func (ss *SettingsService) load() {
 	p := settingsFilePath()
 	if p == "" {
@@ -214,12 +263,12 @@ func (ss *SettingsService) load() {
 	if err != nil {
 		return
 	}
-	merged := defaultAppSettings()
-	if err := json.Unmarshal(raw, &merged); err != nil {
+	loaded, err := unmarshalSettingsJSON(raw)
+	if err != nil {
 		return
 	}
 	ss.mu.Lock()
-	ss.settings = sanitizeSettings(merged)
+	ss.settings = loaded
 	ss.mu.Unlock()
 }
 

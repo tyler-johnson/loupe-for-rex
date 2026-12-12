@@ -22,11 +22,12 @@ interface SidebarProps {
   pinnedCollapsed: boolean;
   pinnedHeight: number;
   osName: string;
+  rexConnecting: boolean;
   rexConnected: boolean;
   rexFound: boolean;
   sessions: RexSession[];
   manualRoots: ManualRoot[];
-  showHidden: boolean;
+  showIgnored: boolean;
   activeTabId: string | null;
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
@@ -41,7 +42,7 @@ interface SidebarProps {
     blockId?: string
   ) => void;
   onHideRemoteHost: (host: string) => void;
-  onToggleHidden: () => void;
+  onToggleIgnored: () => void;
   onRefreshRex: () => void;
   onAddManualFolder: () => void;
   onRemoveManualRoot: (path: string) => void;
@@ -145,12 +146,16 @@ function TreeNodes({
               className={`group flex items-center gap-2 h-[30px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
                 isActive
                   ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
-                  : entry.isHidden
-                    ? "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  : entry.isIgnored
+                    ? "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
                     : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-heading)]"
               }`}
             >
-              <span className="w-4 h-4 flex items-center justify-center shrink-0 text-[var(--text-muted)]">
+              <span
+                className={`w-4 h-4 flex items-center justify-center shrink-0 text-[var(--text-muted)]${
+                  entry.isIgnored ? " opacity-55 group-hover:opacity-80 transition-opacity" : ""
+                }`}
+              >
                 {entry.isDir ? (
                   isExpanded ? (
                     <ChevronDown className="w-3.5 h-3.5" />
@@ -159,8 +164,22 @@ function TreeNodes({
                   )
                 ) : null}
               </span>
-              <FileIcon name={entry.name} ext={entry.ext} isDir={entry.isDir} isOpen={isExpanded} />
-              <span className="truncate">{entry.name}</span>
+              <FileIcon
+                name={entry.name}
+                ext={entry.ext}
+                isDir={entry.isDir}
+                isOpen={isExpanded}
+                className={`w-4 h-4 shrink-0${
+                  entry.isIgnored ? " opacity-50 group-hover:opacity-75 transition-opacity" : ""
+                }`}
+              />
+              <span
+                className={`truncate${
+                  entry.isIgnored ? " opacity-65 group-hover:opacity-90 transition-opacity" : ""
+                }`}
+              >
+                {entry.name}
+              </span>
             </div>
 
             {entry.isDir && isExpanded && (
@@ -193,11 +212,12 @@ export function Sidebar({
   pinnedCollapsed,
   pinnedHeight: persistedPinnedHeight,
   osName,
+  rexConnecting,
   rexConnected,
   rexFound,
   sessions,
   manualRoots,
-  showHidden,
+  showIgnored,
   activeTabId,
   dirCache,
   expandedDirs,
@@ -205,7 +225,7 @@ export function Sidebar({
   onSelectFile,
   onContextMenu,
   onHideRemoteHost,
-  onToggleHidden,
+  onToggleIgnored,
   onRefreshRex,
   onAddManualFolder,
   onRemoveManualRoot,
@@ -287,9 +307,11 @@ export function Sidebar({
     modTime: 0,
     ext: "",
     isHidden: false,
+    isIgnored: false,
   });
 
   const mod = modKeyLabel(osName);
+  const isConnecting = rexConnecting && !rexConnected;
 
   return (
     <aside
@@ -308,12 +330,20 @@ export function Sidebar({
             title={
               rexConnected
                 ? "Connected to Rex"
-                : rexFound
-                  ? "Rex server not running"
-                  : "Rex CLI not found"
+                : isConnecting
+                  ? "Connecting to Rex..."
+                  : rexFound
+                    ? "Rex server not running"
+                    : "Rex CLI not found"
             }
             className={`w-2 h-2 rounded-full ${
-              rexConnected ? "bg-[#34d399]" : rexFound ? "bg-[#f59e0b]" : "bg-[var(--text-muted)]"
+              rexConnected
+                ? "bg-[#34d399]"
+                : isConnecting
+                  ? "bg-[var(--accent)] animate-pulse"
+                  : rexFound
+                    ? "bg-[#f59e0b]"
+                    : "bg-[var(--text-muted)]"
             }`}
           />
         </div>
@@ -329,15 +359,15 @@ export function Sidebar({
           </button>
           <button
             type="button"
-            onClick={onToggleHidden}
-            title={showHidden ? "Hide ignored & dotfiles" : "Show ignored & dotfiles"}
+            onClick={onToggleIgnored}
+            title={showIgnored ? "Hide git-ignored files" : "Show git-ignored files"}
             className={`p-1.5 rounded transition-colors cursor-pointer ${
-              showHidden
+              showIgnored
                 ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            {showHidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+            {showIgnored ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
           </button>
           <button
             type="button"
@@ -394,7 +424,7 @@ export function Sidebar({
                     {sessionHost && (
                       <span
                         title={`Remote host: ${sessionHost}`}
-                        className="text-[10.5px] font-mono leading-none px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
+                        className="text-[10.5px] font-mono leading-[1.3] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
                       >
                         {sessionHost}
                       </span>
@@ -513,12 +543,16 @@ export function Sidebar({
             <div className="font-medium text-[var(--text-heading)]">
               {rexConnected
                 ? "No active Rex sessions"
-                : rexFound
-                  ? "Rex is not running"
-                  : "Rex CLI not detected"}
+                : isConnecting
+                  ? "Connecting to Rex..."
+                  : rexFound
+                    ? "Rex is not running"
+                    : "Rex CLI not detected"}
             </div>
             <p className="text-xs leading-relaxed">
-              Open a terminal in Rex to track its workspace automatically, or add a local folder below.
+              {isConnecting
+                ? "Checking local Rex sessions..."
+                : "Open a terminal in Rex to track its workspace automatically, or add a local folder below."}
             </p>
           </div>
         )}

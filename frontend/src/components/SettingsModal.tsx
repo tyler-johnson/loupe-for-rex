@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Code2, Eye, Monitor, RotateCcw, Server, Terminal, X } from "lucide-react";
+import { Check, Code2, Eye, Monitor, Plus, RotateCcw, Server, Terminal, X } from "lucide-react";
 import type { AppSettings, RexHost } from "../../bindings/loupe-for-rex/models";
 import { THEMES } from "../lib/themes";
 
@@ -102,9 +102,13 @@ export function SettingsModal({
   onReset,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<Category>("editor");
+  const [excludedInput, setExcludedInput] = useState("");
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setExcludedInput("");
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -116,6 +120,22 @@ export function SettingsModal({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const excludedFiles = settings.excludedFiles ?? [];
+
+  const handleAddExcluded = () => {
+    const trimmed = excludedInput.trim();
+    if (!trimmed) return;
+    const exists = excludedFiles.some((p) => p.toLowerCase() === trimmed.toLowerCase());
+    if (!exists) {
+      onUpdate({ excludedFiles: [...excludedFiles, trimmed] });
+    }
+    setExcludedInput("");
+  };
+
+  const handleRemoveExcluded = (pattern: string) => {
+    onUpdate({ excludedFiles: excludedFiles.filter((p) => p !== pattern) });
+  };
 
   const navItem = (id: Category, label: string, icon: React.ReactNode) => (
     <button
@@ -348,9 +368,76 @@ export function SettingsModal({
                 <Toggle
                   checked={settings.showHiddenByDefault}
                   onChange={(v) => onUpdate({ showHiddenByDefault: v })}
-                  label="Show Ignored & Dotfiles by Default"
-                  description="Show .git, node_modules, dist, build, and hidden dotfiles in the file tree on startup."
+                  label="Show Git-Ignored Files by Default"
+                  description="Show files and folders matched by .gitignore (grayed out) in the file tree on startup."
                 />
+
+                {/* Excluded System Files */}
+                <div className="py-3 space-y-2.5">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                      Excluded System Files
+                    </div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                      Always hidden from the file tree and Quick Open, even when Show Git-Ignored Files is
+                      enabled. Supports exact names and globs (e.g.{" "}
+                      <code className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[11.5px] text-[var(--text-heading)]">
+                        *.pyc
+                      </code>
+                      ).
+                    </div>
+                  </div>
+
+                  {excludedFiles.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {excludedFiles.map((pattern) => (
+                        <span
+                          key={pattern}
+                          className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)]"
+                        >
+                          <span>{pattern}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveExcluded(pattern)}
+                            title={`Remove ${pattern}`}
+                            aria-label={`Remove ${pattern}`}
+                            className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs italic text-[var(--text-muted)]">
+                      No excluded patterns configured.
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleAddExcluded();
+                    }}
+                    className="flex items-center gap-2 pt-0.5"
+                  >
+                    <input
+                      type="text"
+                      value={excludedInput}
+                      onChange={(e) => setExcludedInput(e.target.value)}
+                      placeholder="e.g. .git, *.pyc, Thumbs.db"
+                      className="flex-1 px-3 py-1.5 rounded-md bg-[var(--bg-base)] border border-[var(--border-strong)] font-mono text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={excludedInput.trim() === ""}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-heading)] hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </form>
+                </div>
               </div>
             )}
 
@@ -470,16 +557,21 @@ export function SettingsModal({
                   ) : (
                     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] divide-y divide-[var(--border-subtle)]">
                       {rexHosts.map((host) => {
+                        const isHostConnecting = host.enabled && host.connecting && !host.connected;
                         const statusColor = !host.enabled
                           ? "bg-[var(--text-muted)]"
                           : host.connected
                             ? "bg-[#34d399]"
-                            : "bg-[#f59e0b]";
+                            : isHostConnecting
+                              ? "bg-[var(--accent)] animate-pulse"
+                              : "bg-[#f59e0b]";
                         const statusLabel = !host.enabled
                           ? "Hidden"
                           : host.connected
                             ? "Connected"
-                            : "Offline";
+                            : isHostConnecting
+                              ? "Connecting..."
+                              : "Offline";
                         const primaryEndpoint = host.endpoints?.[0] ?? "";
 
                         return (
@@ -493,8 +585,12 @@ export function SettingsModal({
                                   {host.label}
                                 </span>
                                 <span
-                                  title={host.error || statusLabel}
-                                  className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] shrink-0"
+                                  title={isHostConnecting ? "Connecting..." : host.error || statusLabel}
+                                  className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border text-[11px] shrink-0 ${
+                                    isHostConnecting
+                                      ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]"
+                                      : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                                  }`}
                                 >
                                   <span className={`w-1.5 h-1.5 rounded-full ${statusColor}`} />
                                   <span>{statusLabel}</span>
@@ -505,7 +601,7 @@ export function SettingsModal({
                                   {primaryEndpoint}
                                 </div>
                               )}
-                              {host.enabled && !host.connected && host.error && (
+                              {host.enabled && !host.connected && !host.connecting && host.error && (
                                 <div className="text-[11.5px] text-[#f59e0b] truncate" title={host.error}>
                                   {host.error}
                                 </div>

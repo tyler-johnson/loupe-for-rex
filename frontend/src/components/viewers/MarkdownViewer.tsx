@@ -1,13 +1,37 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { AlertTriangle, Check, Copy, Flame, Info, Lightbulb, ShieldAlert } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Code2,
+  Columns2,
+  Copy,
+  Eye,
+  FileCode2,
+  Flame,
+  Info,
+  Lightbulb,
+  Link2,
+  Send,
+  ShieldAlert,
+  TextSelect,
+} from "lucide-react";
 import type { AppSettings } from "../../../bindings/loupe-for-rex/models";
 import type { ViewMode } from "../../types";
-import { CodeEditor } from "./CodeEditor";
+import { isMacOS } from "../../lib/platform";
+import { writeClipboardText } from "../../lib/clipboard";
+import {
+  markPreviewActive,
+  registerPreviewContainer,
+  selectAllInContainer,
+  unregisterPreviewContainer,
+} from "../../lib/editActions";
+import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
+import { CodeEditor, type EditorFileContextProps } from "./CodeEditor";
 
-interface MarkdownViewerProps {
+interface MarkdownViewerProps extends EditorFileContextProps {
   content: string;
   fileName: string;
   localUrl: string;
@@ -18,8 +42,17 @@ interface MarkdownViewerProps {
   jumpToLineNonce?: number;
   onChange: (nextValue: string) => void;
   onSave: () => void;
+  onChangeViewMode: (mode: ViewMode) => void;
   onOpenRelativeLink: (href: string) => void;
   onOpenExternalLink: (href: string) => void;
+  onNotify?: (message: string, tone?: "info" | "success" | "error") => void;
+}
+
+interface MarkdownContextMenuState {
+  x: number;
+  y: number;
+  selectedText: string;
+  linkHref: string;
 }
 
 const CALLOUT_STYLES: Record<
@@ -92,9 +125,11 @@ function CodeBlock({ children, ...rest }: React.HTMLAttributes<HTMLPreElement>) 
 
   const handleCopy = () => {
     const raw = extractText(children).replace(/\n$/, "");
-    navigator.clipboard.writeText(raw).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
+    void writeClipboardText(raw).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1400);
+      }
     });
   };
 
@@ -128,8 +163,12 @@ function CalloutBlockquote({ children }: { children?: React.ReactNode }) {
       const remainderFirstLine = match[2];
       const restChildren = childArray.slice(1);
       return (
-        <div className={`my-4 rounded-md border border-[var(--border-subtle)] border-l-[3px] ${style.border} ${style.bg} px-4 py-3`}>
-          <div className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide mb-1.5 ${style.text}`}>
+        <div
+          className={`my-4 rounded-md border border-[var(--border-subtle)] border-l-[3px] ${style.border} ${style.bg} px-4 py-3`}
+        >
+          <div
+            className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide mb-1.5 ${style.text}`}
+          >
             {style.icon}
             <span>{style.label}</span>
           </div>
@@ -154,11 +193,33 @@ export function MarkdownViewer({
   isLightTheme,
   jumpToLine,
   jumpToLineNonce,
+  osName = "",
+  hasTargetRexBlock = false,
+  onToggleWordWrap,
+  onCopyRelativePath,
+  onCopyAbsolutePath,
+  onSendToRex,
   onChange,
   onSave,
+  onChangeViewMode,
   onOpenRelativeLink,
   onOpenExternalLink,
+  onNotify,
 }: MarkdownViewerProps) {
+  const previewArticleRef = useRef<HTMLElement | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<MarkdownContextMenuState | null>(null);
+
+  useEffect(() => {
+    const article = previewArticleRef.current;
+    if ((viewMode === "preview" || viewMode === "split") && article) {
+      registerPreviewContainer(article);
+      return () => {
+        unregisterPreviewContainer(article);
+      };
+    }
+    return undefined;
+  }, [viewMode]);
+
   const components = useMemo(
     () => ({
       pre: CodeBlock,
@@ -190,13 +251,178 @@ export function MarkdownViewer({
     [localUrl, onOpenExternalLink, onOpenRelativeLink]
   );
 
+  const mac = isMacOS(osName);
+
+  const menuEntries = useMemo<PopupMenuEntry[]>(() => {
+    if (!ctxMenu) return [];
+
+    const items: PopupMenuEntry[] = [
+      {
+        type: "item",
+        label: "Copy",
+        shortcut: mac ? "⌘C" : "Ctrl+C",
+        icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !ctxMenu.selectedText,
+        onSelect: () => {
+          void writeClipboardText(ctxMenu.selectedText);
+        },
+      },
+    ];
+
+    if (ctxMenu.linkHref) {
+      items.push({
+        type: "item",
+        label: "Copy Link Address",
+        icon: <Link2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          void writeClipboardText(ctxMenu.linkHref).then((ok) => {
+            if (ok) onNotify?.("Copied link address", "info");
+          });
+        },
+      });
+    }
+
+    items.push(
+      {
+        type: "item",
+        label: "Select All",
+        shortcut: mac ? "⌘A" : "Ctrl+A",
+        icon: <TextSelect className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          if (previewArticleRef.current) {
+            selectAllInContainer(previewArticleRef.current);
+          }
+        },
+      },
+      { type: "separator" },
+      viewMode === "split"
+        ? {
+            type: "item",
+            label: "Preview Only",
+            icon: <Eye className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+            onSelect: () => onChangeViewMode("preview"),
+          }
+        : {
+            type: "item",
+            label: "Split View",
+            icon: <Columns2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+            onSelect: () => onChangeViewMode("split"),
+          },
+      {
+        type: "item",
+        label: "Source View",
+        icon: <Code2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => onChangeViewMode("source"),
+      }
+    );
+
+    if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex) {
+      items.push({ type: "separator" });
+      if (onCopyRelativePath) {
+        items.push({
+          type: "item",
+          label: "Copy Relative Path",
+          icon: <FileCode2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: onCopyRelativePath,
+        });
+      }
+      if (onCopyAbsolutePath) {
+        items.push({
+          type: "item",
+          label: "Copy Absolute Path",
+          icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: onCopyAbsolutePath,
+        });
+      }
+      if (onSendToRex) {
+        items.push({
+          type: "item",
+          label: "Send to Rex",
+          icon: <Send className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          disabled: !hasTargetRexBlock,
+          submenu: [
+            {
+              type: "item",
+              label: "@relative/path",
+              monoLabel: true,
+              accentLabel: true,
+              onSelect: () => onSendToRex("at"),
+            },
+            {
+              type: "item",
+              label: "relative/path",
+              monoLabel: true,
+              onSelect: () => onSendToRex("relative"),
+            },
+            {
+              type: "item",
+              label: "absolute/path",
+              monoLabel: true,
+              onSelect: () => onSendToRex("absolute"),
+            },
+          ],
+        });
+      }
+    }
+
+    return items;
+  }, [
+    ctxMenu,
+    mac,
+    viewMode,
+    hasTargetRexBlock,
+    onChangeViewMode,
+    onCopyRelativePath,
+    onCopyAbsolutePath,
+    onSendToRex,
+    onNotify,
+  ]);
+
+  const handlePreviewContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    markPreviewActive();
+
+    const target = e.target instanceof Element ? e.target : null;
+    const linkEl = target?.closest("a[href]") as HTMLAnchorElement | null;
+    const selectedText = window.getSelection()?.toString() ?? "";
+
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      selectedText,
+      linkHref: linkEl?.getAttribute("href") || "",
+    });
+  };
+
   const previewPane = (
-    <div className="h-full overflow-y-auto px-8 py-6 bg-[var(--bg-base)]">
-      <article className="loupe-markdown" style={{ fontSize: `${settings.markdownFontSize}px` }}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} components={components}>
+    <div
+      onMouseDown={() => markPreviewActive()}
+      onContextMenu={handlePreviewContextMenu}
+      className="h-full overflow-y-auto px-8 py-6 bg-[var(--bg-base)]"
+    >
+      <article
+        ref={previewArticleRef}
+        className="loupe-markdown"
+        style={{ fontSize: `${settings.markdownFontSize}px` }}
+      >
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          rehypePlugins={[rehypeHighlight]}
+          components={components}
+        >
           {content}
         </ReactMarkdown>
       </article>
+      {ctxMenu && (
+        <MenuPopup
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          width={248}
+          entries={menuEntries}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   );
 
@@ -209,6 +435,12 @@ export function MarkdownViewer({
         isLightTheme={isLightTheme}
         jumpToLine={jumpToLine}
         jumpToLineNonce={jumpToLineNonce}
+        osName={osName}
+        hasTargetRexBlock={hasTargetRexBlock}
+        onToggleWordWrap={onToggleWordWrap}
+        onCopyRelativePath={onCopyRelativePath}
+        onCopyAbsolutePath={onCopyAbsolutePath}
+        onSendToRex={onSendToRex}
         onChange={onChange}
         onSave={onSave}
       />
@@ -226,6 +458,12 @@ export function MarkdownViewer({
             isLightTheme={isLightTheme}
             jumpToLine={jumpToLine}
             jumpToLineNonce={jumpToLineNonce}
+            osName={osName}
+            hasTargetRexBlock={hasTargetRexBlock}
+            onToggleWordWrap={onToggleWordWrap}
+            onCopyRelativePath={onCopyRelativePath}
+            onCopyAbsolutePath={onCopyAbsolutePath}
+            onSendToRex={onSendToRex}
             onChange={onChange}
             onSave={onSave}
           />

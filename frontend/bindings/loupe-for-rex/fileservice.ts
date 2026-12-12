@@ -37,12 +37,12 @@ export function GetManualRoots(): $CancellablePromise<$models.ManualRoot[] | nul
     return $Call.ByID(2067087044);
 }
 
-export function ListDir(dirPath: string, showHidden: boolean): $CancellablePromise<$models.FileEntry[] | null> {
-    return $Call.ByID(168987282, dirPath, showHidden);
+export function ListDir(dirPath: string, showIgnored: boolean): $CancellablePromise<$models.FileEntry[] | null> {
+    return $Call.ByID(168987282, dirPath, showIgnored);
 }
 
-export function ListDirRemote(host: string, sessionID: string, blockID: string, dirPath: string, showHidden: boolean): $CancellablePromise<$models.FileEntry[] | null> {
-    return $Call.ByID(3866661480, host, sessionID, blockID, dirPath, showHidden);
+export function ListDirRemote(host: string, sessionID: string, blockID: string, dirPath: string, showIgnored: boolean): $CancellablePromise<$models.FileEntry[] | null> {
+    return $Call.ByID(3866661480, host, sessionID, blockID, dirPath, showIgnored);
 }
 
 export function OpenWithDefaultApp(targetPath: string): $CancellablePromise<void> {
@@ -98,8 +98,8 @@ export function RevealInFileManager(targetPath: string): $CancellablePromise<voi
     return $Call.ByID(876063454, targetPath);
 }
 
-export function SearchFiles(rootPaths: string[] | null, query: string, showHidden: boolean, limit: number): $CancellablePromise<$models.QuickOpenItem[] | null> {
-    return $Call.ByID(3028109498, rootPaths, query, showHidden, limit);
+export function SearchFiles(rootPaths: string[] | null, query: string, showIgnored: boolean, limit: number): $CancellablePromise<$models.QuickOpenItem[] | null> {
+    return $Call.ByID(3028109498, rootPaths, query, showIgnored, limit);
 }
 
 /**

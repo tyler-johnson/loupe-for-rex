@@ -61,7 +61,7 @@ export function TabBar({
               <FileIcon name={tab.name} ext={tab.ext} className="w-4 h-4 shrink-0" />
               <span className="text-[13.5px] truncate">{tab.name}</span>
               {tab.host && (
-                <span className="text-[10px] font-mono leading-none px-1 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
+                <span className="text-[10px] font-mono leading-[1.3] px-1 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] shrink-0">
                   {tab.host}
                 </span>
               )}

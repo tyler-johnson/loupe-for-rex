@@ -359,9 +359,10 @@ type rexListDirResponse struct {
 	} `json:"entries"`
 }
 
-// parseRemoteListDir parses `rex block call ... list_dir` JSON output, applies Loupe's hidden/ignored
-// filter, and sorts directories first then case-insensitively by name.
-func parseRemoteListDir(data []byte, fallbackDir string, showHidden bool) ([]FileEntry, error) {
+// parseRemoteListDir parses `rex block call ... list_dir` JSON output, filters out configured
+// excluded system files (always hidden), keeps dotfiles visible, and sorts directories first
+// then case-insensitively by name.
+func parseRemoteListDir(data []byte, fallbackDir string, _ bool, excludedFiles []string) ([]FileEntry, error) {
 	var resp rexListDirResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, fmt.Errorf("unable to parse remote directory listing: %w", err)
@@ -381,8 +382,7 @@ func parseRemoteListDir(data []byte, fallbackDir string, showHidden bool) ([]Fil
 		if name == "" || name == "." || name == ".." {
 			continue
 		}
-		hidden := isHiddenOrIgnoredName(name)
-		if !showHidden && hidden {
+		if isExcludedFileName(name, excludedFiles) {
 			continue
 		}
 		isDir := !entry.File
@@ -391,13 +391,14 @@ func parseRemoteListDir(data []byte, fallbackDir string, showHidden bool) ([]Fil
 			ext = strings.ToLower(path.Ext(name))
 		}
 		result = append(result, FileEntry{
-			Name:     name,
-			Path:     joinRemotePath(baseDir, name),
-			IsDir:    isDir,
-			Size:     0,
-			ModTime:  0,
-			Ext:      ext,
-			IsHidden: hidden,
+			Name:      name,
+			Path:      joinRemotePath(baseDir, name),
+			IsDir:     isDir,
+			Size:      0,
+			ModTime:   0,
+			Ext:       ext,
+			IsHidden:  strings.HasPrefix(name, "."),
+			IsIgnored: false,
 		})
 	}
 

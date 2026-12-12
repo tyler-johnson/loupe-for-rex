@@ -35,6 +35,7 @@ export interface AppSettings {
     "pinnedHeight": number;
     "uiScale": number;
     "showHiddenByDefault": boolean;
+    "excludedFiles": string[] | null;
 
     /**
      * Viewers & Preview
@@ -109,6 +110,7 @@ export interface FileEntry {
     "modTime": number;
     "ext": string;
     "isHidden": boolean;
+    "isIgnored": boolean;
 }
 
 export interface ManualRoot {
@@ -163,6 +165,7 @@ export interface RexHost {
     "label": string;
     "endpoints": string[] | null;
     "enabled": boolean;
+    "connecting": boolean;
     "connected": boolean;
     "error": string;
 }
@@ -188,6 +191,7 @@ export interface RexSession {
 }
 
 export interface RexState {
+    "connecting": boolean;
     "connected": boolean;
     "rexFound": boolean;
     "rexPath": string;

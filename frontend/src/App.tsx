@@ -59,11 +59,14 @@ import type {
 import {
   defaultViewModeForKind,
   isEditableKind,
+  isMacOS,
   isModEvent,
   modKeyLabel,
   normalizePathKey,
   scopedPathKey,
 } from "./lib/platform";
+import { writeClipboardText } from "./lib/clipboard";
+import { executeEditAction, initEditTargetTracking } from "./lib/editActions";
 import { isLightTheme, resolveEffectiveTheme } from "./lib/themes";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
@@ -82,6 +85,7 @@ import { MediaViewer } from "./components/viewers/MediaViewer";
 import { BinaryView } from "./components/viewers/BinaryView";
 
 const INITIAL_REX_STATE: RexState = {
+  connecting: true,
   connected: false,
   rexFound: false,
   rexPath: "",
@@ -114,6 +118,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   pinnedHeight: 190,
   uiScale: 100,
   showHiddenByDefault: false,
+  excludedFiles: [".git", ".DS_Store", "Thumbs.db", "desktop.ini"],
   markdownFontSize: 15,
   defaultMarkdownView: "preview",
   defaultHtmlView: "preview",
@@ -136,7 +141,7 @@ export default function App() {
       : true
   );
   const [manualRoots, setManualRoots] = useState<ManualRoot[]>([]);
-  const [showHidden, setShowHidden] = useState(false);
+  const [showIgnored, setShowIgnored] = useState(false);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(290);
@@ -162,14 +167,14 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const recentSavesRef = useRef<Record<string, number>>({});
-  const showHiddenRef = useRef(showHidden);
+  const showIgnoredRef = useRef(showIgnored);
   const osNameRef = useRef(rexState.os);
   const rexStateRef = useRef(rexState);
   const expandedDirsRef = useRef(expandedDirs);
   const tabsRef = useRef(tabs);
   const settingsRef = useRef(settings);
 
-  showHiddenRef.current = showHidden;
+  showIgnoredRef.current = showIgnored;
   osNameRef.current = rexState.os;
   rexStateRef.current = rexState;
   expandedDirsRef.current = expandedDirs;
@@ -183,6 +188,9 @@ export default function App() {
     mq.addEventListener("change", listener);
     return () => mq.removeEventListener("change", listener);
   }, []);
+
+  // Track last focused input / CodeMirror editor so custom menus preserve edit targets.
+  useEffect(() => initEditTargetTracking(), []);
 
   const effectiveTheme = useMemo(
     () => resolveEffectiveTheme(settings.theme, systemPrefersDark),
@@ -204,17 +212,60 @@ export default function App() {
     }, 2800);
   }, []);
 
-  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      void SaveSettings(next)
-        .then((saved) => {
-          if (saved) setSettings(saved);
-        })
-        .catch(() => {});
-      return next;
-    });
-  }, []);
+  const loadDirectory = useCallback(
+    async (
+      host: string,
+      dirPath: string,
+      ignoredOverride?: boolean,
+      sessionId = "",
+      blockId = ""
+    ) => {
+      const useIgnored = ignoredOverride ?? showIgnoredRef.current;
+      const key = scopedPathKey(host, dirPath, osNameRef.current);
+      try {
+        const entries = host
+          ? await ListDirRemote(host, sessionId, blockId, dirPath, useIgnored)
+          : await ListDir(dirPath, useIgnored);
+        setDirCache((prev) => ({ ...prev, [key]: entries ?? [] }));
+      } catch {
+        setDirCache((prev) => ({ ...prev, [key]: [] }));
+      }
+    },
+    []
+  );
+
+  const reloadExpandedDirs = useCallback(
+    (ignoredOverride?: boolean) => {
+      for (const [key, isOpen] of Object.entries(expandedDirsRef.current)) {
+        if (isOpen) {
+          const meta = expandedDirMetaRef.current[key];
+          if (meta) {
+            void loadDirectory(meta.host, meta.path, ignoredOverride, meta.sessionId, meta.blockId);
+          }
+        }
+      }
+    },
+    [loadDirectory]
+  );
+
+  const updateSettings = useCallback(
+    (patch: Partial<AppSettings>) => {
+      const excludedChanged = patch.excludedFiles !== undefined;
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        void SaveSettings(next)
+          .then((saved) => {
+            if (saved) setSettings(saved);
+            if (excludedChanged) {
+              reloadExpandedDirs();
+            }
+          })
+          .catch(() => {});
+        return next;
+      });
+    },
+    [reloadExpandedDirs]
+  );
 
   const handleResetSettings = useCallback(() => {
     void ResetSettings()
@@ -223,6 +274,7 @@ export default function App() {
           setSettings(def);
           setSidebarOpen(def.sidebarOpen);
           setSidebarWidth(def.sidebarWidth);
+          reloadExpandedDirs();
           void SetHiddenRemoteHosts(def.hiddenRemoteHosts ?? [])
             .then((st) => {
               if (st) setRexState(st);
@@ -232,7 +284,7 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, [pushToast]);
+  }, [pushToast, reloadExpandedDirs]);
 
   const handleToggleRemoteHost = useCallback(
     (hostLabel: string, enabled: boolean) => {
@@ -363,34 +415,12 @@ export default function App() {
     return paths;
   }, [rexState.sessions, rexState.os, manualRoots]);
 
-  const loadDirectory = useCallback(
-    async (
-      host: string,
-      dirPath: string,
-      hiddenOverride?: boolean,
-      sessionId = "",
-      blockId = ""
-    ) => {
-      const useHidden = hiddenOverride ?? showHiddenRef.current;
-      const key = scopedPathKey(host, dirPath, osNameRef.current);
-      try {
-        const entries = host
-          ? await ListDirRemote(host, sessionId, blockId, dirPath, useHidden)
-          : await ListDir(dirPath, useHidden);
-        setDirCache((prev) => ({ ...prev, [key]: entries ?? [] }));
-      } catch {
-        setDirCache((prev) => ({ ...prev, [key]: [] }));
-      }
-    },
-    []
-  );
-
   useEffect(() => {
     GetSettings()
       .then((s) => {
         if (s) {
           setSettings(s);
-          setShowHidden(s.showHiddenByDefault);
+          setShowIgnored(s.showHiddenByDefault);
           setSidebarOpen(s.sidebarOpen);
           setSidebarWidth(s.sidebarWidth);
         }
@@ -487,15 +517,8 @@ export default function App() {
   }, [loadDirectory]);
 
   useEffect(() => {
-    for (const [key, isOpen] of Object.entries(expandedDirsRef.current)) {
-      if (isOpen) {
-        const meta = expandedDirMetaRef.current[key];
-        if (meta) {
-          void loadDirectory(meta.host, meta.path, showHidden, meta.sessionId, meta.blockId);
-        }
-      }
-    }
-  }, [showHidden, loadDirectory]);
+    reloadExpandedDirs(showIgnored);
+  }, [showIgnored, reloadExpandedDirs]);
 
   const handleToggleDir = useCallback(
     (host: string, dirPath: string, sessionId = "", blockId = "") => {
@@ -965,8 +988,12 @@ export default function App() {
       try {
         const formatted = await FormatPathForRex(filePath, rootPath, mode);
         const unquoted = formatted.replace(/^"|"$/g, "");
-        await navigator.clipboard.writeText(unquoted);
-        pushToast(`Copied ${mode} path`, "info");
+        const ok = await writeClipboardText(unquoted);
+        if (ok) {
+          pushToast(`Copied ${mode} path`, "info");
+        } else {
+          pushToast("Clipboard copy failed", "error");
+        }
       } catch {
         pushToast("Clipboard copy failed", "error");
       }
@@ -1013,6 +1040,17 @@ export default function App() {
         case "app.quit":
           void Application.Quit();
           break;
+        case "edit.undo":
+        case "edit.redo":
+        case "edit.cut":
+        case "edit.copy":
+        case "edit.paste":
+        case "edit.select-all":
+        case "edit.find":
+        case "edit.replace":
+        case "edit.toggle-comment":
+          void executeEditAction(command);
+          break;
         case "edit.toggle-word-wrap":
           toggleWordWrap();
           break;
@@ -1034,7 +1072,7 @@ export default function App() {
           });
           break;
         case "view.toggle-hidden":
-          setShowHidden((v) => !v);
+          setShowIgnored((v) => !v);
           break;
         case "view.toggle-preview":
           cycleActiveViewMode();
@@ -1094,6 +1132,50 @@ export default function App() {
 
       if (!isModEvent(e, osNameRef.current)) return;
       const key = e.key.toLowerCase();
+      const mac = isMacOS(osNameRef.current);
+
+      if (key === "f" && !e.shiftKey && !e.altKey) {
+        if (!quickOpenOpen && !settingsOpen && !promptDialog) {
+          const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+          const editorVisible = !!(
+            curTab &&
+            !curTab.loading &&
+            !curTab.error &&
+            !curTab.isTooLarge &&
+            (curTab.kind === "text" ||
+              (curTab.kind === "markdown" &&
+                (curTab.viewMode === "source" || curTab.viewMode === "split")) ||
+              ((curTab.kind === "html" || curTab.kind === "svg") && curTab.viewMode === "source"))
+          );
+          if (editorVisible) {
+            e.preventDefault();
+            void executeEditAction("edit.find");
+            return;
+          }
+        }
+      } else if (
+        (!mac && key === "h" && !e.shiftKey && !e.altKey) ||
+        (mac && key === "f" && e.altKey && !e.shiftKey)
+      ) {
+        if (!quickOpenOpen && !settingsOpen && !promptDialog) {
+          const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+          const editorVisible = !!(
+            curTab &&
+            !curTab.loading &&
+            !curTab.error &&
+            !curTab.isTooLarge &&
+            (curTab.kind === "text" ||
+              (curTab.kind === "markdown" &&
+                (curTab.viewMode === "source" || curTab.viewMode === "split")) ||
+              ((curTab.kind === "html" || curTab.kind === "svg") && curTab.viewMode === "source"))
+          );
+          if (editorVisible) {
+            e.preventDefault();
+            void executeEditAction("edit.replace");
+            return;
+          }
+        }
+      }
 
       if (key === "p" && !e.shiftKey) {
         e.preventDefault();
@@ -1142,6 +1224,10 @@ export default function App() {
     toggleWordWrap,
     handleAddManualFolder,
     stepZoom,
+    quickOpenOpen,
+    settingsOpen,
+    promptDialog,
+    toggleSidebarOpen,
   ]);
 
   // Sidebar drag resize (works cleanly for both Left and Right docked positions, persists on mouseup).
@@ -1272,6 +1358,16 @@ export default function App() {
   const mod = modKeyLabel(rexState.os);
   const canTogglePreview =
     activeTab?.kind === "markdown" || activeTab?.kind === "html" || activeTab?.kind === "svg";
+  const hasEditableSourceView = !!(
+    activeTab &&
+    !activeTab.loading &&
+    !activeTab.error &&
+    !activeTab.isTooLarge &&
+    (activeTab.kind === "text" ||
+      (activeTab.kind === "markdown" &&
+        (activeTab.viewMode === "source" || activeTab.viewMode === "split")) ||
+      ((activeTab.kind === "html" || activeTab.kind === "svg") && activeTab.viewMode === "source"))
+  );
   const canSave = !!(
     activeTab &&
     activeTab.dirty &&
@@ -1286,11 +1382,12 @@ export default function App() {
       pinnedCollapsed={settings.pinnedCollapsed}
       pinnedHeight={settings.pinnedHeight}
       osName={rexState.os}
+      rexConnecting={rexState.connecting}
       rexConnected={rexState.connected}
       rexFound={rexState.rexFound}
       sessions={rexState.sessions ?? []}
       manualRoots={manualRoots}
-      showHidden={showHidden}
+      showIgnored={showIgnored}
       activeTabId={activeTabId}
       dirCache={dirCache}
       expandedDirs={expandedDirs}
@@ -1310,7 +1407,7 @@ export default function App() {
         });
       }}
       onHideRemoteHost={(host) => handleToggleRemoteHost(host, false)}
-      onToggleHidden={() => setShowHidden((v) => !v)}
+      onToggleIgnored={() => setShowIgnored((v) => !v)}
       onRefreshRex={() => void handleRefreshRex()}
       onAddManualFolder={() => void handleAddManualFolder()}
       onRemoveManualRoot={(p) => void handleRemoveManualRoot(p)}
@@ -1345,6 +1442,7 @@ export default function App() {
         fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
         activeTabName={activeTab?.name ?? null}
         hasActiveTab={!!activeTab}
+        hasEditableSourceView={hasEditableSourceView}
         isRemoteActiveTab={!!activeTab?.host}
         canSave={canSave}
         hasTabs={tabs.length > 0}
@@ -1352,7 +1450,7 @@ export default function App() {
         hasTargetRexBlock={availableBlocks.length > 0}
         sidebarOpen={sidebarOpen}
         sidebarPosition={sidebarPos}
-        showHidden={showHidden}
+        showIgnored={showIgnored}
         wordWrap={settings.wordWrap}
         onCommand={dispatchAppCommand}
         onOpenQuickOpen={() => setQuickOpenOpen(true)}
@@ -1539,12 +1637,26 @@ export default function App() {
                 isLightTheme={lightMode}
                 jumpToLine={activeTab.jumpToLine}
                 jumpToLineNonce={activeTab.jumpToLineNonce}
+                osName={rexState.os}
+                hasTargetRexBlock={availableBlocks.length > 0}
+                onToggleWordWrap={toggleWordWrap}
+                onCopyRelativePath={() =>
+                  void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
+                }
+                onCopyAbsolutePath={() =>
+                  void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
+                }
+                onSendToRex={(mode) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                }
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
                 onSave={() => void saveTab(activeTab.id)}
+                onChangeViewMode={(mode) => changeViewMode(activeTab.id, mode)}
                 onOpenRelativeLink={(href) =>
                   void handleOpenRelativeLink(activeTab.host, activeTab.path, activeTab.rootPath, href)
                 }
                 onOpenExternalLink={(href) => void OpenWithDefaultApp(href)}
+                onNotify={pushToast}
               />
             ) : activeTab.kind === "html" || activeTab.kind === "svg" ? (
               <HtmlPreview
@@ -1561,15 +1673,29 @@ export default function App() {
                 isLightTheme={lightMode}
                 jumpToLine={activeTab.jumpToLine}
                 jumpToLineNonce={activeTab.jumpToLineNonce}
+                osName={rexState.os}
+                hasTargetRexBlock={availableBlocks.length > 0}
+                onToggleWordWrap={toggleWordWrap}
+                onCopyRelativePath={() =>
+                  void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
+                }
+                onCopyAbsolutePath={() =>
+                  void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
+                }
+                onSendToRex={(mode) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                }
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
                 onSave={() => void saveTab(activeTab.id)}
                 onReload={() => void reloadTabFromDisk(activeTab.id)}
+                onViewSource={() => changeViewMode(activeTab.id, "source")}
                 onOpenExternal={(target) => void OpenWithDefaultApp(target || activeTab.path)}
                 onDownloadRemote={
                   activeTab.host
                     ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
                     : undefined
                 }
+                onNotify={pushToast}
               />
             ) : activeTab.kind === "pdf" ? (
               <PdfViewer
@@ -1614,6 +1740,18 @@ export default function App() {
                 isLightTheme={lightMode}
                 jumpToLine={activeTab.jumpToLine}
                 jumpToLineNonce={activeTab.jumpToLineNonce}
+                osName={rexState.os}
+                hasTargetRexBlock={availableBlocks.length > 0}
+                onToggleWordWrap={toggleWordWrap}
+                onCopyRelativePath={() =>
+                  void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
+                }
+                onCopyAbsolutePath={() =>
+                  void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
+                }
+                onSendToRex={(mode) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                }
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
                 onSave={() => void saveTab(activeTab.id)}
               />
@@ -1631,6 +1769,7 @@ export default function App() {
 
       {/* Bottom status bar */}
       <StatusBar
+        rexConnecting={rexState.connecting}
         rexConnected={rexState.connected}
         rexFound={rexState.rexFound}
         rexError={rexState.error}
@@ -1690,7 +1829,7 @@ export default function App() {
       <QuickOpenModal
         open={quickOpenOpen}
         rootPaths={allRootPaths}
-        showHidden={showHidden}
+        showIgnored={showIgnored}
         onClose={() => setQuickOpenOpen(false)}
         onSelect={(fp, rp) => void openFile("", fp, rp, false)}
       />

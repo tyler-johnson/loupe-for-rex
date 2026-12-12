@@ -21,12 +21,13 @@ import (
 )
 
 type RexHost struct {
-	ID        string   `json:"id"`
-	Label     string   `json:"label"`
-	Endpoints []string `json:"endpoints"`
-	Enabled   bool     `json:"enabled"`
-	Connected bool     `json:"connected"`
-	Error     string   `json:"error"`
+	ID         string   `json:"id"`
+	Label      string   `json:"label"`
+	Endpoints  []string `json:"endpoints"`
+	Enabled    bool     `json:"enabled"`
+	Connecting bool     `json:"connecting"`
+	Connected  bool     `json:"connected"`
+	Error      string   `json:"error"`
 }
 
 type RexBlock struct {
@@ -63,6 +64,7 @@ type RexSession struct {
 }
 
 type RexState struct {
+	Connecting       bool         `json:"connecting"`
 	Connected        bool         `json:"connected"`
 	RexFound         bool         `json:"rexFound"`
 	RexPath          string       `json:"rexPath"`
@@ -169,6 +171,7 @@ type RexService struct {
 	mu                 sync.RWMutex
 	rexBin             string
 	state              RexState
+	refreshGen         uint64
 	runCtx             context.Context
 	cancel             context.CancelFunc
 	hiddenHosts        map[string]struct{}
@@ -189,6 +192,7 @@ func NewRexService(registry *RootRegistry, watcher *WatcherService, settings *Se
 		remoteStreams:      make(map[string]context.CancelFunc),
 		initialRefreshDone: make(chan struct{}),
 		state: RexState{
+			Connecting:       true,
 			OS:               osName(),
 			FileManagerLabel: fileManagerLabel(),
 			Sessions:         []RexSession{},
@@ -341,6 +345,12 @@ func (rs *RexService) ServiceStartup(ctx context.Context, _ application.ServiceO
 	rs.rexBin = findRexBinaryOS()
 	rs.state.RexFound = rs.rexBin != ""
 	rs.state.RexPath = rs.rexBin
+	if rs.rexBin == "" {
+		rs.state.Connecting = false
+		rs.state.Error = "rex CLI not found on PATH"
+	} else {
+		rs.state.Connecting = true
+	}
 	rs.mu.Unlock()
 
 	// Do initial query in background so window opens instantaneously.
@@ -415,7 +425,7 @@ func (rs *RexService) IsRemoteHostAllowed(host string) bool {
 func (rs *RexService) GetState() RexState {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
-	return rs.state
+	return cloneRexState(rs.state)
 }
 
 func (rs *RexService) Refresh() RexState {
@@ -440,12 +450,39 @@ func (rs *RexService) SetHiddenRemoteHosts(hosts []string) RexState {
 
 	rs.mu.Lock()
 	rs.hiddenHosts = nextHidden
+	rs.refreshGen++
 	// Immediately stop streams for any host now hidden.
 	for label, stop := range rs.remoteStreams {
 		if _, hidden := nextHidden[label]; hidden {
 			stop()
 			delete(rs.remoteStreams, label)
 		}
+	}
+	// Immediately clear hidden hosts' sessions and Connecting/Connected state.
+	if len(rs.state.Hosts) > 0 {
+		updatedHosts := make([]RexHost, len(rs.state.Hosts))
+		copy(updatedHosts, rs.state.Hosts)
+		for i := range updatedHosts {
+			if _, hidden := nextHidden[updatedHosts[i].Label]; hidden {
+				updatedHosts[i].Enabled = false
+				updatedHosts[i].Connecting = false
+				updatedHosts[i].Connected = false
+				updatedHosts[i].Error = ""
+			}
+		}
+		rs.state.Hosts = updatedHosts
+	}
+	if len(rs.state.Sessions) > 0 {
+		filtered := make([]RexSession, 0, len(rs.state.Sessions))
+		for _, s := range rs.state.Sessions {
+			if s.Host != "" {
+				if _, hidden := nextHidden[s.Host]; hidden {
+					continue
+				}
+			}
+			filtered = append(filtered, s)
+		}
+		rs.state.Sessions = filtered
 	}
 	rs.mu.Unlock()
 
@@ -802,29 +839,49 @@ func parseRexHostsJSON(data []byte, hiddenSet map[string]struct{}) ([]RexHost, e
 	return hosts, nil
 }
 
+func cloneRexState(s RexState) RexState {
+	out := s
+	if s.Hosts != nil {
+		out.Hosts = make([]RexHost, len(s.Hosts))
+		copy(out.Hosts, s.Hosts)
+	} else {
+		out.Hosts = []RexHost{}
+	}
+	if s.Sessions != nil {
+		out.Sessions = make([]RexSession, len(s.Sessions))
+		copy(out.Sessions, s.Sessions)
+	} else {
+		out.Sessions = []RexSession{}
+	}
+	return out
+}
+
 func (rs *RexService) refreshInternal(ctx context.Context) RexState {
 	rs.mu.RLock()
 	rexBin := rs.rexBin
 	rs.mu.RUnlock()
 
-	nextState := RexState{
-		RexFound:         rexBin != "",
-		RexPath:          rexBin,
-		OS:               osName(),
-		FileManagerLabel: fileManagerLabel(),
-		Sessions:         []RexSession{},
-		Hosts:            []RexHost{},
-	}
-
 	if rexBin == "" {
-		nextState.Error = "rex CLI not found on PATH"
-		rs.setStateAndEmit(nextState)
-		return nextState
+		nextState := RexState{
+			Connecting:       false,
+			RexFound:         false,
+			RexPath:          "",
+			Error:            "rex CLI not found on PATH",
+			OS:               osName(),
+			FileManagerLabel: fileManagerLabel(),
+			Sessions:         []RexSession{},
+			Hosts:            []RexHost{},
+		}
+		snap := rs.setStateAndEmit(nextState)
+		rs.initialRefreshOnce.Do(func() {
+			close(rs.initialRefreshDone)
+		})
+		return snap
 	}
 
 	hiddenSet := rs.copyHiddenHosts()
 
-	// Step 1: Query local sessions and local host registry in parallel.
+	// Phase 1: Fast local sessions + local host registry in parallel (never waits on remote hosts).
 	var (
 		localSessions []RexSession
 		localErr      string
@@ -872,58 +929,192 @@ func (rs *RexService) refreshInternal(ctx context.Context) RexState {
 		hosts = []RexHost{}
 	}
 
-	// Step 2: Query enabled (non-hidden) remote hosts in parallel with per-host timeouts.
-	remoteSessionsByHost := make([][]RexSession, len(hosts))
-	var remoteWg sync.WaitGroup
+	// Merge Phase 1 local results with preserved remote host/session state so local refreshes
+	// never cause remote sessions to flicker out while Phase 2 async probes run.
+	rs.mu.Lock()
+	prevHostByLabel := make(map[string]RexHost, len(rs.state.Hosts))
+	for _, h := range rs.state.Hosts {
+		prevHostByLabel[h.Label] = h
+	}
+	prevRemoteSessionsByHost := make(map[string][]RexSession)
+	for _, s := range rs.state.Sessions {
+		if s.Host != "" {
+			prevRemoteSessionsByHost[s.Host] = append(prevRemoteSessionsByHost[s.Host], s)
+		}
+	}
+
+	hostsToProbe := make([]string, 0, len(hosts))
 	for i := range hosts {
+		_, hidden := rs.hiddenHosts[hosts[i].Label]
+		hosts[i].Enabled = !hidden
 		if !hosts[i].Enabled {
+			hosts[i].Connecting = false
+			hosts[i].Connected = false
+			hosts[i].Error = ""
 			continue
 		}
-		remoteWg.Add(1)
-		go func(idx int, label string) {
-			defer remoteWg.Done()
-			hCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-			defer cancel()
-
-			lsOut, stderrMsg, err := runRexCmdWithStderr(hCtx, rexBin, rexArgs(label, "ls", "--json")...)
-			if err != nil {
-				hosts[idx].Connected = false
-				if stderrMsg != "" {
-					hosts[idx].Error = stderrMsg
-				} else {
-					hosts[idx].Error = "Host unreachable"
-				}
-				return
-			}
-
-			var listResp rexListResponse
-			if err := json.Unmarshal(lsOut, &listResp); err != nil {
-				hosts[idx].Connected = false
-				hosts[idx].Error = "Unable to parse remote sessions"
-				return
-			}
-
-			hosts[idx].Connected = true
-			hosts[idx].Error = ""
-			remoteSessionsByHost[idx] = rs.inspectSessionList(hCtx, rexBin, label, listResp)
-		}(i, hosts[i].Label)
+		hostsToProbe = append(hostsToProbe, hosts[i].Label)
+		if prev, ok := prevHostByLabel[hosts[i].Label]; ok && prev.Connected {
+			hosts[i].Connected = true
+			hosts[i].Error = prev.Error
+			hosts[i].Connecting = false
+		} else {
+			hosts[i].Connected = false
+			hosts[i].Error = ""
+			hosts[i].Connecting = true
+		}
 	}
-	remoteWg.Wait()
 
 	allSessions := make([]RexSession, 0, len(localSessions))
 	allSessions = append(allSessions, localSessions...)
-	for _, rSessions := range remoteSessionsByHost {
-		allSessions = append(allSessions, rSessions...)
+	for _, h := range hosts {
+		if !h.Enabled {
+			continue
+		}
+		if prevSess, ok := prevRemoteSessionsByHost[h.Label]; ok {
+			allSessions = append(allSessions, prevSess...)
+		}
 	}
 
-	nextState.Connected = localConn
-	nextState.Error = localErr
-	nextState.Hosts = hosts
-	nextState.Sessions = allSessions
+	nextState := RexState{
+		Connecting:       false,
+		Connected:        localConn,
+		RexFound:         true,
+		RexPath:          rexBin,
+		Error:            localErr,
+		Sessions:         allSessions,
+		Hosts:            hosts,
+		OS:               osName(),
+		FileManagerLabel: fileManagerLabel(),
+	}
 
-	rs.setStateAndEmit(nextState)
-	rs.syncRemoteStreams(hosts)
-	return nextState
+	rs.refreshGen++
+	gen := rs.refreshGen
+	rs.state = cloneRexState(nextState)
+	snapshot := cloneRexState(rs.state)
+	app := rs.app
+	probeBaseCtx := rs.runCtx
+	if probeBaseCtx == nil {
+		probeBaseCtx = context.Background()
+	}
+	rs.mu.Unlock()
+
+	if app != nil {
+		app.Event.Emit("rex:state-changed", snapshot)
+	}
+	rs.initialRefreshOnce.Do(func() {
+		close(rs.initialRefreshDone)
+	})
+	rs.syncRemoteStreams(snapshot.Hosts)
+
+	// Phase 2: Probe each enabled remote host asynchronously without blocking startup or Refresh().
+	if probeBaseCtx.Err() == nil {
+		for _, label := range hostsToProbe {
+			go rs.probeRemoteHost(probeBaseCtx, gen, rexBin, label)
+		}
+	}
+
+	return snapshot
+}
+
+func (rs *RexService) probeRemoteHost(baseCtx context.Context, gen uint64, rexBin string, label string) {
+	if baseCtx.Err() != nil {
+		return
+	}
+	hCtx, cancel := context.WithTimeout(baseCtx, 4*time.Second)
+	defer cancel()
+
+	lsOut, stderrMsg, err := runRexCmdWithStderr(hCtx, rexBin, rexArgs(label, "ls", "--json")...)
+	if err != nil {
+		errMsg := stderrMsg
+		if errMsg == "" {
+			errMsg = "Host unreachable"
+		}
+		rs.applyRemoteHostResult(gen, label, false, errMsg, nil)
+		return
+	}
+
+	var listResp rexListResponse
+	if err := json.Unmarshal(lsOut, &listResp); err != nil {
+		rs.applyRemoteHostResult(gen, label, false, "Unable to parse remote sessions", nil)
+		return
+	}
+
+	remoteSessions := rs.inspectSessionList(hCtx, rexBin, label, listResp)
+	rs.applyRemoteHostResult(gen, label, true, "", remoteSessions)
+}
+
+// applyRemoteHostResult merges a single async remote host probe into rs.state if its
+// refreshGen is still current and the host has not been hidden. It preserves all local
+// sessions and all other remote hosts' sessions in clean (local, then hosts-list) order.
+func (rs *RexService) applyRemoteHostResult(gen uint64, hostLabel string, connected bool, errMsg string, sessions []RexSession) (RexState, bool) {
+	rs.mu.Lock()
+	if rs.refreshGen != gen {
+		rs.mu.Unlock()
+		return RexState{}, false
+	}
+	if _, hidden := rs.hiddenHosts[hostLabel]; hidden {
+		rs.mu.Unlock()
+		return RexState{}, false
+	}
+
+	hostIdx := -1
+	for i, h := range rs.state.Hosts {
+		if h.Label == hostLabel {
+			hostIdx = i
+			break
+		}
+	}
+	if hostIdx == -1 || !rs.state.Hosts[hostIdx].Enabled {
+		rs.mu.Unlock()
+		return RexState{}, false
+	}
+
+	updatedHosts := make([]RexHost, len(rs.state.Hosts))
+	copy(updatedHosts, rs.state.Hosts)
+	updatedHosts[hostIdx].Connecting = false
+	updatedHosts[hostIdx].Connected = connected
+	if connected {
+		updatedHosts[hostIdx].Error = ""
+	} else {
+		updatedHosts[hostIdx].Error = errMsg
+	}
+
+	localSessions := make([]RexSession, 0)
+	otherRemoteByHost := make(map[string][]RexSession)
+	for _, s := range rs.state.Sessions {
+		if s.Host == "" {
+			localSessions = append(localSessions, s)
+		} else if s.Host != hostLabel {
+			otherRemoteByHost[s.Host] = append(otherRemoteByHost[s.Host], s)
+		}
+	}
+
+	updatedSessions := make([]RexSession, 0, len(localSessions)+len(sessions))
+	updatedSessions = append(updatedSessions, localSessions...)
+	for _, h := range updatedHosts {
+		if !h.Enabled {
+			continue
+		}
+		if h.Label == hostLabel {
+			if connected && len(sessions) > 0 {
+				updatedSessions = append(updatedSessions, sessions...)
+			}
+		} else if existing, ok := otherRemoteByHost[h.Label]; ok {
+			updatedSessions = append(updatedSessions, existing...)
+		}
+	}
+
+	rs.state.Hosts = updatedHosts
+	rs.state.Sessions = updatedSessions
+	snapshot := cloneRexState(rs.state)
+	app := rs.app
+	rs.mu.Unlock()
+
+	if app != nil {
+		app.Event.Emit("rex:state-changed", snapshot)
+	}
+	return snapshot, true
 }
 
 func (rs *RexService) inspectSessionList(ctx context.Context, rexBin string, host string, listResp rexListResponse) []RexSession {
@@ -1169,15 +1360,18 @@ func (rs *RexService) dedupeSessionRoots(host string, sessionID string, blocks [
 	return roots
 }
 
-func (rs *RexService) setStateAndEmit(next RexState) {
+func (rs *RexService) setStateAndEmit(next RexState) RexState {
 	rs.mu.Lock()
-	rs.state = next
+	rs.refreshGen++
+	rs.state = cloneRexState(next)
+	snap := cloneRexState(rs.state)
 	app := rs.app
 	rs.mu.Unlock()
 
 	if app != nil {
-		app.Event.Emit("rex:state-changed", next)
+		app.Event.Emit("rex:state-changed", snap)
 	}
+	return snap
 }
 
 func rexArgs(host string, args ...string) []string {

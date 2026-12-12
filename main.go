@@ -28,7 +28,7 @@ func main() {
 	watcherService := NewWatcherService()
 	settingsService := NewSettingsService()
 	rexService := NewRexService(registry, watcherService, settingsService)
-	fileService := NewFileService(registry, watcherService, rexService, remoteCache)
+	fileService := NewFileService(registry, watcherService, rexService, remoteCache, settingsService)
 	deepLinkService := NewDeepLinkService(rexService)
 
 	app := application.New(application.Options{

@@ -4,6 +4,7 @@ import { formatBytes, isEditableKind } from "../lib/platform";
 import { detectLanguageLabel } from "../lib/editorLanguages";
 
 interface StatusBarProps {
+  rexConnecting: boolean;
   rexConnected: boolean;
   rexFound: boolean;
   rexError: string;
@@ -16,6 +17,7 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
+  rexConnecting,
   rexConnected,
   rexFound,
   rexError,
@@ -26,11 +28,14 @@ export function StatusBar({
   onRefreshRex,
   onQuickSendActiveFile,
 }: StatusBarProps) {
+  const isConnecting = rexConnecting && !rexConnected;
   const statusText = rexConnected
     ? "Rex Connected"
-    : rexFound
-      ? rexError || "Rex Offline"
-      : "Rex Not Found";
+    : isConnecting
+      ? "Connecting to Rex..."
+      : rexFound
+        ? rexError || "Rex Offline"
+        : "Rex Not Found";
 
   return (
     <footer className="h-[28px] px-3 bg-[var(--bg-shell)] flex items-center justify-between gap-3 text-[13px] text-[var(--text-secondary)] select-none shrink-0">
@@ -44,7 +49,13 @@ export function StatusBar({
         >
           <span
             className={`w-2.5 h-2.5 rounded-full ${
-              rexConnected ? "bg-[#34d399]" : rexFound ? "bg-[#f59e0b]" : "bg-[var(--text-muted)]"
+              rexConnected
+                ? "bg-[#34d399]"
+                : isConnecting
+                  ? "bg-[var(--accent)] animate-pulse"
+                  : rexFound
+                    ? "bg-[#f59e0b]"
+                    : "bg-[var(--text-muted)]"
             }`}
           />
           <span>{statusText}</span>
@@ -56,7 +67,7 @@ export function StatusBar({
             {activeTab.host && (
               <span
                 title={`Remote host: ${activeTab.host}`}
-                className="font-mono text-[11px] leading-none px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
+                className="font-mono text-[11px] leading-[1.3] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
               >
                 {activeTab.host}
               </span>

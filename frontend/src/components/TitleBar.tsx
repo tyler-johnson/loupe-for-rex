@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { isMacOS, modKeyLabel } from "../lib/platform";
+import { DISMISS_MENUS_EVENT } from "../lib/editActions";
 
 type MenuId = "file" | "edit" | "view";
 
@@ -29,6 +30,7 @@ interface TitleBarProps {
   fileManagerLabel: string;
   activeTabName: string | null;
   hasActiveTab: boolean;
+  hasEditableSourceView: boolean;
   isRemoteActiveTab: boolean;
   canSave: boolean;
   hasTabs: boolean;
@@ -36,7 +38,7 @@ interface TitleBarProps {
   hasTargetRexBlock: boolean;
   sidebarOpen: boolean;
   sidebarPosition: "left" | "right";
-  showHidden: boolean;
+  showIgnored: boolean;
   wordWrap: boolean;
   onCommand: (command: string) => void;
   onOpenQuickOpen: () => void;
@@ -49,6 +51,7 @@ export function TitleBar({
   fileManagerLabel,
   activeTabName,
   hasActiveTab,
+  hasEditableSourceView,
   isRemoteActiveTab,
   canSave,
   hasTabs,
@@ -56,7 +59,7 @@ export function TitleBar({
   hasTargetRexBlock,
   sidebarOpen,
   sidebarPosition,
-  showHidden,
+  showIgnored,
   wordWrap,
   onCommand,
   onOpenQuickOpen,
@@ -88,12 +91,14 @@ export function TitleBar({
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpenMenu(null);
     };
-    const handleBlur = () => setOpenMenu(null);
+    const handleDismiss = () => setOpenMenu(null);
     window.addEventListener("keydown", handleKey);
-    window.addEventListener("blur", handleBlur);
+    window.addEventListener("blur", handleDismiss);
+    window.addEventListener(DISMISS_MENUS_EVENT, handleDismiss);
     return () => {
       window.removeEventListener("keydown", handleKey);
-      window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("blur", handleDismiss);
+      window.removeEventListener(DISMISS_MENUS_EVENT, handleDismiss);
     };
   }, [openMenu]);
 
@@ -129,7 +134,44 @@ export function TitleBar({
         ];
       case "edit":
         return [
-          { type: "item", label: "Word Wrap", shortcut: "Alt+Z", command: "edit.toggle-word-wrap", checked: wordWrap },
+          { type: "item", label: "Undo", shortcut: mac ? "⌘Z" : "Ctrl+Z", command: "edit.undo" },
+          { type: "item", label: "Redo", shortcut: mac ? "⌘⇧Z" : "Ctrl+Y", command: "edit.redo" },
+          { type: "separator" },
+          { type: "item", label: "Cut", shortcut: mac ? "⌘X" : "Ctrl+X", command: "edit.cut" },
+          { type: "item", label: "Copy", shortcut: mac ? "⌘C" : "Ctrl+C", command: "edit.copy" },
+          { type: "item", label: "Paste", shortcut: mac ? "⌘V" : "Ctrl+V", command: "edit.paste" },
+          { type: "separator" },
+          { type: "item", label: "Select All", shortcut: mac ? "⌘A" : "Ctrl+A", command: "edit.select-all" },
+          { type: "separator" },
+          {
+            type: "item",
+            label: "Find",
+            shortcut: mac ? "⌘F" : "Ctrl+F",
+            command: "edit.find",
+            disabled: !hasEditableSourceView,
+          },
+          {
+            type: "item",
+            label: "Find and Replace",
+            shortcut: mac ? "⌥⌘F" : "Ctrl+H",
+            command: "edit.replace",
+            disabled: !hasEditableSourceView,
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            label: "Toggle Line Comment",
+            shortcut: mac ? "⌘/" : "Ctrl+/",
+            command: "edit.toggle-comment",
+            disabled: !hasEditableSourceView,
+          },
+          {
+            type: "item",
+            label: "Word Wrap",
+            shortcut: mac ? "⌥Z" : "Alt+Z",
+            command: "edit.toggle-word-wrap",
+            checked: wordWrap,
+          },
           { type: "separator" },
           { type: "item", label: "Copy Relative Path", command: "edit.copy-relative", disabled: !hasActiveTab },
           { type: "item", label: "Copy Absolute Path", command: "edit.copy-absolute", disabled: !hasActiveTab },
@@ -150,7 +192,7 @@ export function TitleBar({
             label: sidebarPosition === "left" ? "Move Sidebar to Right" : "Move Sidebar to Left",
             command: "view.toggle-sidebar-position",
           },
-          { type: "item", label: "Show Ignored & Dotfiles", command: "view.toggle-hidden", checked: showHidden },
+          { type: "item", label: "Show Git-Ignored Files", command: "view.toggle-hidden", checked: showIgnored },
           {
             type: "item",
             label: "Toggle Preview / Source",
@@ -176,6 +218,7 @@ export function TitleBar({
       <div key={id} className="relative wails-no-drag">
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => setOpenMenu((cur) => (cur === id ? null : id))}
           onMouseEnter={() => {
             if (openMenu !== null && openMenu !== id) {
@@ -192,7 +235,10 @@ export function TitleBar({
         </button>
 
         {isOpen && (
-          <div className="absolute left-0 top-full mt-1 z-50 w-[256px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none">
+          <div
+            onMouseDown={(e) => e.preventDefault()}
+            className="absolute left-0 top-full mt-1 z-50 w-[268px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
+          >
             {entries.map((item, idx) =>
               item.type === "separator" ? (
                 <div key={`sep-${idx}`} className="my-1 border-t border-[var(--border-subtle)]" />
@@ -201,6 +247,7 @@ export function TitleBar({
                   key={item.label}
                   type="button"
                   disabled={item.disabled}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     setOpenMenu(null);
                     if (item.command) onCommand(item.command);

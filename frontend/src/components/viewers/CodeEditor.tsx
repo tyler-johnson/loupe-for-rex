@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorState, Compartment } from "@codemirror/state";
 import {
   EditorView,
@@ -19,13 +19,47 @@ import {
   foldGutter,
   foldKeymap,
 } from "@codemirror/language";
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
+import {
+  ClipboardPaste,
+  Copy,
+  FileCode2,
+  MessageSquareCode,
+  Replace,
+  Scissors,
+  Search,
+  Send,
+  TextSelect,
+  WrapText,
+} from "lucide-react";
 import type { AppSettings } from "../../../bindings/loupe-for-rex/models";
 import { loadLanguageForFile } from "../../lib/editorLanguages";
+import { isMacOS } from "../../lib/platform";
+import {
+  hasEditorSelection,
+  hasInputSelection,
+  isTextInputElement,
+  markEditorViewActive,
+  openReplaceInView,
+  registerEditorView,
+  runEditorEditAction,
+  runInputEditAction,
+  unregisterEditorView,
+} from "../../lib/editActions";
+import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
 
-interface CodeEditorProps {
+export interface EditorFileContextProps {
+  osName?: string;
+  hasTargetRexBlock?: boolean;
+  onToggleWordWrap?: () => void;
+  onCopyRelativePath?: () => void;
+  onCopyAbsolutePath?: () => void;
+  onSendToRex?: (mode: "at" | "relative" | "absolute") => void;
+}
+
+interface CodeEditorProps extends EditorFileContextProps {
   value: string;
   fileName: string;
   settings: AppSettings;
@@ -36,6 +70,21 @@ interface CodeEditorProps {
   onChange: (nextValue: string) => void;
   onSave: () => void;
 }
+
+type EditorContextMenuState =
+  | {
+      kind: "editor";
+      x: number;
+      y: number;
+      hasSelection: boolean;
+    }
+  | {
+      kind: "input";
+      x: number;
+      y: number;
+      input: HTMLInputElement | HTMLTextAreaElement;
+      hasSelection: boolean;
+    };
 
 function buildLoupeChromeTheme(isLight: boolean) {
   return EditorView.theme(
@@ -54,26 +103,6 @@ function buildLoupeChromeTheme(isLight: boolean) {
       },
       "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
         backgroundColor: "var(--cm-selection)",
-      },
-      ".cm-panels": {
-        backgroundColor: "var(--bg-panel)",
-        color: "var(--text-primary)",
-        borderTop: "1px solid var(--border-subtle)",
-        borderBottom: "1px solid var(--border-subtle)",
-      },
-      ".cm-search input": {
-        backgroundColor: "var(--bg-base)",
-        color: "var(--text-primary)",
-        border: "1px solid var(--border-strong)",
-        borderRadius: "4px",
-        padding: "2px 6px",
-      },
-      ".cm-search button": {
-        backgroundColor: "var(--bg-elevated)",
-        color: "var(--text-primary)",
-        border: "1px solid var(--border-strong)",
-        borderRadius: "4px",
-        padding: "2px 8px",
       },
       ".cm-foldPlaceholder": {
         backgroundColor: "var(--bg-elevated)",
@@ -132,6 +161,12 @@ export function CodeEditor({
   readOnly = false,
   jumpToLine,
   jumpToLineNonce,
+  osName = "",
+  hasTargetRexBlock = false,
+  onToggleWordWrap,
+  onCopyRelativePath,
+  onCopyAbsolutePath,
+  onSendToRex,
   onChange,
   onSave,
 }: CodeEditorProps) {
@@ -145,6 +180,8 @@ export function CodeEditor({
   const suppressChangeRef = useRef(false);
   const lastAppliedJumpNonceRef = useRef<number>(0);
 
+  const [ctxMenu, setCtxMenu] = useState<EditorContextMenuState | null>(null);
+
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
 
@@ -152,7 +189,7 @@ export function CodeEditor({
     const el = containerRef.current;
     if (!el) return;
 
-    const saveKeymap = keymap.of([
+    const customKeymap = keymap.of([
       {
         key: "Mod-s",
         preventDefault: true,
@@ -161,12 +198,20 @@ export function CodeEditor({
           return true;
         },
       },
+      {
+        key: "Ctrl-h",
+        mac: "Alt-Mod-f",
+        scope: "editor search-panel",
+        preventDefault: true,
+        run: (view) => openReplaceInView(view),
+      },
     ]);
 
     const state = EditorState.create({
       doc: value,
       extensions: [
         history(),
+        search({ top: true }),
         drawSelection(),
         rectangularSelection(),
         indentOnInput(),
@@ -175,7 +220,7 @@ export function CodeEditor({
         langCompartmentRef.current.of([]),
         readOnlyCompartmentRef.current.of(EditorState.readOnly.of(readOnly)),
         settingsCompartmentRef.current.of(buildDynamicEditorExtensions(settings, isLightTheme)),
-        saveKeymap,
+        customKeymap,
         keymap.of([
           ...closeBracketsKeymap,
           ...defaultKeymap,
@@ -184,7 +229,18 @@ export function CodeEditor({
           ...foldKeymap,
           indentWithTab,
         ]),
+        EditorView.domEventHandlers({
+          focus: (_event, view) => {
+            markEditorViewActive(view);
+          },
+          mousedown: (_event, view) => {
+            markEditorViewActive(view);
+          },
+        }),
         EditorView.updateListener.of((update) => {
+          if (update.focusChanged && update.view.hasFocus) {
+            markEditorViewActive(update.view);
+          }
           if (update.docChanged && !suppressChangeRef.current) {
             onChangeRef.current(update.state.doc.toString());
           }
@@ -197,8 +253,10 @@ export function CodeEditor({
       parent: el,
     });
     viewRef.current = view;
+    registerEditorView(view);
 
     return () => {
+      unregisterEditorView(view);
       view.destroy();
       viewRef.current = null;
     };
@@ -279,8 +337,244 @@ export function CodeEditor({
       selection: { anchor: lineInfo.from },
       effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
     });
+    markEditorViewActive(view);
     view.focus();
   }, [jumpToLine, jumpToLineNonce, value]);
 
-  return <div ref={containerRef} className="w-full h-full overflow-hidden" />;
+  const mac = isMacOS(osName);
+
+  const menuEntries = useMemo<PopupMenuEntry[]>(() => {
+    if (!ctxMenu) return [];
+
+    if (ctxMenu.kind === "input") {
+      const targetInput = ctxMenu.input;
+      const inputReadOnly = targetInput.readOnly || targetInput.disabled;
+      return [
+        {
+          type: "item",
+          label: "Cut",
+          shortcut: mac ? "⌘X" : "Ctrl+X",
+          icon: <Scissors className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          disabled: !ctxMenu.hasSelection || inputReadOnly,
+          onSelect: () => void runInputEditAction(targetInput, "edit.cut"),
+        },
+        {
+          type: "item",
+          label: "Copy",
+          shortcut: mac ? "⌘C" : "Ctrl+C",
+          icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          disabled: !ctxMenu.hasSelection,
+          onSelect: () => void runInputEditAction(targetInput, "edit.copy"),
+        },
+        {
+          type: "item",
+          label: "Paste",
+          shortcut: mac ? "⌘V" : "Ctrl+V",
+          icon: <ClipboardPaste className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          disabled: inputReadOnly,
+          onSelect: () => void runInputEditAction(targetInput, "edit.paste"),
+        },
+        { type: "separator" },
+        {
+          type: "item",
+          label: "Select All",
+          shortcut: mac ? "⌘A" : "Ctrl+A",
+          icon: <TextSelect className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => void runInputEditAction(targetInput, "edit.select-all"),
+        },
+      ];
+    }
+
+    const view = viewRef.current;
+    const isReadOnly = readOnly || (view?.state.readOnly ?? false);
+
+    const items: PopupMenuEntry[] = [
+      {
+        type: "item",
+        label: "Cut",
+        shortcut: mac ? "⌘X" : "Ctrl+X",
+        icon: <Scissors className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !ctxMenu.hasSelection || isReadOnly,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.cut");
+        },
+      },
+      {
+        type: "item",
+        label: "Copy",
+        shortcut: mac ? "⌘C" : "Ctrl+C",
+        icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !ctxMenu.hasSelection,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.copy");
+        },
+      },
+      {
+        type: "item",
+        label: "Paste",
+        shortcut: mac ? "⌘V" : "Ctrl+V",
+        icon: <ClipboardPaste className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: isReadOnly,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.paste");
+        },
+      },
+      { type: "separator" },
+      {
+        type: "item",
+        label: "Select All",
+        shortcut: mac ? "⌘A" : "Ctrl+A",
+        icon: <TextSelect className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.select-all");
+        },
+      },
+      {
+        type: "item",
+        label: "Find",
+        shortcut: mac ? "⌘F" : "Ctrl+F",
+        icon: <Search className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.find");
+        },
+      },
+      {
+        type: "item",
+        label: "Find and Replace",
+        shortcut: mac ? "⌥⌘F" : "Ctrl+H",
+        icon: <Replace className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: isReadOnly,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.replace");
+        },
+      },
+      {
+        type: "item",
+        label: "Toggle Line Comment",
+        shortcut: mac ? "⌘/" : "Ctrl+/",
+        icon: <MessageSquareCode className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: isReadOnly,
+        onSelect: () => {
+          if (viewRef.current) void runEditorEditAction(viewRef.current, "edit.toggle-comment");
+        },
+      },
+    ];
+
+    if (onToggleWordWrap) {
+      items.push({
+        type: "item",
+        label: "Word Wrap",
+        shortcut: mac ? "⌥Z" : "Alt+Z",
+        icon: <WrapText className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        checked: settings.wordWrap,
+        onSelect: onToggleWordWrap,
+      });
+    }
+
+    if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex) {
+      items.push({ type: "separator" });
+      if (onCopyRelativePath) {
+        items.push({
+          type: "item",
+          label: "Copy Relative Path",
+          icon: <FileCode2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: onCopyRelativePath,
+        });
+      }
+      if (onCopyAbsolutePath) {
+        items.push({
+          type: "item",
+          label: "Copy Absolute Path",
+          icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: onCopyAbsolutePath,
+        });
+      }
+      if (onSendToRex) {
+        items.push({
+          type: "item",
+          label: "Send to Rex",
+          icon: <Send className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          disabled: !hasTargetRexBlock,
+          submenu: [
+            {
+              type: "item",
+              label: "@relative/path",
+              monoLabel: true,
+              accentLabel: true,
+              onSelect: () => onSendToRex("at"),
+            },
+            {
+              type: "item",
+              label: "relative/path",
+              monoLabel: true,
+              onSelect: () => onSendToRex("relative"),
+            },
+            {
+              type: "item",
+              label: "absolute/path",
+              monoLabel: true,
+              onSelect: () => onSendToRex("absolute"),
+            },
+          ],
+        });
+      }
+    }
+
+    return items;
+  }, [
+    ctxMenu,
+    mac,
+    readOnly,
+    settings.wordWrap,
+    hasTargetRexBlock,
+    onToggleWordWrap,
+    onCopyRelativePath,
+    onCopyAbsolutePath,
+    onSendToRex,
+  ]);
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const view = viewRef.current;
+    if (!view) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const target = e.target instanceof Element ? e.target : null;
+    if (target && isTextInputElement(target)) {
+      setCtxMenu({
+        kind: "input",
+        x: e.clientX,
+        y: e.clientY,
+        input: target,
+        hasSelection: hasInputSelection(target),
+      });
+      return;
+    }
+
+    markEditorViewActive(view);
+    setCtxMenu({
+      kind: "editor",
+      x: e.clientX,
+      y: e.clientY,
+      hasSelection: hasEditorSelection(view),
+    });
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      onContextMenu={handleContextMenu}
+      className="w-full h-full overflow-hidden"
+    >
+      {ctxMenu && (
+        <MenuPopup
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          width={260}
+          entries={menuEntries}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
+    </div>
+  );
 }

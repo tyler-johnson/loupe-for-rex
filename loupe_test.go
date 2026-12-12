@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -89,7 +90,7 @@ func TestLocalAssetMiddlewareRangeAndTraversal(t *testing.T) {
 
 func TestFormatPathForRex(t *testing.T) {
 	reg := NewRootRegistry()
-	fsSvc := NewFileService(reg, nil, nil, nil)
+	fsSvc := NewFileService(reg, nil, nil, nil, nil)
 	tmpRoot := t.TempDir()
 	subFile := filepath.Join(tmpRoot, "src", "app.tsx")
 	spaceFile := filepath.Join(tmpRoot, "docs", "my spec.md")
@@ -149,7 +150,7 @@ func TestFileURIRoundTrip(t *testing.T) {
 
 	reg := NewRootRegistry()
 	reg.RegisterRoot(tmpRoot)
-	fsSvc := NewFileService(reg, nil, nil, nil)
+	fsSvc := NewFileService(reg, nil, nil, nil, nil)
 
 	localURL, ok := reg.ResolveLocalURL(htmlFile)
 	if !ok {
@@ -300,13 +301,13 @@ func TestParseRemoteListDir(t *testing.T) {
 		]
 	}`)
 
-	// Hidden entries excluded
-	entries, err := parseRemoteListDir(raw, "/home/user/project", false)
+	// Excluded system files (.git, .DS_Store) are always hidden; dotfiles (.env) stay visible
+	entries, err := parseRemoteListDir(raw, "/home/user/project", false, defaultExcludedFiles())
 	if err != nil {
 		t.Fatalf("parseRemoteListDir failed: %v", err)
 	}
-	if len(entries) != 4 {
-		t.Fatalf("expected 4 visible entries, got %d: %+v", len(entries), entries)
+	if len(entries) != 6 {
+		t.Fatalf("expected 6 visible entries (excluding .git), got %d: %+v", len(entries), entries)
 	}
 	// Directories first, case-insensitive alphabetical
 	wantOrder := []struct {
@@ -315,26 +316,37 @@ func TestParseRemoteListDir(t *testing.T) {
 		path  string
 	}{
 		{"assets", true, "/home/user/project/assets"},
+		{"node_modules", true, "/home/user/project/node_modules"},
 		{"src", true, "/home/user/project/src"},
+		{".env", false, "/home/user/project/.env"},
 		{"app.go", false, "/home/user/project/app.go"},
 		{"README.md", false, "/home/user/project/README.md"},
 	}
 	for i, w := range wantOrder {
-		if entries[i].Name != w.name || entries[i].IsDir != w.isDir || entries[i].Path != w.path {
-			t.Fatalf("entry[%d] = %+v, want %+v", i, entries[i], w)
+		if entries[i].Name != w.name || entries[i].IsDir != w.isDir || entries[i].Path != w.path || entries[i].IsIgnored {
+			t.Fatalf("entry[%d] = %+v, want %+v (isIgnored=false)", i, entries[i], w)
 		}
 	}
 
-	// Hidden entries included
-	allEntries, err := parseRemoteListDir(raw, "/home/user/project", true)
+	// Excluded files remain hidden even when showIgnored=true
+	stillExcluded, err := parseRemoteListDir(raw, "/home/user/project", true, defaultExcludedFiles())
 	if err != nil {
-		t.Fatalf("parseRemoteListDir(showHidden=true) failed: %v", err)
+		t.Fatalf("parseRemoteListDir(showIgnored=true) failed: %v", err)
+	}
+	if len(stillExcluded) != 6 {
+		t.Fatalf("expected .git still excluded with showIgnored=true, got %d", len(stillExcluded))
+	}
+
+	// Clearing excludedFiles shows .git
+	allEntries, err := parseRemoteListDir(raw, "/home/user/project", false, []string{})
+	if err != nil {
+		t.Fatalf("parseRemoteListDir(empty excluded) failed: %v", err)
 	}
 	if len(allEntries) != 7 {
-		t.Fatalf("expected 7 entries with showHidden=true, got %d", len(allEntries))
+		t.Fatalf("expected 7 entries with empty excludedFiles, got %d", len(allEntries))
 	}
-	if !allEntries[0].IsDir || allEntries[0].Name != ".git" || !allEntries[0].IsHidden {
-		t.Fatalf("expected .git first when showHidden=true, got %+v", allEntries[0])
+	if !allEntries[0].IsDir || allEntries[0].Name != ".git" {
+		t.Fatalf("expected .git first when excludedFiles is empty, got %+v", allEntries[0])
 	}
 }
 
@@ -415,7 +427,7 @@ func TestRemoteAssetMiddlewareSecurityAndServing(t *testing.T) {
 	}
 
 	// 6. ResolveLocalURLToFileURI & ResolveNavigationTarget round-trip for rex://
-	fsSvc := NewFileService(reg, nil, rexSvc, cache)
+	fsSvc := NewFileService(reg, nil, rexSvc, cache, nil)
 	display := fsSvc.ResolveLocalURLToFileURI(okURL + "#top")
 	if display != "rex://devbox/home/user/site/page.html#top" {
 		t.Fatalf("unexpected rex:// display URI: %q", display)
@@ -738,5 +750,357 @@ func TestShouldRegisterURLSchemeForExe(t *testing.T) {
 		if shouldRegisterURLSchemeForExe(skip) {
 			t.Fatalf("expected %q to be skipped for URL scheme registration", skip)
 		}
+	}
+}
+
+func TestNewRexServiceInitialConnectingState(t *testing.T) {
+	rs := NewRexService(NewRootRegistry(), nil, nil)
+	st := rs.GetState()
+	if !st.Connecting {
+		t.Fatal("expected NewRexService initial state.Connecting to be true")
+	}
+	if st.Connected {
+		t.Fatal("expected NewRexService initial state.Connected to be false")
+	}
+}
+
+func TestApplyRemoteHostResult(t *testing.T) {
+	rs := NewRexService(NewRootRegistry(), nil, nil)
+
+	rs.mu.Lock()
+	rs.refreshGen = 5
+	rs.state.Connecting = false
+	rs.state.Connected = true
+	rs.state.RexFound = true
+	rs.state.Hosts = []RexHost{
+		{ID: "h1", Label: "workstation", Enabled: true, Connecting: true, Connected: false},
+		{ID: "h2", Label: "buildbox", Enabled: true, Connecting: true, Connected: false},
+	}
+	rs.state.Sessions = []RexSession{
+		{Host: "", SessionID: "sess-local", Label: "local"},
+		{Host: "workstation", SessionID: "sess-ws-old", Label: "ws-old"},
+		{Host: "buildbox", SessionID: "sess-build-old", Label: "build-old"},
+	}
+	rs.mu.Unlock()
+
+	// 1. Stale refreshGen must be ignored cleanly.
+	if _, ok := rs.applyRemoteHostResult(4, "workstation", true, "", []RexSession{
+		{Host: "workstation", SessionID: "sess-stale", Label: "stale"},
+	}); ok {
+		t.Fatal("expected stale refreshGen result to be ignored")
+	}
+	if st := rs.GetState(); !st.Hosts[0].Connecting || st.Hosts[0].Connected {
+		t.Fatalf("expected workstation host unchanged after stale gen, got %+v", st.Hosts[0])
+	}
+
+	// 2. Valid update for workstation preserves local & buildbox sessions, clears Connecting, sets Connected, and keeps order.
+	snap, ok := rs.applyRemoteHostResult(5, "workstation", true, "", []RexSession{
+		{Host: "workstation", SessionID: "sess-ws-new", Label: "ws-new"},
+	})
+	if !ok {
+		t.Fatal("expected current refreshGen result for workstation to be applied")
+	}
+	if snap.Hosts[0].Connecting || !snap.Hosts[0].Connected || snap.Hosts[0].Error != "" {
+		t.Fatalf("unexpected workstation host state: %+v", snap.Hosts[0])
+	}
+	if !snap.Hosts[1].Connecting || snap.Hosts[1].Connected {
+		t.Fatalf("expected buildbox host still connecting, got %+v", snap.Hosts[1])
+	}
+	if len(snap.Sessions) != 3 ||
+		snap.Sessions[0].SessionID != "sess-local" ||
+		snap.Sessions[1].SessionID != "sess-ws-new" ||
+		snap.Sessions[2].SessionID != "sess-build-old" {
+		t.Fatalf("unexpected session ordering after workstation update: %+v", snap.Sessions)
+	}
+
+	// 3. Failure update for buildbox clears Connecting, records Error, drops buildbox sessions, and keeps local & workstation.
+	snap2, ok := rs.applyRemoteHostResult(5, "buildbox", false, "Host unreachable", nil)
+	if !ok {
+		t.Fatal("expected failure update for buildbox to be applied")
+	}
+	if snap2.Hosts[1].Connecting || snap2.Hosts[1].Connected || snap2.Hosts[1].Error != "Host unreachable" {
+		t.Fatalf("unexpected buildbox host state after error: %+v", snap2.Hosts[1])
+	}
+	if len(snap2.Sessions) != 2 ||
+		snap2.Sessions[0].SessionID != "sess-local" ||
+		snap2.Sessions[1].SessionID != "sess-ws-new" {
+		t.Fatalf("unexpected sessions after buildbox failure: %+v", snap2.Sessions)
+	}
+
+	// 4. Newly hidden host must be ignored cleanly.
+	rs.mu.Lock()
+	rs.hiddenHosts["workstation"] = struct{}{}
+	rs.mu.Unlock()
+	if _, ok := rs.applyRemoteHostResult(5, "workstation", false, "should ignore", nil); ok {
+		t.Fatal("expected result for newly hidden host to be ignored")
+	}
+	if st := rs.GetState(); !st.Hosts[0].Connected || st.Hosts[0].Error != "" {
+		t.Fatalf("expected hidden workstation host not to be mutated, got %+v", st.Hosts[0])
+	}
+}
+
+func TestIsExcludedFileName(t *testing.T) {
+	defaults := defaultExcludedFiles()
+
+	// Exact & case-insensitive matches
+	for _, name := range []string{".git", ".GIT", ".DS_Store", ".ds_store", "Thumbs.db", "thumbs.db", "THUMBS.DB", "desktop.ini", "Desktop.ini"} {
+		if !isExcludedFileName(name, defaults) {
+			t.Fatalf("expected %q to match defaults %v", name, defaults)
+		}
+	}
+
+	// Dotfiles NOT in defaults must not match
+	for _, name := range []string{".gitignore", ".github", ".env", ".env.local", ".prettierrc", "main.go"} {
+		if isExcludedFileName(name, defaults) {
+			t.Fatalf("did not expect %q to match defaults %v", name, defaults)
+		}
+	}
+
+	// Glob patterns (case-insensitive) and invalid pattern safety
+	globs := []string{"*.pyc", "*.tmp", "[invalid-glob", "build_*"}
+	for _, name := range []string{"module.pyc", "MODULE.PYC", "cache.tmp", "build_42"} {
+		if !isExcludedFileName(name, globs) {
+			t.Fatalf("expected %q to match globs %v", name, globs)
+		}
+	}
+	for _, name := range []string{"module.py", "tmp", "my_build_42"} {
+		if isExcludedFileName(name, globs) {
+			t.Fatalf("did not expect %q to match globs %v", name, globs)
+		}
+	}
+
+	// Empty pattern list excludes nothing
+	if isExcludedFileName(".git", []string{}) {
+		t.Fatal("expected empty pattern list not to exclude .git")
+	}
+}
+
+func TestSettingsExcludedFilesDefaultVsExplicitEmpty(t *testing.T) {
+	// 1. Legacy settings.json missing "excludedFiles" falls back to sensible defaults
+	legacyJSON := []byte(`{"theme":"dark","wordWrap":false}`)
+	loadedLegacy, err := unmarshalSettingsJSON(legacyJSON)
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(legacy) failed: %v", err)
+	}
+	wantDef := defaultExcludedFiles()
+	if len(loadedLegacy.ExcludedFiles) != len(wantDef) {
+		t.Fatalf("expected default ExcludedFiles %v, got %v", wantDef, loadedLegacy.ExcludedFiles)
+	}
+	for i := range wantDef {
+		if loadedLegacy.ExcludedFiles[i] != wantDef[i] {
+			t.Fatalf("ExcludedFiles[%d] = %q, want %q", i, loadedLegacy.ExcludedFiles[i], wantDef[i])
+		}
+	}
+
+	// 2. Explicit empty array [] must stay empty
+	emptyJSON := []byte(`{"theme":"dark","excludedFiles":[]}`)
+	loadedEmpty, err := unmarshalSettingsJSON(emptyJSON)
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(empty) failed: %v", err)
+	}
+	if loadedEmpty.ExcludedFiles == nil || len(loadedEmpty.ExcludedFiles) != 0 {
+		t.Fatalf("expected explicit empty ExcludedFiles [], got %#v", loadedEmpty.ExcludedFiles)
+	}
+
+	// 3. Trimming & case-insensitive deduplication
+	customJSON := []byte(`{"excludedFiles":[" .git ", "", "*.pyc", ".GIT", "Thumbs.db", "thumbs.db"]}`)
+	loadedCustom, err := unmarshalSettingsJSON(customJSON)
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(custom) failed: %v", err)
+	}
+	wantCustom := []string{".git", "*.pyc", "Thumbs.db"}
+	if len(loadedCustom.ExcludedFiles) != len(wantCustom) {
+		t.Fatalf("expected deduplicated ExcludedFiles %v, got %v", wantCustom, loadedCustom.ExcludedFiles)
+	}
+	for i := range wantCustom {
+		if loadedCustom.ExcludedFiles[i] != wantCustom[i] {
+			t.Fatalf("custom ExcludedFiles[%d] = %q, want %q", i, loadedCustom.ExcludedFiles[i], wantCustom[i])
+		}
+	}
+}
+
+func TestListDirGitIgnoreAndDotfiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available in PATH")
+	}
+
+	tmpDir := t.TempDir()
+	cmd := exec.Command("git", "-C", tmpDir, "init", "-q")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, string(out))
+	}
+
+	mustMkdir := func(rel string) {
+		if err := os.MkdirAll(filepath.Join(tmpDir, rel), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite := func(rel, content string) {
+		full := filepath.Join(tmpDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(".gitignore", "game/_captures/\n*.log\n.env.local\n")
+	mustMkdir(filepath.Join(".github", "workflows"))
+	mustWrite(".env", "FOO=1\n")
+	mustWrite(".env.local", "SECRET=1\n")
+	mustWrite(".DS_Store", "junk")
+	mustWrite(filepath.Join("game", "_captures", "shot.png"), "png")
+	mustWrite(filepath.Join("game", "main.go"), "package main\n")
+	mustWrite("debug.log", "trace\n")
+
+	settingsSvc := NewSettingsService()
+	fsSvc := NewFileService(NewRootRegistry(), nil, nil, nil, settingsSvc)
+
+	byName := func(entries []FileEntry) map[string]FileEntry {
+		m := make(map[string]FileEntry, len(entries))
+		for _, e := range entries {
+			m[e.Name] = e
+		}
+		return m
+	}
+
+	// 1. Root with showIgnored=false
+	rootHidden, err := fsSvc.ListDir(tmpDir, false)
+	if err != nil {
+		t.Fatalf("ListDir(root, false) failed: %v", err)
+	}
+	rmFalse := byName(rootHidden)
+	for _, wantVisible := range []string{".gitignore", ".github", ".env", "game"} {
+		e, ok := rmFalse[wantVisible]
+		if !ok {
+			t.Fatalf("expected %q to be visible with showIgnored=false; got %+v", wantVisible, rootHidden)
+		}
+		if e.IsIgnored {
+			t.Fatalf("expected %q to have IsIgnored=false, got %+v", wantVisible, e)
+		}
+	}
+	for _, wantAbsent := range []string{".git", ".DS_Store", "debug.log", ".env.local"} {
+		if _, ok := rmFalse[wantAbsent]; ok {
+			t.Fatalf("did not expect %q with showIgnored=false", wantAbsent)
+		}
+	}
+
+	// 2. Root with showIgnored=true
+	rootShown, err := fsSvc.ListDir(tmpDir, true)
+	if err != nil {
+		t.Fatalf("ListDir(root, true) failed: %v", err)
+	}
+	rmTrue := byName(rootShown)
+	// Excluded system files remain hidden even with showIgnored=true
+	for _, wantAlwaysExcluded := range []string{".git", ".DS_Store"} {
+		if _, ok := rmTrue[wantAlwaysExcluded]; ok {
+			t.Fatalf("did not expect excluded file %q even with showIgnored=true", wantAlwaysExcluded)
+		}
+	}
+	// Non-ignored dotfiles remain un-dimmed (IsIgnored == false)
+	for _, wantNormal := range []string{".gitignore", ".github", ".env", "game"} {
+		e, ok := rmTrue[wantNormal]
+		if !ok {
+			t.Fatalf("expected %q with showIgnored=true", wantNormal)
+		}
+		if e.IsIgnored {
+			t.Fatalf("expected %q to have IsIgnored=false, got %+v", wantNormal, e)
+		}
+	}
+	// Git-ignored files appear with IsIgnored == true
+	for _, wantIgnored := range []string{"debug.log", ".env.local"} {
+		e, ok := rmTrue[wantIgnored]
+		if !ok {
+			t.Fatalf("expected git-ignored %q to appear with showIgnored=true", wantIgnored)
+		}
+		if !e.IsIgnored {
+			t.Fatalf("expected %q to have IsIgnored=true, got %+v", wantIgnored, e)
+		}
+	}
+
+	// 3. Subdirectory `game` tests trailing-slash rule `game/_captures/`
+	gameDir := filepath.Join(tmpDir, "game")
+	gameFalse, err := fsSvc.ListDir(gameDir, false)
+	if err != nil {
+		t.Fatalf("ListDir(game, false) failed: %v", err)
+	}
+	gmFalse := byName(gameFalse)
+	if _, ok := gmFalse["main.go"]; !ok {
+		t.Fatalf("expected game/main.go visible, got %+v", gameFalse)
+	}
+	if _, ok := gmFalse["_captures"]; ok {
+		t.Fatalf("expected game/_captures hidden with showIgnored=false, got %+v", gameFalse)
+	}
+
+	gameTrue, err := fsSvc.ListDir(gameDir, true)
+	if err != nil {
+		t.Fatalf("ListDir(game, true) failed: %v", err)
+	}
+	gmTrue := byName(gameTrue)
+	capEntry, ok := gmTrue["_captures"]
+	if !ok {
+		t.Fatalf("expected game/_captures shown with showIgnored=true, got %+v", gameTrue)
+	}
+	if !capEntry.IsDir || !capEntry.IsIgnored {
+		t.Fatalf("expected game/_captures to be IsDir=true, IsIgnored=true, got %+v", capEntry)
+	}
+
+	// 4. Quick Open SearchFiles respects .gitignore and ExcludedFiles
+	searchFalse, err := fsSvc.SearchFiles([]string{tmpDir}, "", false, 60)
+	if err != nil {
+		t.Fatalf("SearchFiles(false) failed: %v", err)
+	}
+	sfMap := make(map[string]bool)
+	for _, item := range searchFalse {
+		sfMap[item.RelPath] = true
+	}
+	for _, want := range []string{".gitignore", ".env", "game/main.go"} {
+		if !sfMap[want] {
+			t.Fatalf("expected SearchFiles(false) to include %q, got %v", want, sfMap)
+		}
+	}
+	for _, forbid := range []string{".DS_Store", "debug.log", ".env.local", "game/_captures/shot.png"} {
+		if sfMap[forbid] {
+			t.Fatalf("expected SearchFiles(false) to exclude %q, got %v", forbid, sfMap)
+		}
+	}
+
+	searchTrue, err := fsSvc.SearchFiles([]string{tmpDir}, "", true, 60)
+	if err != nil {
+		t.Fatalf("SearchFiles(true) failed: %v", err)
+	}
+	stMap := make(map[string]bool)
+	for _, item := range searchTrue {
+		stMap[item.RelPath] = true
+	}
+	for _, want := range []string{"debug.log", ".env.local", "game/_captures/shot.png"} {
+		if !stMap[want] {
+			t.Fatalf("expected SearchFiles(true) to include git-ignored %q, got %v", want, stMap)
+		}
+	}
+	if stMap[".DS_Store"] {
+		t.Fatalf("expected SearchFiles(true) to still exclude .DS_Store, got %v", stMap)
+	}
+
+	// 5. Removing .DS_Store from ExcludedFiles makes .DS_Store appear
+	settingsSvc.mu.Lock()
+	settingsSvc.settings.ExcludedFiles = []string{".git", "Thumbs.db", "desktop.ini"}
+	settingsSvc.mu.Unlock()
+
+	rootAfterExcludeChange, err := fsSvc.ListDir(tmpDir, false)
+	if err != nil {
+		t.Fatalf("ListDir after removing .DS_Store failed: %v", err)
+	}
+	rmAfter := byName(rootAfterExcludeChange)
+	dsEntry, ok := rmAfter[".DS_Store"]
+	if !ok {
+		t.Fatalf("expected .DS_Store to appear after removing it from ExcludedFiles, got %+v", rootAfterExcludeChange)
+	}
+	if dsEntry.IsIgnored {
+		t.Fatalf("expected .DS_Store to have IsIgnored=false, got %+v", dsEntry)
+	}
+	if _, ok := rmAfter[".git"]; ok {
+		t.Fatal("expected .git to remain excluded")
 	}
 }
