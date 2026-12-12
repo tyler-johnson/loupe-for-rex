@@ -206,6 +206,32 @@ function Get-LocalRexAppClientId {
     return $fallbackId
 }
 
+function Get-LocalRexAppClientIds {
+    $raw = & rex --autostart=false client ls --json 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $raw) {
+        return @()
+    }
+    try {
+        $parsed = ($raw -join "`n") | ConvertFrom-Json
+    } catch {
+        return @()
+    }
+    $clients = Get-JsonProp -Obj $parsed -Name "clients"
+    if ($null -eq $clients) { return @() }
+    $out = @()
+    foreach ($c in @($clients)) {
+        if ($null -eq $c) { continue }
+        $info = Get-JsonProp -Obj $c -Name "info"
+        $kind = [string](Get-JsonProp -Obj $info -Name "kind")
+        if ([string]::IsNullOrWhiteSpace($kind)) { $kind = [string](Get-JsonProp -Obj $c -Name "kind") }
+        if ($kind -ne "app") { continue }
+        $cid = [string](Get-JsonProp -Obj $c -Name "client_id")
+        if ([string]::IsNullOrWhiteSpace($cid)) { $cid = [string](Get-JsonProp -Obj $c -Name "id") }
+        if (-not [string]::IsNullOrWhiteSpace($cid)) { $out += $cid }
+    }
+    return @($out)
+}
+
 function Get-RexVisibleWindowHandles {
     $procs = @(Get-Process -Name "rexapp" -ErrorAction SilentlyContinue)
     if ($procs.Count -eq 0) {
@@ -254,8 +280,9 @@ if ([string]::IsNullOrWhiteSpace($clientId)) {
     }
 }
 
-# 3. Snapshot existing rexapp top-level visible window HWNDs
+# 3. Snapshot existing rexapp top-level visible window HWNDs and client IDs
 $beforeHwnds = @(Get-RexVisibleWindowHandles)
+$beforeClientIds = @(Get-LocalRexAppClientIds)
 
 # 4. Create isolated Rex session
 Write-Host ("Creating isolated Rex session '{0}' in '{1}'..." -f $SessionLabel, $WorkDir) -ForegroundColor Cyan
@@ -307,18 +334,28 @@ $newRexPtr = New-Object System.IntPtr -ArgumentList ([int64]$newRexHwnd)
 [LoupePromoWin.Native]::ShowWindow($newRexPtr, $SW_RESTORE) | Out-Null
 [LoupePromoWin.Native]::BringWindowToTop($newRexPtr) | Out-Null
 [LoupePromoWin.Native]::SetForegroundWindow($newRexPtr) | Out-Null
-Start-Sleep -Milliseconds 200
+Start-Sleep -Milliseconds 300
 
-& rex -C $clientId do session.select ("session_id=" + $sessionId) | Out-Null
+# If the new Rex window registered its own client_id, target that new client instead of the original window!
+$targetClientId = $clientId
+$afterClientIds = @(Get-LocalRexAppClientIds)
+foreach ($cid in $afterClientIds) {
+    if ($beforeClientIds -notcontains $cid) {
+        $targetClientId = $cid
+        break
+    }
+}
+
+& rex -C $targetClientId do session.select ("session_id=" + $sessionId) | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    Write-Warning ("rex -C {0} do session.select returned exit code {1}." -f $clientId, $LASTEXITCODE)
+    Write-Warning ("rex -C {0} do session.select returned exit code {1}." -f $targetClientId, $LASTEXITCODE)
 }
 
 if (-not $KeepSidebar) {
     Start-Sleep -Milliseconds 150
-    & rex -C $clientId do client.sidebar.toggle | Out-Null
+    & rex -C $targetClientId do client.sidebar.toggle | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning ("rex -C {0} do client.sidebar.toggle returned exit code {1}." -f $clientId, $LASTEXITCODE)
+        Write-Warning ("rex -C {0} do client.sidebar.toggle returned exit code {1}." -f $targetClientId, $LASTEXITCODE)
     }
 }
 
