@@ -47,7 +47,6 @@
         <a href="#features">Features</a>
         <a href="#workflow">Rex Workflow</a>
         <a href="#screenshots">Screenshots</a>
-        <a href="#themes">Themes</a>
         <a href="#cli">Agent CLI</a>
       </nav>
 
@@ -620,178 +619,12 @@
                 <span>Toggle Sidebar</span>
                 <span class="kbd-pair"><kbd>Ctrl+B</kbd><kbd>⌘B</kbd></span>
               </div>
+              <div class="shortcut-row">
+                <span>9 Built-In Themes &amp; Settings</span>
+                <span class="kbd-pair"><kbd>Ctrl+,</kbd><kbd>⌘,</kbd></span>
+              </div>
             </div>
           </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Live Theme Switcher Section -->
-    <section class="section section-themes" id="themes">
-      <div class="container">
-        <div class="section-header reveal">
-          <span class="section-kicker">Carded Modern Shell</span>
-          <h2 class="section-title">9 Built-In Themes.<br />Try them live right here.</h2>
-          <p class="section-subtitle">
-            Every surface, card hairline, syntax highlight, and active accent adapts cleanly across
-            dark, light, and system palettes. Click any swatch to re-theme the preview.
-          </p>
-        </div>
-
-        <div class="theme-studio reveal">
-          <!-- Swatch Picker -->
-          <div class="theme-picker" role="radiogroup" aria-label="Choose a Loupe for Rex theme">
-            <button type="button" class="theme-pill active" data-theme-select="dark" role="radio" aria-checked="true">
-              <span class="swatches">
-                <i style="background:#0f1115"></i>
-                <i style="background:#161920"></i>
-                <i style="background:#5b8af5"></i>
-              </span>
-              <span class="theme-pill-name">Obsidian Dark</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="light" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#ffffff"></i>
-                <i style="background:#f3f5f8"></i>
-                <i style="background:#3b6ae0"></i>
-              </span>
-              <span class="theme-pill-name">Daylight Light</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="catppuccin-mocha" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#1e1e2e"></i>
-                <i style="background:#181825"></i>
-                <i style="background:#cba6f7"></i>
-              </span>
-              <span class="theme-pill-name">Catppuccin Mocha</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="tokyo-night" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#1a1b26"></i>
-                <i style="background:#16161e"></i>
-                <i style="background:#7aa2f7"></i>
-              </span>
-              <span class="theme-pill-name">Tokyo Night</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="nord" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#2e3440"></i>
-                <i style="background:#272c36"></i>
-                <i style="background:#88c0d0"></i>
-              </span>
-              <span class="theme-pill-name">Nord</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="gruvbox-dark" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#1d2021"></i>
-                <i style="background:#282828"></i>
-                <i style="background:#fabd2f"></i>
-              </span>
-              <span class="theme-pill-name">Gruvbox Dark</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="rose-pine" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#191724"></i>
-                <i style="background:#1f1d2e"></i>
-                <i style="background:#ebbcba"></i>
-              </span>
-              <span class="theme-pill-name">Rosé Pine</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="solarized-light" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#fdf6e3"></i>
-                <i style="background:#eee8d5"></i>
-                <i style="background:#268bd2"></i>
-              </span>
-              <span class="theme-pill-name">Solarized Light</span>
-            </button>
-            <button type="button" class="theme-pill" data-theme-select="system" role="radio" aria-checked="false">
-              <span class="swatches">
-                <i style="background:#0f1115"></i>
-                <i style="background:#f6f7f9"></i>
-                <i style="background:#5b8af5"></i>
-              </span>
-              <span class="theme-pill-name">System Auto</span>
-            </button>
-          </div>
-
-          <!-- Live Re-Themed Mini Loupe Preview -->
-          <div class="live-loupe-window" id="live-loupe-preview" data-loupe-theme="dark">
-            <div class="ll-titlebar">
-              <div class="ll-title-brand">
-                <img src="assets/icon.png" alt="" width="16" height="16" />
-                <span>Loupe for Rex</span>
-                <span class="ll-pill" id="ll-theme-badge">Obsidian Dark</span>
-              </div>
-              <div class="ll-search">Quick Open (Ctrl+P / ⌘P)</div>
-              <div class="ll-controls" aria-hidden="true">
-                <span></span><span></span><span></span>
-              </div>
-            </div>
-
-            <div class="ll-shell">
-              <aside class="ll-sidebar">
-                <div class="ll-section-label">REX WORKSPACES</div>
-                <div class="ll-folder">▾ api-gateway <span class="ll-tag">local</span></div>
-                <div class="ll-file ll-file-active">
-                  <span class="ll-ext">MD</span> DEPLOY_PLAN.md
-                </div>
-                <div class="ll-file">
-                  <span class="ll-ext">GO</span> middleware.go
-                </div>
-                <div class="ll-file">
-                  <span class="ll-ext">HT</span> trace-flamegraph.html
-                </div>
-                <div class="ll-folder" style="margin-top:10px">▾ gpu-node <span class="ll-tag">remote</span></div>
-                <div class="ll-file">
-                  <span class="ll-ext">PY</span> eval_suite.py
-                </div>
-              </aside>
-
-              <div class="ll-card">
-                <div class="ll-tabbar">
-                  <div class="ll-tab ll-tab-active">DEPLOY_PLAN.md</div>
-                  <div class="ll-tab">middleware.go</div>
-                  <div class="ll-tab">trace-flamegraph.html</div>
-                  <div class="ll-modes">
-                    <span>Preview</span>
-                    <span class="ll-mode-active">Split</span>
-                    <span>Source</span>
-                  </div>
-                </div>
-
-                <div class="ll-panes">
-                  <div class="ll-code">
-                    <div class="ll-line"><span>1</span><code># Zero-Downtime Rollout</code></div>
-                    <div class="ll-line"><span>2</span><code></code></div>
-                    <div class="ll-line ll-line-active"><span>3</span><code>- [x] Verify WebView2 &amp; WKWebView builds</code></div>
-                    <div class="ll-line"><span>4</span><code>- [x] Stream remote files via `rex open`</code></div>
-                    <div class="ll-line"><span>5</span><code>- [ ] Promote canary to 100%</code></div>
-                    <div class="ll-line"><span>6</span><code></code></div>
-                    <div class="ll-line"><span>7</span><code>```bash</code></div>
-                    <div class="ll-line"><span>8</span><code>rex open "loupe://open?block=$REX_BLOCK&amp;path=DEPLOY_PLAN.md"</code></div>
-                    <div class="ll-line"><span>9</span><code>```</code></div>
-                  </div>
-                  <div class="ll-markdown">
-                    <h4>Zero-Downtime Rollout</h4>
-                    <ul>
-                      <li><span class="ll-check done">✓</span> Verify WebView2 &amp; WKWebView builds</li>
-                      <li><span class="ll-check done">✓</span> Stream remote files via <code>rex open</code></li>
-                      <li><span class="ll-check"></span> Promote canary to 100%</li>
-                    </ul>
-                    <div class="ll-callout">
-                      <strong>Live Theme Engine:</strong> Carded shell tokens, borders, selection highlights, and CodeMirror gutters stay crisp in every palette.
-                    </div>
-                  </div>
-                </div>
-
-                <div class="ll-status">
-                  <span>UTF-8 · Markdown · Line 3, Col 42</span>
-                  <span>Send to Rex ready · ⌘, Settings</span>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </section>
