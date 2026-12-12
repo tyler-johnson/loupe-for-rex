@@ -25,7 +25,7 @@ param(
     [string]$Prompt = "Give a concise 3-bullet overview of how the Go backend works, referencing the key files.",
     [string]$ExePath = "",
     [switch]$SkipClaude,
-    [switch]$KeepSidebar
+    [switch]$HideSidebar
 )
 
 Set-StrictMode -Version Latest
@@ -336,14 +336,21 @@ $newRexPtr = New-Object System.IntPtr -ArgumentList ([int64]$newRexHwnd)
 [LoupePromoWin.Native]::SetForegroundWindow($newRexPtr) | Out-Null
 Start-Sleep -Milliseconds 300
 
-# If the new Rex window registered its own client_id, target that new client instead of the original window!
+# Poll briefly for the new Rex window to register its own client_id (falls back to original clientId).
 $targetClientId = $clientId
-$afterClientIds = @(Get-LocalRexAppClientIds)
-foreach ($cid in $afterClientIds) {
-    if ($beforeClientIds -notcontains $cid) {
-        $targetClientId = $cid
-        break
+$clientWaitDeadline = (Get-Date).AddSeconds(3)
+while ((Get-Date) -lt $clientWaitDeadline) {
+    $afterClientIds = @(Get-LocalRexAppClientIds)
+    $foundNew = $false
+    foreach ($cid in $afterClientIds) {
+        if ($beforeClientIds -notcontains $cid) {
+            $targetClientId = $cid
+            $foundNew = $true
+            break
+        }
     }
+    if ($foundNew) { break }
+    Start-Sleep -Milliseconds 150
 }
 
 & rex -C $targetClientId do session.select ("session_id=" + $sessionId) | Out-Null
@@ -351,7 +358,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Warning ("rex -C {0} do session.select returned exit code {1}." -f $targetClientId, $LASTEXITCODE)
 }
 
-if (-not $KeepSidebar) {
+if ($HideSidebar) {
     Start-Sleep -Milliseconds 150
     & rex -C $targetClientId do client.sidebar.toggle | Out-Null
     if ($LASTEXITCODE -ne 0) {

@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
+import type { Options as SanitizeSchema } from "rehype-sanitize";
 import rehypeHighlight from "rehype-highlight";
 import {
   AlertTriangle,
@@ -96,6 +99,139 @@ const CALLOUT_STYLES: Record<
   },
 };
 
+const GITHUB_SANITIZE_SCHEMA: SanitizeSchema = {
+  ...defaultSchema,
+  strip: Array.from(
+    new Set([
+      ...(defaultSchema.strip ?? []),
+      "script",
+      "style",
+      "iframe",
+      "object",
+      "embed",
+      "form",
+      "noscript",
+      "template",
+      "textarea",
+      "title",
+    ])
+  ),
+  tagNames: Array.from(
+    new Set([
+      ...(defaultSchema.tagNames ?? []),
+      "details",
+      "summary",
+      "kbd",
+      "picture",
+      "source",
+      "mark",
+      "abbr",
+      "figure",
+      "figcaption",
+      "sub",
+      "sup",
+      "ins",
+      "del",
+      "div",
+      "span",
+      "p",
+      "table",
+      "thead",
+      "tbody",
+      "tfoot",
+      "tr",
+      "th",
+      "td",
+      "img",
+      "a",
+      "br",
+      "hr",
+      "small",
+      "u",
+      "caption",
+      "colgroup",
+      "col",
+    ])
+  ),
+  attributes: {
+    ...defaultSchema.attributes,
+    code: [["className", /^language-./, /^lang-./, "no-highlight", "nohighlight"]],
+    img: [
+      ...(defaultSchema.attributes?.img ?? []),
+      "srcSet",
+      "sizes",
+      "loading",
+      "decoding",
+      "align",
+      "width",
+      "height",
+    ],
+    source: ["srcSet", "media", "type", "sizes"],
+    details: ["open"],
+    td: ["align", "vAlign", "width", "height", "colSpan", "rowSpan"],
+    th: ["align", "vAlign", "width", "height", "colSpan", "rowSpan", "scope"],
+    table: [...(defaultSchema.attributes?.table ?? []), "align", "width", "height"],
+    tr: ["align", "vAlign"],
+    p: ["align"],
+    div: [...(defaultSchema.attributes?.div ?? []), "align"],
+    h1: ["align"],
+    h2: [...(defaultSchema.attributes?.h2 ?? []), "align"],
+    h3: ["align"],
+    h4: ["align"],
+    h5: ["align"],
+    h6: ["align"],
+    "*": Array.from(
+      new Set([
+        ...(defaultSchema.attributes?.["*"] ?? []),
+        "align",
+        "title",
+        "alt",
+        "id",
+        "dir",
+        "width",
+        "height",
+        "open",
+        "colSpan",
+        "rowSpan",
+      ])
+    ),
+  },
+  protocols: {
+    ...defaultSchema.protocols,
+    href: ["http", "https", "irc", "ircs", "mailto", "xmpp"],
+    src: ["http", "https"],
+    cite: ["http", "https"],
+    longDesc: ["http", "https"],
+  },
+};
+
+const REMARK_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [remarkGfm];
+const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
+  rehypeRaw,
+  [rehypeSanitize, GITHUB_SANITIZE_SCHEMA],
+  rehypeHighlight,
+];
+
+const UNSAFE_URI_PROTOCOL_RE = /^\s*(?:javascript|vbscript|data):/i;
+
+function isSafeMediaUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || UNSAFE_URI_PROTOCOL_RE.test(trimmed)) return false;
+  const colon = trimmed.indexOf(":");
+  const slash = trimmed.indexOf("/");
+  const question = trimmed.indexOf("?");
+  const hash = trimmed.indexOf("#");
+  if (
+    colon === -1 ||
+    (slash !== -1 && colon > slash) ||
+    (question !== -1 && colon > question) ||
+    (hash !== -1 && colon > hash)
+  ) {
+    return true;
+  }
+  return /^https?:/i.test(trimmed);
+}
+
 function resolveRelativeAssetUrl(baseFileUrl: string, rawSrc?: string): string | undefined {
   if (!rawSrc) return rawSrc;
   if (/^(https?:|data:|blob:|\/__local__\/|\/__remote__\/)/i.test(rawSrc)) {
@@ -111,6 +247,34 @@ function resolveRelativeAssetUrl(baseFileUrl: string, rawSrc?: string): string |
   }
 }
 
+function resolveRelativeSrcSet(baseFileUrl: string, rawSrcSet?: string): string | undefined {
+  if (!rawSrcSet) return rawSrcSet;
+  const entries = rawSrcSet
+    .split(/,\s+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const spaceIdx = entry.search(/\s/);
+      const rawUrl = spaceIdx === -1 ? entry : entry.slice(0, spaceIdx);
+      const descriptor = spaceIdx === -1 ? "" : entry.slice(spaceIdx).trim();
+      if (!isSafeMediaUrl(rawUrl)) {
+        return "";
+      }
+      const resolved = resolveRelativeAssetUrl(baseFileUrl, rawUrl) ?? rawUrl;
+      return descriptor ? `${resolved} ${descriptor}` : resolved;
+    })
+    .filter(Boolean);
+  return entries.length > 0 ? entries.join(", ") : undefined;
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function extractText(node: React.ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (Array.isArray(node)) return node.map(extractText).join("");
@@ -120,7 +284,11 @@ function extractText(node: React.ReactNode): string {
   return "";
 }
 
-function CodeBlock({ children, ...rest }: React.HTMLAttributes<HTMLPreElement>) {
+function CodeBlock({
+  node: _node,
+  children,
+  ...rest
+}: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -224,13 +392,43 @@ export function MarkdownViewer({
     () => ({
       pre: CodeBlock,
       blockquote: CalloutBlockquote,
-      a: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+      a: ({
+        node: _node,
+        href,
+        children,
+        ...props
+      }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => (
         <a
           {...props}
           href={href}
           onClick={(e) => {
             if (!href) return;
             if (href.startsWith("#")) {
+              e.preventDefault();
+              const targetId = safeDecodeURIComponent(href.slice(1)).trim();
+              if (!targetId) return;
+              const article = previewArticleRef.current;
+              if (!article) return;
+              const directMatch =
+                document.getElementById(targetId) ??
+                document.getElementById(`user-content-${targetId}`);
+              if (directMatch && article.contains(directMatch)) {
+                directMatch.scrollIntoView({ behavior: "smooth", block: "start" });
+                return;
+              }
+              const targetSlug = targetId.toLowerCase();
+              const headings = article.querySelectorAll("h1, h2, h3, h4, h5, h6");
+              for (const heading of headings) {
+                const slug = (heading.textContent ?? "")
+                  .toLowerCase()
+                  .trim()
+                  .replace(/[^\w\s-]/g, "")
+                  .replace(/\s/g, "-");
+                if (slug === targetSlug) {
+                  heading.scrollIntoView({ behavior: "smooth", block: "start" });
+                  return;
+                }
+              }
               return;
             }
             e.preventDefault();
@@ -244,8 +442,31 @@ export function MarkdownViewer({
           {children}
         </a>
       ),
-      img: ({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) => (
-        <img {...props} src={resolveRelativeAssetUrl(localUrl, src)} alt={alt || ""} />
+      img: ({
+        node: _node,
+        src,
+        srcSet,
+        alt,
+        ...props
+      }: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) => (
+        <img
+          {...props}
+          src={resolveRelativeAssetUrl(localUrl, src)}
+          srcSet={resolveRelativeSrcSet(localUrl, srcSet)}
+          alt={alt ?? ""}
+        />
+      ),
+      source: ({
+        node: _node,
+        src,
+        srcSet,
+        ...props
+      }: React.SourceHTMLAttributes<HTMLSourceElement> & { node?: unknown }) => (
+        <source
+          {...props}
+          src={resolveRelativeAssetUrl(localUrl, src)}
+          srcSet={resolveRelativeSrcSet(localUrl, srcSet)}
+        />
       ),
     }),
     [localUrl, onOpenExternalLink, onOpenRelativeLink]
@@ -407,8 +628,8 @@ export function MarkdownViewer({
         style={{ fontSize: `${settings.markdownFontSize}px` }}
       >
         <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeHighlight]}
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
           components={components}
         >
           {content}

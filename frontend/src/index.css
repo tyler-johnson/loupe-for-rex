@@ -391,6 +391,11 @@
   margin: 0.25em 0;
 }
 
+.loupe-markdown ul.contains-task-list {
+  list-style-type: none;
+  padding-left: 0.4em;
+}
+
 .loupe-markdown li input[type="checkbox"] {
   margin-right: 0.5em;
   accent-color: var(--accent);
@@ -467,10 +472,14 @@
 }
 
 .loupe-markdown table {
-  width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
   margin: 1em 0;
   font-size: 14px;
+}
+
+.loupe-markdown table:not([width]) {
+  width: 100%;
 }
 
 .loupe-markdown th,
@@ -490,16 +499,185 @@
   background: var(--bg-panel);
 }
 
+.loupe-markdown [align="center"],
+.loupe-markdown th[align="center"],
+.loupe-markdown td[align="center"] {
+  text-align: center;
+}
+
+.loupe-markdown [align="right"],
+.loupe-markdown th[align="right"],
+.loupe-markdown td[align="right"] {
+  text-align: right;
+}
+
+.loupe-markdown [align="left"],
+.loupe-markdown th[align="left"],
+.loupe-markdown td[align="left"] {
+  text-align: left;
+}
+
+.loupe-markdown table[align="center"] {
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.loupe-markdown [align="center"] > h1:first-of-type {
+  margin-top: 0.5em;
+}
+
 .loupe-markdown hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
   margin: 1.5em 0;
 }
 
-.loupe-markdown img {
+.loupe-markdown picture {
+  display: inline-block;
   max-width: 100%;
+  vertical-align: middle;
+}
+
+.loupe-markdown img {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle);
+}
+
+.loupe-markdown img:not([height]) {
+  height: auto;
+}
+
+.loupe-markdown img[align="left"] {
+  float: left;
+  margin: 0 1em 0.5em 0;
+}
+
+.loupe-markdown img[align="right"] {
+  float: right;
+  margin: 0 0 0.5em 1em;
+}
+
+.loupe-markdown img[align="center"] {
+  display: block;
+  margin: 0.75em auto;
+}
+
+.loupe-markdown a:has(> img),
+.loupe-markdown a:has(> picture) {
+  display: inline-block;
+  vertical-align: middle;
+  border-bottom: none;
+  line-height: 0;
+}
+
+.loupe-markdown a:has(> img):hover,
+.loupe-markdown a:has(> picture):hover {
+  border-bottom-color: transparent;
+}
+
+.loupe-markdown p a > img,
+.loupe-markdown [align="center"] a > img,
+.loupe-markdown [align="center"] p > img {
+  margin: 2px;
+}
+
+.loupe-markdown img[src*="img.shields.io"],
+.loupe-markdown img[src*="badgen.net"],
+.loupe-markdown img[src*="badges."] {
+  border-radius: 3px;
+  border: none;
+}
+
+.loupe-markdown details {
+  margin: 1em 0;
+  padding: 0.6em 0.95em;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+}
+
+.loupe-markdown details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-heading);
+  user-select: none;
+}
+
+.loupe-markdown details[open] > summary {
+  margin-bottom: 0.6em;
+  padding-bottom: 0.45em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.loupe-markdown details > :last-child {
+  margin-bottom: 0;
+}
+
+.loupe-markdown kbd {
+  display: inline-block;
+  padding: 0.14em 0.42em;
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  line-height: 1.25;
+  color: var(--text-heading);
+  vertical-align: middle;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  box-shadow: inset 0 -1px 0 var(--border-strong);
+}
+
+.loupe-markdown sub,
+.loupe-markdown sup {
+  font-size: 0.78em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.loupe-markdown sup {
+  top: -0.45em;
+}
+
+.loupe-markdown sub {
+  bottom: -0.2em;
+}
+
+.loupe-markdown mark {
+  background: var(--accent-soft);
+  color: var(--text-heading);
+  padding: 0.08em 0.28em;
+  border-radius: 3px;
+}
+
+.loupe-markdown abbr[title] {
+  text-decoration: underline dotted var(--text-muted);
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+.loupe-markdown del {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.loupe-markdown ins {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.loupe-markdown figure {
+  margin: 1.25em 0;
+  text-align: center;
+}
+
+.loupe-markdown figcaption {
+  margin-top: 0.45em;
+  font-size: 0.88em;
+  color: var(--text-secondary);
 }
 
 /* CodeMirror theme-aware chrome */
