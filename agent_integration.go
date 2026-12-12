@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -16,8 +17,8 @@ import (
 var embeddedLoupeSkillMD string
 
 const (
-	loupeSessionHookMarker  = "loupe://open?block="
-	loupeSessionHookCommand = `if [ -n "$REX_BLOCK" ]; then printf 'Loupe for Rex (Rex block %s): always format file and line references in replies as clickable loupe://open?block=%s&path=<rel-path> links (add &line=N for lines). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly with: rex open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"; fi`
+	loupeSessionHookMarker       = "loupe://open?block="
+	loupeSessionHookScriptMarker = "loupe-session-start."
 )
 
 type AgentIntegrationStatus struct {
@@ -125,7 +126,11 @@ func (s *AgentIntegrationService) RemoveClaudeSessionHook() (AgentIntegrationSta
 }
 
 func (s *AgentIntegrationService) GetSnippets() AgentSnippets {
-	return buildAgentSnippets()
+	home, err := s.resolveHomeDir()
+	if err != nil {
+		return buildAgentSnippets("")
+	}
+	return buildAgentSnippets(home)
 }
 
 func agentsSkillPath(homeDir string) string {
@@ -138,6 +143,61 @@ func claudeSkillPath(homeDir string) string {
 
 func claudeSettingsPath(homeDir string) string {
 	return filepath.Join(homeDir, ".claude", "settings.json")
+}
+
+func loupeSessionHookScriptNameForOS(goos string) string {
+	if goos == "windows" {
+		return "loupe-session-start.ps1"
+	}
+	return "loupe-session-start.sh"
+}
+
+func claudeHookScriptPathForOS(homeDir, goos string) string {
+	return filepath.Join(homeDir, ".claude", "hooks", loupeSessionHookScriptNameForOS(goos))
+}
+
+func claudeHookScriptPath(homeDir string) string {
+	return claudeHookScriptPathForOS(homeDir, runtime.GOOS)
+}
+
+func loupeSessionHookCommandForPath(scriptPath, goos string) string {
+	if goos == "windows" {
+		return fmt.Sprintf(`powershell -NoProfile -ExecutionPolicy Bypass -File "%s"`, scriptPath)
+	}
+	return fmt.Sprintf(`sh "%s"`, scriptPath)
+}
+
+func loupeSessionHookCommandForHome(homeDir string) string {
+	return loupeSessionHookCommandForPath(claudeHookScriptPath(homeDir), runtime.GOOS)
+}
+
+func loupeSessionHookScriptContentForOS(goos string) string {
+	if goos == "windows" {
+		return strings.Join([]string{
+			"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
+			"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
+			"$b = $env:REX_BLOCK",
+			`$msg = "Loupe for Rex is active (Rex block $b). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=$b&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly with: rex open ` + "`" + `"loupe://open?block=$b&path=<rel-path>` + "`" + `" (optional &line=N&mode=preview|split|source)."`,
+			"Write-Output $msg",
+		}, "\n") + "\n"
+	}
+	return strings.Join([]string{
+		"#!/bin/sh",
+		"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
+		`[ -n "$REX_BLOCK" ] || exit 0`,
+		`printf 'Loupe for Rex is active (Rex block %s). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=%s&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %%20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly with: rex open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+	}, "\n") + "\n"
+}
+
+func loupeSessionHookScriptContent() string {
+	return loupeSessionHookScriptContentForOS(runtime.GOOS)
+}
+
+func loupeSessionHookScriptPerm() os.FileMode {
+	if runtime.GOOS == "windows" {
+		return 0644
+	}
+	return 0755
 }
 
 func skillMarkdownContent() string {
@@ -177,7 +237,7 @@ func getAgentIntegrationStatusInHome(homeDir string) AgentIntegrationStatus {
 
 	agentsInstalled := fileExists(agentsPath)
 	claudeInstalled := fileExists(claudePath)
-	hookInstalled, hookOutdated := inspectLoupeSessionHookInFile(settingsPath)
+	hookInstalled, hookOutdated := inspectLoupeSessionHookInHome(homeDir)
 
 	return AgentIntegrationStatus{
 		AgentsSkillInstalled: agentsInstalled,
@@ -273,12 +333,12 @@ func atomicWriteFile(targetPath string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-func newLoupeSessionHookEntry() map[string]any {
+func newLoupeSessionHookEntry(command string) map[string]any {
 	return map[string]any{
 		"hooks": []any{
 			map[string]any{
 				"type":    "command",
-				"command": loupeSessionHookCommand,
+				"command": command,
 			},
 		},
 	}
@@ -289,10 +349,10 @@ func isLoupeHookMap(m map[string]any) bool {
 		return false
 	}
 	cmd, ok := m["command"].(string)
-	return ok && strings.Contains(cmd, loupeSessionHookMarker)
+	return ok && (strings.Contains(cmd, loupeSessionHookMarker) || strings.Contains(cmd, loupeSessionHookScriptMarker))
 }
 
-func inspectLoupeSessionHook(root map[string]any) (installed bool, outdated bool) {
+func inspectLoupeSessionHook(root map[string]any, expectedCommand string) (installed bool, outdated bool) {
 	if root == nil {
 		return false, false
 	}
@@ -311,7 +371,7 @@ func inspectLoupeSessionHook(root map[string]any) (installed bool, outdated bool
 		}
 		if isLoupeHookMap(entryMap) {
 			installed = true
-			if cmd, _ := entryMap["command"].(string); cmd != loupeSessionHookCommand {
+			if cmd, _ := entryMap["command"].(string); expectedCommand != "" && cmd != expectedCommand {
 				outdated = true
 			}
 		}
@@ -319,7 +379,7 @@ func inspectLoupeSessionHook(root map[string]any) (installed bool, outdated bool
 			for _, rawHook := range nested {
 				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
 					installed = true
-					if cmd, _ := hookMap["command"].(string); cmd != loupeSessionHookCommand {
+					if cmd, _ := hookMap["command"].(string); expectedCommand != "" && cmd != expectedCommand {
 						outdated = true
 					}
 				}
@@ -330,11 +390,20 @@ func inspectLoupeSessionHook(root map[string]any) (installed bool, outdated bool
 }
 
 func hasLoupeSessionHook(root map[string]any) bool {
-	installed, _ := inspectLoupeSessionHook(root)
+	installed, _ := inspectLoupeSessionHook(root, "")
 	return installed
 }
 
-func inspectLoupeSessionHookInFile(settingsPath string) (installed bool, outdated bool) {
+func isHookScriptOutdatedInHome(homeDir string) bool {
+	raw, err := os.ReadFile(claudeHookScriptPath(homeDir))
+	if err != nil {
+		return true
+	}
+	return normalizeSkillContent(string(raw)) != normalizeSkillContent(loupeSessionHookScriptContent())
+}
+
+func inspectLoupeSessionHookInHome(homeDir string) (installed bool, outdated bool) {
+	settingsPath := claudeSettingsPath(homeDir)
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
 		return false, false
@@ -347,12 +416,14 @@ func inspectLoupeSessionHookInFile(settingsPath string) (installed bool, outdate
 	if err := json.Unmarshal(trimmed, &root); err != nil {
 		return false, false
 	}
-	return inspectLoupeSessionHook(root)
-}
-
-func hasLoupeSessionHookInFile(settingsPath string) bool {
-	installed, _ := inspectLoupeSessionHookInFile(settingsPath)
-	return installed
+	installed, outdated = inspectLoupeSessionHook(root, loupeSessionHookCommandForHome(homeDir))
+	if !installed {
+		return false, false
+	}
+	if !outdated && isHookScriptOutdatedInHome(homeDir) {
+		outdated = true
+	}
+	return installed, outdated
 }
 
 func readJSONObjectFile(path string) (map[string]any, bool, error) {
@@ -389,6 +460,12 @@ func marshalIndentedJSON(v any) ([]byte, error) {
 }
 
 func installClaudeSessionHookInHome(homeDir string) error {
+	scriptPath := claudeHookScriptPath(homeDir)
+	if err := atomicWriteFile(scriptPath, []byte(loupeSessionHookScriptContent()), loupeSessionHookScriptPerm()); err != nil {
+		return err
+	}
+
+	hookCommand := loupeSessionHookCommandForPath(scriptPath, runtime.GOOS)
 	settingsPath := claudeSettingsPath(homeDir)
 	root, _, err := readJSONObjectFile(settingsPath)
 	if err != nil {
@@ -424,20 +501,20 @@ func installClaudeSessionHookInHome(homeDir string) error {
 			continue
 		}
 		if isLoupeHookMap(entryMap) {
-			entryMap["command"] = loupeSessionHookCommand
+			entryMap["command"] = hookCommand
 			updated = true
 		}
 		if nested, ok := entryMap["hooks"].([]any); ok {
 			for _, rawHook := range nested {
 				if hookMap, ok := rawHook.(map[string]any); ok && isLoupeHookMap(hookMap) {
-					hookMap["command"] = loupeSessionHookCommand
+					hookMap["command"] = hookCommand
 					updated = true
 				}
 			}
 		}
 	}
 	if !updated {
-		sessionStart = append(sessionStart, newLoupeSessionHookEntry())
+		sessionStart = append(sessionStart, newLoupeSessionHookEntry(hookCommand))
 	}
 	hooksMap["SessionStart"] = sessionStart
 
@@ -509,30 +586,51 @@ func removeLoupeSessionHook(root map[string]any) bool {
 	return true
 }
 
+func removeManagedHookScriptsInHome(homeDir string) error {
+	for _, goos := range []string{"windows", "unix"} {
+		scriptPath := claudeHookScriptPathForOS(homeDir, goos)
+		if err := os.Remove(scriptPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 func removeClaudeSessionHookInHome(homeDir string) error {
 	settingsPath := claudeSettingsPath(homeDir)
 	root, exists, err := readJSONObjectFile(settingsPath)
 	if err != nil {
 		return err
 	}
-	if !exists {
-		return nil
+	if exists && removeLoupeSessionHook(root) {
+		out, err := marshalIndentedJSON(root)
+		if err != nil {
+			return err
+		}
+		if err := atomicWriteFile(settingsPath, out, 0644); err != nil {
+			return err
+		}
 	}
-	if !removeLoupeSessionHook(root) {
-		return nil
-	}
-	out, err := marshalIndentedJSON(root)
-	if err != nil {
-		return err
-	}
-	return atomicWriteFile(settingsPath, out, 0644)
+	return removeManagedHookScriptsInHome(homeDir)
 }
 
-func buildAgentSnippets() AgentSnippets {
+func exampleHookCommandForSnippet(homeDir, goos string) string {
+	var scriptPath string
+	if strings.TrimSpace(homeDir) != "" {
+		scriptPath = claudeHookScriptPathForOS(homeDir, goos)
+	} else if goos == "windows" {
+		scriptPath = `%USERPROFILE%\.claude\hooks\loupe-session-start.ps1`
+	} else {
+		scriptPath = `$HOME/.claude/hooks/loupe-session-start.sh`
+	}
+	return loupeSessionHookCommandForPath(scriptPath, goos)
+}
+
+func buildAgentSnippets(homeDir string) AgentSnippets {
 	hookObj := map[string]any{
 		"hooks": map[string]any{
 			"SessionStart": []any{
-				newLoupeSessionHookEntry(),
+				newLoupeSessionHookEntry(exampleHookCommandForSnippet(homeDir, runtime.GOOS)),
 			},
 		},
 	}

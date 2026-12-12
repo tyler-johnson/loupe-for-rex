@@ -1554,13 +1554,34 @@ func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
 		t.Fatalf("expected ClaudeHookInstalled=false before install, got %+v", st)
 	}
 
-	// 2. First install adds Loupe's SessionStart hook without clobbering existing settings/hooks.
+	// 2. First install adds Loupe's SessionStart hook & managed script without clobbering existing settings/hooks.
 	st, err := svc.InstallClaudeSessionHook()
 	if err != nil {
 		t.Fatalf("InstallClaudeSessionHook failed: %v", err)
 	}
-	if !st.ClaudeHookInstalled {
-		t.Fatalf("expected ClaudeHookInstalled=true after install, got %+v", st)
+	if !st.ClaudeHookInstalled || st.ClaudeHookOutdated {
+		t.Fatalf("expected ClaudeHookInstalled=true, Outdated=false after install, got %+v", st)
+	}
+
+	scriptPath := claudeHookScriptPath(tmpHome)
+	if !fileExists(scriptPath) {
+		t.Fatalf("expected managed hook script to be created at %s", scriptPath)
+	}
+	scriptBytes, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatalf("failed reading managed hook script: %v", err)
+	}
+	if string(scriptBytes) != loupeSessionHookScriptContent() {
+		t.Fatalf("managed hook script content mismatch:\ngot:\n%s\nwant:\n%s", string(scriptBytes), loupeSessionHookScriptContent())
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(scriptPath)
+		if err != nil {
+			t.Fatalf("stat managed hook script failed: %v", err)
+		}
+		if info.Mode().Perm()&0111 == 0 {
+			t.Fatalf("expected Unix hook script to be executable, got mode %o", info.Mode().Perm())
+		}
 	}
 
 	// 3. Second install must be idempotent (no duplicate Loupe entries).
@@ -1568,8 +1589,8 @@ func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second InstallClaudeSessionHook failed: %v", err)
 	}
-	if !st2.ClaudeHookInstalled {
-		t.Fatalf("expected ClaudeHookInstalled=true after second install, got %+v", st2)
+	if !st2.ClaudeHookInstalled || st2.ClaudeHookOutdated {
+		t.Fatalf("expected ClaudeHookInstalled=true, Outdated=false after second install, got %+v", st2)
 	}
 
 	rawAfterInstall, err := os.ReadFile(settingsPath)
@@ -1595,14 +1616,22 @@ func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
 	if len(sessionStart) != 2 {
 		t.Fatalf("expected exactly 2 SessionStart entries (existing + 1 Loupe), got %d: %s", len(sessionStart), string(rawAfterInstall))
 	}
+	wantCmd := loupeSessionHookCommandForHome(tmpHome)
+	loupeEntry := sessionStart[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if loupeEntry["command"] != wantCmd {
+		t.Fatalf("unexpected SessionStart hook command:\n got: %q\nwant: %q", loupeEntry["command"], wantCmd)
+	}
 
-	// 4. Remove Loupe hook: ONLY Loupe's entry is removed; settings.json, custom keys, PreToolUse & existing SessionStart remain intact.
+	// 4. Remove Loupe hook: ONLY Loupe's entry and managed script are removed; settings.json, custom keys, PreToolUse & existing SessionStart remain intact.
 	stRemoved, err := svc.RemoveClaudeSessionHook()
 	if err != nil {
 		t.Fatalf("RemoveClaudeSessionHook failed: %v", err)
 	}
-	if stRemoved.ClaudeHookInstalled {
-		t.Fatalf("expected ClaudeHookInstalled=false after remove, got %+v", stRemoved)
+	if stRemoved.ClaudeHookInstalled || stRemoved.ClaudeHookOutdated {
+		t.Fatalf("expected ClaudeHookInstalled=false, Outdated=false after remove, got %+v", stRemoved)
+	}
+	if fileExists(scriptPath) {
+		t.Fatalf("expected managed hook script %s to be deleted on remove", scriptPath)
 	}
 
 	rawAfterRemove, err := os.ReadFile(settingsPath)
@@ -1624,14 +1653,14 @@ func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
 	if len(ssAfterRemove) != 1 {
 		t.Fatalf("expected existing SessionStart entry preserved, got %d: %s", len(ssAfterRemove), string(rawAfterRemove))
 	}
-	if strings.Contains(string(rawAfterRemove), loupeSessionHookMarker) {
-		t.Fatalf("expected Loupe hook marker to be removed, still found in:\n%s", string(rawAfterRemove))
+	if strings.Contains(string(rawAfterRemove), loupeSessionHookMarker) || strings.Contains(string(rawAfterRemove), loupeSessionHookScriptMarker) {
+		t.Fatalf("expected Loupe hook markers to be removed, still found in:\n%s", string(rawAfterRemove))
 	}
 	if !strings.Contains(string(rawAfterRemove), "echo existing-session-hook") {
 		t.Fatalf("expected existing SessionStart hook command preserved, got:\n%s", string(rawAfterRemove))
 	}
 
-	// 5. Fresh install when ~/.claude/settings.json does not exist creates it cleanly, and remove keeps the file.
+	// 5. Fresh install when ~/.claude/settings.json does not exist creates it + script cleanly, and remove keeps settings.json while deleting script.
 	freshHome := t.TempDir()
 	freshSvc := newAgentIntegrationServiceWithHome(freshHome)
 	if _, err := freshSvc.InstallClaudeSessionHook(); err != nil {
@@ -1639,6 +1668,9 @@ func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
 	}
 	if !freshSvc.GetStatus().ClaudeHookInstalled {
 		t.Fatal("expected hook installed in fresh home")
+	}
+	if !fileExists(claudeHookScriptPath(freshHome)) {
+		t.Fatal("expected managed hook script in fresh home")
 	}
 	if _, err := freshSvc.RemoveClaudeSessionHook(); err != nil {
 		t.Fatalf("fresh RemoveClaudeSessionHook failed: %v", err)
@@ -1649,10 +1681,14 @@ func TestClaudeSessionHookInstallPreservesExistingSettings(t *testing.T) {
 	if !fileExists(claudeSettingsPath(freshHome)) {
 		t.Fatal("expected settings.json not to be deleted after removing hook")
 	}
+	if fileExists(claudeHookScriptPath(freshHome)) {
+		t.Fatal("expected managed hook script to be deleted after removing hook")
+	}
 }
 
 func TestAgentSnippetsNonEmpty(t *testing.T) {
-	svc := newAgentIntegrationServiceWithHome(t.TempDir())
+	tmpHome := t.TempDir()
+	svc := newAgentIntegrationServiceWithHome(tmpHome)
 	snips := svc.GetSnippets()
 
 	if strings.TrimSpace(snips.SkillMarkdown) == "" || !strings.Contains(snips.SkillMarkdown, "loupe://open") {
@@ -1664,8 +1700,17 @@ func TestAgentSnippetsNonEmpty(t *testing.T) {
 	if strings.TrimSpace(snips.RexOpenExample) == "" || !strings.Contains(snips.RexOpenExample, "loupe://open") {
 		t.Fatalf("unexpected RexOpenExample snippet: %q", snips.RexOpenExample)
 	}
-	if strings.TrimSpace(snips.ClaudeHookJson) == "" || !strings.Contains(snips.ClaudeHookJson, "loupe://open") {
+	if strings.TrimSpace(snips.ClaudeHookJson) == "" || !strings.Contains(snips.ClaudeHookJson, loupeSessionHookScriptMarker) {
 		t.Fatalf("unexpected ClaudeHookJson snippet: %q", snips.ClaudeHookJson)
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(snips.ClaudeHookJson, "powershell") || !strings.Contains(snips.ClaudeHookJson, "loupe-session-start.ps1") {
+			t.Fatalf("expected Windows PowerShell command in ClaudeHookJson:\n%s", snips.ClaudeHookJson)
+		}
+	} else {
+		if !strings.Contains(snips.ClaudeHookJson, "sh ") || !strings.Contains(snips.ClaudeHookJson, "loupe-session-start.sh") {
+			t.Fatalf("expected Unix sh command in ClaudeHookJson:\n%s", snips.ClaudeHookJson)
+		}
 	}
 
 	var hookParsed map[string]any
@@ -1674,6 +1719,168 @@ func TestAgentSnippetsNonEmpty(t *testing.T) {
 	}
 	if !hasLoupeSessionHook(hookParsed) {
 		t.Fatalf("ClaudeHookJson did not satisfy hasLoupeSessionHook:\n%s", snips.ClaudeHookJson)
+	}
+}
+
+func TestClaudeSessionHookScriptLifecycleAndExecution(t *testing.T) {
+	// Use a temp home directory containing a space to verify path quoting works cleanly.
+	tmpHome := filepath.Join(t.TempDir(), "user home")
+	if err := os.MkdirAll(tmpHome, 0755); err != nil {
+		t.Fatal(err)
+	}
+	svc := newAgentIntegrationServiceWithHome(tmpHome)
+	settingsPath := claudeSettingsPath(tmpHome)
+	scriptPath := claudeHookScriptPath(tmpHome)
+
+	// 1. Existing legacy inline POSIX hook is detected as installed + outdated, and migrates cleanly in place.
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacySettings := map[string]any{
+		"model": "claude-sonnet-4-6",
+		"hooks": map[string]any{
+			"SessionStart": []any{
+				map[string]any{
+					"matcher": "startup",
+					"hooks": []any{
+						map[string]any{"type": "command", "command": "echo keep-other-hook"},
+					},
+				},
+				map[string]any{
+					"hooks": []any{
+						map[string]any{
+							"type":    "command",
+							"command": `if [ -n "$REX_BLOCK" ]; then printf 'Loupe for Rex (Rex block %s): loupe://open?block=%s&path=<rel-path>\n' "$REX_BLOCK" "$REX_BLOCK"; fi`,
+						},
+					},
+				},
+			},
+		},
+	}
+	legacyBytes, err := marshalIndentedJSON(legacySettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, legacyBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stLegacy := svc.GetStatus()
+	if !stLegacy.ClaudeHookInstalled || !stLegacy.ClaudeHookOutdated {
+		t.Fatalf("expected legacy inline hook to be detected as Installed=true, Outdated=true, got %+v", stLegacy)
+	}
+
+	stMigrated, err := svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook(migrate) failed: %v", err)
+	}
+	if !stMigrated.ClaudeHookInstalled || stMigrated.ClaudeHookOutdated {
+		t.Fatalf("expected migrated hook Installed=true, Outdated=false, got %+v", stMigrated)
+	}
+	if !fileExists(scriptPath) {
+		t.Fatalf("expected managed script %s to exist after migration", scriptPath)
+	}
+
+	rawMigrated, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsedMigrated map[string]any
+	if err := json.Unmarshal(rawMigrated, &parsedMigrated); err != nil {
+		t.Fatal(err)
+	}
+	ssEntries := parsedMigrated["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ssEntries) != 2 {
+		t.Fatalf("expected 2 SessionStart entries after migration (zero duplicates), got %d:\n%s", len(ssEntries), string(rawMigrated))
+	}
+	migratedCmd := ssEntries[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"].(string)
+	if migratedCmd != loupeSessionHookCommandForHome(tmpHome) {
+		t.Fatalf("migrated command mismatch:\n got: %q\nwant: %q", migratedCmd, loupeSessionHookCommandForHome(tmpHome))
+	}
+
+	// 2. Modifying the managed script on disk marks ClaudeHookOutdated=true; reinstall restores it.
+	if err := os.WriteFile(scriptPath, []byte("# modified stale hook script\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stModified := svc.GetStatus()
+	if !stModified.ClaudeHookInstalled || !stModified.ClaudeHookOutdated {
+		t.Fatalf("expected modified script to trigger Installed=true, Outdated=true, got %+v", stModified)
+	}
+	stRestored, err := svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook(restore modified) failed: %v", err)
+	}
+	if !stRestored.ClaudeHookInstalled || stRestored.ClaudeHookOutdated {
+		t.Fatalf("expected restored script Installed=true, Outdated=false, got %+v", stRestored)
+	}
+	gotScript, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotScript) != loupeSessionHookScriptContent() {
+		t.Fatalf("expected script content restored cleanly, got:\n%s", string(gotScript))
+	}
+
+	// 3. Deleting the managed script while settings.json remains triggers ClaudeHookOutdated=true; reinstall recreates it.
+	if err := os.Remove(scriptPath); err != nil {
+		t.Fatal(err)
+	}
+	stMissingScript := svc.GetStatus()
+	if !stMissingScript.ClaudeHookInstalled || !stMissingScript.ClaudeHookOutdated {
+		t.Fatalf("expected missing script to trigger Installed=true, Outdated=true, got %+v", stMissingScript)
+	}
+	stRecreated, err := svc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook(recreate) failed: %v", err)
+	}
+	if !stRecreated.ClaudeHookInstalled || stRecreated.ClaudeHookOutdated {
+		t.Fatalf("expected recreated script Installed=true, Outdated=false, got %+v", stRecreated)
+	}
+
+	// 4. Cross-OS command & script template sanity checks.
+	if got := loupeSessionHookCommandForPath(`C:\Users\Alice\.claude\hooks\loupe-session-start.ps1`, "windows"); got != `powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Alice\.claude\hooks\loupe-session-start.ps1"` {
+		t.Fatalf("unexpected Windows hook command: %q", got)
+	}
+	if got := loupeSessionHookCommandForPath("/Users/alice/.claude/hooks/loupe-session-start.sh", "darwin"); got != `sh "/Users/alice/.claude/hooks/loupe-session-start.sh"` {
+		t.Fatalf("unexpected Unix hook command: %q", got)
+	}
+	if shScript := loupeSessionHookScriptContentForOS("darwin"); !strings.HasPrefix(shScript, "#!/bin/sh\n") || !strings.Contains(shScript, "loupe://open?block=%s&path=<rel-path>") {
+		t.Fatalf("unexpected Unix hook script:\n%s", shScript)
+	}
+
+	// 5. Execute the generated .ps1 script on Windows with powershell.exe and verify stdout.
+	if runtime.GOOS == "windows" {
+		runPSHook := func(rexBlockVal string) string {
+			t.Helper()
+			cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+			env := make([]string, 0, len(os.Environ())+1)
+			for _, kv := range os.Environ() {
+				if strings.HasPrefix(strings.ToUpper(kv), "REX_BLOCK=") {
+					continue
+				}
+				env = append(env, kv)
+			}
+			env = append(env, "REX_BLOCK="+rexBlockVal)
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("powershell hook script failed (REX_BLOCK=%q): %v\noutput:\n%s", rexBlockVal, err, string(out))
+			}
+			return string(out)
+		}
+
+		withBlock := runPSHook("block:test-abc")
+		if !strings.Contains(withBlock, "loupe://open?block=block:test-abc&path=") {
+			t.Fatalf("expected stdout to contain loupe://open?block=block:test-abc&path=, got:\n%s", withBlock)
+		}
+		if !strings.Contains(withBlock, `rex open "loupe://open?block=block:test-abc&path=<rel-path>"`) {
+			t.Fatalf("expected stdout to contain quoted rex open command, got:\n%s", withBlock)
+		}
+
+		withoutBlock := runPSHook("")
+		if withoutBlock != "" {
+			t.Fatalf("expected completely empty stdout when REX_BLOCK is empty, got: %q", withoutBlock)
+		}
 	}
 }
 
