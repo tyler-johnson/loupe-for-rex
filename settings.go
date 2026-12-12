@@ -32,6 +32,7 @@ type AppSettings struct {
 	PinnedHeight        int    `json:"pinnedHeight"`
 	UIScale             int      `json:"uiScale"`
 	ShowHiddenByDefault bool     `json:"showHiddenByDefault"`
+	HideDotfiles        bool     `json:"hideDotfiles"`
 	ExcludedFiles       []string `json:"excludedFiles"`
 
 	// Viewers & Preview
@@ -74,6 +75,7 @@ func defaultAppSettings() AppSettings {
 		PinnedHeight:              190,
 		UIScale:                   100,
 		ShowHiddenByDefault:       false,
+		HideDotfiles:              false,
 		ExcludedFiles:             defaultExcludedFiles(),
 		MarkdownFontSize:          15,
 		DefaultMarkdownView:       "preview",

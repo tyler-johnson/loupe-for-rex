@@ -70,6 +70,11 @@ namespace LoupeWinArrange {
 
 [LoupeWinArrange.Native]::EnableDpiAwareness()
 
+if ([System.Windows.Forms.Screen]::PrimaryScreen.DeviceName -eq "WinDisc") {
+    Write-Error "This shell is running in a non-interactive Windows session (WinDisc, e.g. inside a Rex background shell), which cannot access desktop windows or monitor bounds. Please run this script from a regular Windows Terminal or PowerShell window launched from the Start Menu."
+    exit 1
+}
+
 if ($Width -le 0 -or $Height -le 0) {
     switch ($Preset) {
         "1080p" { $Width = 1920; $Height = 1080 }

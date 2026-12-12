@@ -10,6 +10,7 @@ import {
   UpdateAvailable,
 } from "../bindings/events";
 import type {
+  AgentIntegrationStatus,
   AppCommandEvent,
   AppSettings,
   DemoPresetState,
@@ -56,6 +57,7 @@ import {
   ResetSettings,
   SaveSettings,
 } from "../bindings/loupe-for-rex/settingsservice";
+import { GetStatus as GetAgentIntegrationStatus } from "../bindings/loupe-for-rex/agentintegrationservice";
 import { GetLatestUpdateInfo } from "../bindings/loupe-for-rex/updateservice";
 import type {
   ContextMenuState,
@@ -128,6 +130,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   pinnedHeight: 190,
   uiScale: 100,
   showHiddenByDefault: false,
+  hideDotfiles: false,
   excludedFiles: [".git", ".DS_Store", "Thumbs.db", "desktop.ini"],
   markdownFontSize: 15,
   defaultMarkdownView: "preview",
@@ -176,6 +179,7 @@ export default function App() {
     undefined
   );
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [hasAgentIntegrationUpdate, setHasAgentIntegrationUpdate] = useState(false);
   const [demoPreset, setDemoPreset] = useState<DemoPresetState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
@@ -269,13 +273,14 @@ export default function App() {
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
-      const excludedChanged = patch.excludedFiles !== undefined;
+      const treeFilterChanged =
+        patch.excludedFiles !== undefined || patch.hideDotfiles !== undefined;
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         void SaveSettings(next)
           .then((saved) => {
             if (saved) setSettings(saved);
-            if (excludedChanged) {
+            if (treeFilterChanged) {
               reloadExpandedDirs();
             }
           })
@@ -434,6 +439,18 @@ export default function App() {
     return paths;
   }, [rexState.sessions, rexState.os, manualRoots]);
 
+  const applyAgentIntegrationStatus = useCallback((st: AgentIntegrationStatus | null | undefined) => {
+    setHasAgentIntegrationUpdate(
+      Boolean(st && (st.agentsSkillOutdated || st.claudeSkillOutdated || st.claudeHookOutdated))
+    );
+  }, []);
+
+  const refreshAgentIntegrationStatus = useCallback(() => {
+    void GetAgentIntegrationStatus()
+      .then((st) => applyAgentIntegrationStatus(st))
+      .catch(() => {});
+  }, [applyAgentIntegrationStatus]);
+
   useEffect(() => {
     GetSettings()
       .then((s) => {
@@ -463,6 +480,8 @@ export default function App() {
         if (info) setUpdateInfo(info);
       })
       .catch(() => {});
+
+    refreshAgentIntegrationStatus();
 
     const offUpdateAvailable = Events.On(UpdateAvailable, (ev) => {
       const info = ev.data as UpdateInfo;
@@ -545,7 +564,7 @@ export default function App() {
       offFile();
       offUpdateAvailable();
     };
-  }, [loadDirectory]);
+  }, [loadDirectory, refreshAgentIntegrationStatus]);
 
   useEffect(() => {
     reloadExpandedDirs(showIgnored);
@@ -1657,6 +1676,8 @@ export default function App() {
         sidebarPosition={sidebarPos}
         showIgnored={showIgnored}
         wordWrap={settings.wordWrap}
+        updateAvailableVersion={updateInfo?.updateAvailable ? updateInfo.latestVersion : undefined}
+        hasAgentIntegrationUpdate={!demoPreset?.active && hasAgentIntegrationUpdate}
         onCommand={dispatchAppCommand}
         onOpenQuickOpen={() => setQuickOpenOpen(true)}
         onToggleSidebar={toggleSidebarOpen}
@@ -2054,9 +2075,12 @@ export default function App() {
         rexHosts={rexState.hosts ?? []}
         updateInfo={updateInfo}
         onUpdateInfoChange={setUpdateInfo}
+        hasAgentIntegrationUpdate={!demoPreset?.active && hasAgentIntegrationUpdate}
+        onAgentStatusChanged={applyAgentIntegrationStatus}
         onClose={() => {
           setSettingsOpen(false);
           setSettingsInitialTab(undefined);
+          refreshAgentIntegrationStatus();
         }}
         onUpdate={updateSettings}
         onToggleRemoteHost={handleToggleRemoteHost}

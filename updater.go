@@ -26,6 +26,7 @@ const (
 	updateCheckTimeout           = 10 * time.Second
 	updateDownloadTimeout        = 10 * time.Minute
 	startupUpdateCheckDelay      = 4 * time.Second
+	defaultUpdateCheckInterval   = 24 * time.Hour
 )
 
 // UpdateInfo describes the latest GitHub Release check result for Loupe for Rex.
@@ -446,28 +447,33 @@ type UpdateService struct {
 	exePathFn       func() (string, error)
 	goos            string
 	goarch          string
+	checkInterval   time.Duration
+	initialDelay    time.Duration
 
-	mu       sync.Mutex
-	lastInfo *UpdateInfo
-	updating bool
-
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	mu        sync.Mutex
+	lastInfo  *UpdateInfo
+	updating  bool
+	runCtx    context.Context
+	runCancel context.CancelFunc
+	loopDone  chan struct{}
 }
 
 func NewUpdateService(settings *SettingsService) *UpdateService {
 	return &UpdateService{
-		settings:   settings,
-		apiBaseURL: defaultGitHubAPIBaseURL,
-		exePathFn:  os.Executable,
-		goos:       runtime.GOOS,
-		goarch:     runtime.GOARCH,
-		stopCh:     make(chan struct{}),
+		settings:      settings,
+		apiBaseURL:    defaultGitHubAPIBaseURL,
+		exePathFn:     os.Executable,
+		goos:          runtime.GOOS,
+		goarch:        runtime.GOARCH,
+		checkInterval: defaultUpdateCheckInterval,
+		initialDelay:  startupUpdateCheckDelay,
 	}
 }
 
 func (u *UpdateService) setApp(app *application.App) {
+	u.mu.Lock()
 	u.app = app
+	u.mu.Unlock()
 }
 
 func (u *UpdateService) setDemo(demo *DemoBackend) {
@@ -497,16 +503,13 @@ func (u *UpdateService) GetLatestUpdateInfo() *UpdateInfo {
 	return &cp
 }
 
-func (u *UpdateService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
+func (u *UpdateService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	u.mu.Lock()
 	demo := u.demo
+	alreadyRunning := u.loopDone != nil
 	u.mu.Unlock()
 	if demo != nil {
 		// Never run background update checks or touch network/files in --demo mode.
-		return nil
-	}
-
-	if u.settings != nil && !u.settings.GetSettings().CheckForUpdates {
 		return nil
 	}
 
@@ -514,34 +517,105 @@ func (u *UpdateService) ServiceStartup(_ context.Context, _ application.ServiceO
 		return nil
 	}
 
+	if alreadyRunning {
+		return nil
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	delay := u.initialDelay
+	if delay < 0 {
+		delay = startupUpdateCheckDelay
+	}
+	interval := u.checkInterval
+	if interval <= 0 {
+		interval = defaultUpdateCheckInterval
+	}
+
+	runCtx, runCancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	u.mu.Lock()
+	u.runCtx = runCtx
+	u.runCancel = runCancel
+	u.loopDone = done
+	u.mu.Unlock()
+
 	go func() {
-		timer := time.NewTimer(startupUpdateCheckDelay)
-		defer timer.Stop()
+		defer close(done)
 
-		select {
-		case <-u.stopCh:
-			return
-		case <-timer.C:
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		}
 
-		// Re-check setting in case the user disabled it during the startup delay.
-		if u.settings != nil && !u.settings.GetSettings().CheckForUpdates {
-			return
-		}
+		u.runAutomaticCheck(runCtx)
 
-		info := u.CheckForUpdates(false)
-		if info.UpdateAvailable && info.Error == "" && u.app != nil {
-			u.app.Event.Emit("update:available", info)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				u.runAutomaticCheck(runCtx)
+			}
 		}
 	}()
 
 	return nil
 }
 
+func (u *UpdateService) runAutomaticCheck(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	u.mu.Lock()
+	if u.demo != nil || u.updating {
+		u.mu.Unlock()
+		return
+	}
+	app := u.app
+	u.mu.Unlock()
+
+	// Re-read setting dynamically on each startup/periodic tick so toggling takes effect immediately.
+	if u.settings != nil && !u.settings.GetSettings().CheckForUpdates {
+		return
+	}
+
+	info := u.checkForUpdates(ctx, false)
+	if ctx.Err() != nil {
+		return
+	}
+	if info.UpdateAvailable && info.Error == "" && app != nil {
+		app.Event.Emit("update:available", info)
+	}
+}
+
 func (u *UpdateService) ServiceShutdown() error {
-	u.stopOnce.Do(func() {
-		close(u.stopCh)
-	})
+	u.mu.Lock()
+	cancel := u.runCancel
+	done := u.loopDone
+	u.runCancel = nil
+	u.runCtx = nil
+	u.loopDone = nil
+	u.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 	return nil
 }
 
@@ -573,6 +647,10 @@ func (u *UpdateService) resolveExePath() string {
 
 // CheckForUpdates queries GitHub Releases for the latest release of Loupe for Rex.
 func (u *UpdateService) CheckForUpdates(manual bool) UpdateInfo {
+	return u.checkForUpdates(context.Background(), manual)
+}
+
+func (u *UpdateService) checkForUpdates(parentCtx context.Context, manual bool) UpdateInfo {
 	curVer := u.currentVersion()
 	isDev := isDevVersion(curVer)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -603,7 +681,10 @@ func (u *UpdateService) CheckForUpdates(manual bool) UpdateInfo {
 	}
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", baseURL, GitHubRepo)
 
-	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, updateCheckTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

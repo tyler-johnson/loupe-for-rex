@@ -115,6 +115,12 @@ if ($SelectedShots.Count -eq 0) {
 }
 
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+
+if ([System.Windows.Forms.Screen]::PrimaryScreen.DeviceName -eq "WinDisc") {
+    Write-Error "This shell is running in a non-interactive Windows session (WinDisc, e.g. inside a Rex background shell), which cannot capture interactive desktop windows. Please run this script from a regular Windows Terminal or PowerShell window launched from the Start Menu."
+    exit 1
+}
 
 if (-not ("LoupeScreenCapture.NativeCapture" -as [type])) {
     $csharpCode = @"

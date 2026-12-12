@@ -547,7 +547,7 @@ func (d *DemoBackend) ResolveRemoteLocalPath(host string, remotePath string) (st
 }
 
 // ListRemoteDir lists a synthetic remote directory directly from the demo temp folder.
-func (d *DemoBackend) ListRemoteDir(host string, dirPath string, excludedFiles []string) ([]FileEntry, error) {
+func (d *DemoBackend) ListRemoteDir(host string, dirPath string, excludedFiles []string, hideDotfiles bool) ([]FileEntry, error) {
 	localDir, ok := d.ResolveRemoteLocalPath(host, dirPath)
 	if !ok {
 		return nil, fmt.Errorf("remote path not found: %s", dirPath)
@@ -562,6 +562,9 @@ func (d *DemoBackend) ListRemoteDir(host string, dirPath string, excludedFiles [
 	for _, entry := range entries {
 		name := entry.Name()
 		if isExcludedFileName(name, excludedFiles) {
+			continue
+		}
+		if shouldHideDotfile(name, hideDotfiles) {
 			continue
 		}
 		isDir := entry.IsDir()

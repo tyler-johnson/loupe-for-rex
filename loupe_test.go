@@ -14,7 +14,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -309,8 +311,8 @@ func TestParseRemoteListDir(t *testing.T) {
 		]
 	}`)
 
-	// Excluded system files (.git, .DS_Store) are always hidden; dotfiles (.env) stay visible
-	entries, err := parseRemoteListDir(raw, "/home/user/project", false, defaultExcludedFiles())
+	// Excluded system files (.git, .DS_Store) are always hidden; dotfiles (.env) stay visible when hideDotfiles=false
+	entries, err := parseRemoteListDir(raw, "/home/user/project", false, defaultExcludedFiles(), false)
 	if err != nil {
 		t.Fatalf("parseRemoteListDir failed: %v", err)
 	}
@@ -337,7 +339,7 @@ func TestParseRemoteListDir(t *testing.T) {
 	}
 
 	// Excluded files remain hidden even when showIgnored=true
-	stillExcluded, err := parseRemoteListDir(raw, "/home/user/project", true, defaultExcludedFiles())
+	stillExcluded, err := parseRemoteListDir(raw, "/home/user/project", true, defaultExcludedFiles(), false)
 	if err != nil {
 		t.Fatalf("parseRemoteListDir(showIgnored=true) failed: %v", err)
 	}
@@ -346,7 +348,7 @@ func TestParseRemoteListDir(t *testing.T) {
 	}
 
 	// Clearing excludedFiles shows .git
-	allEntries, err := parseRemoteListDir(raw, "/home/user/project", false, []string{})
+	allEntries, err := parseRemoteListDir(raw, "/home/user/project", false, []string{}, false)
 	if err != nil {
 		t.Fatalf("parseRemoteListDir(empty excluded) failed: %v", err)
 	}
@@ -1110,6 +1112,242 @@ func TestListDirGitIgnoreAndDotfiles(t *testing.T) {
 	}
 	if _, ok := rmAfter[".git"]; ok {
 		t.Fatal("expected .git to remain excluded")
+	}
+}
+
+func TestHideDotfilesSettingIndependentOfGitIgnore(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available in PATH")
+	}
+
+	// Verify default and JSON unmarshaling behavior for hideDotfiles.
+	def := defaultAppSettings()
+	if def.HideDotfiles {
+		t.Fatal("expected default HideDotfiles to be false")
+	}
+	legacyLoaded, err := unmarshalSettingsJSON([]byte(`{"theme":"dark"}`))
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(legacy) failed: %v", err)
+	}
+	if legacyLoaded.HideDotfiles {
+		t.Fatal("expected legacy settings.json missing hideDotfiles to default to false")
+	}
+	trueLoaded, err := unmarshalSettingsJSON([]byte(`{"hideDotfiles":true}`))
+	if err != nil {
+		t.Fatalf("unmarshalSettingsJSON(true) failed: %v", err)
+	}
+	if !trueLoaded.HideDotfiles {
+		t.Fatal("expected explicit hideDotfiles:true to be preserved")
+	}
+
+	tmpDir := t.TempDir()
+	cmd := exec.Command("git", "-C", tmpDir, "init", "-q")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, string(out))
+	}
+
+	mustWrite := func(rel, content string) {
+		full := filepath.Join(tmpDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(".gitignore", "game/_captures/\n*.log\n.env.local\n")
+	mustWrite(filepath.Join(".github", "workflows", "ci.yml"), "name: ci\n")
+	mustWrite(".env", "FOO=1\n")
+	mustWrite(".env.local", "SECRET=1\n")
+	mustWrite(filepath.Join("game", "_captures", "shot.png"), "png")
+	mustWrite(filepath.Join("game", "main.go"), "package main\n")
+	mustWrite("debug.log", "trace\n")
+
+	settingsSvc := NewSettingsService()
+	fsSvc := NewFileService(NewRootRegistry(), nil, nil, nil, settingsSvc)
+
+	byName := func(entries []FileEntry) map[string]FileEntry {
+		m := make(map[string]FileEntry, len(entries))
+		for _, e := range entries {
+			m[e.Name] = e
+		}
+		return m
+	}
+
+	relSet := func(items []QuickOpenItem) map[string]bool {
+		m := make(map[string]bool, len(items))
+		for _, item := range items {
+			m[item.RelPath] = true
+		}
+		return m
+	}
+
+	// 1. HideDotfiles: false (default) -> .env, .github, .gitignore are visible & NOT dimmed;
+	// git-ignored entries follow showIgnored.
+	rootHideFalseShowFalse, err := fsSvc.ListDir(tmpDir, false)
+	if err != nil {
+		t.Fatalf("ListDir(hideDotfiles=false, showIgnored=false) failed: %v", err)
+	}
+	m0 := byName(rootHideFalseShowFalse)
+	for _, dot := range []string{".env", ".github", ".gitignore"} {
+		e, ok := m0[dot]
+		if !ok {
+			t.Fatalf("expected %q visible with HideDotfiles=false, got %+v", dot, rootHideFalseShowFalse)
+		}
+		if e.IsIgnored {
+			t.Fatalf("expected %q NOT dimmed (IsIgnored=false) with HideDotfiles=false, got %+v", dot, e)
+		}
+	}
+	for _, ign := range []string{"debug.log", ".env.local"} {
+		if _, ok := m0[ign]; ok {
+			t.Fatalf("expected git-ignored %q hidden when showIgnored=false", ign)
+		}
+	}
+
+	rootHideFalseShowTrue, err := fsSvc.ListDir(tmpDir, true)
+	if err != nil {
+		t.Fatalf("ListDir(hideDotfiles=false, showIgnored=true) failed: %v", err)
+	}
+	m1 := byName(rootHideFalseShowTrue)
+	for _, dot := range []string{".env", ".github", ".gitignore"} {
+		e, ok := m1[dot]
+		if !ok || e.IsIgnored {
+			t.Fatalf("expected %q visible & un-dimmed with HideDotfiles=false, showIgnored=true, got ok=%v entry=%+v", dot, ok, e)
+		}
+	}
+	for _, ign := range []string{"debug.log", ".env.local"} {
+		e, ok := m1[ign]
+		if !ok || !e.IsIgnored {
+			t.Fatalf("expected git-ignored %q visible & dimmed with showIgnored=true, got ok=%v entry=%+v", ign, ok, e)
+		}
+	}
+
+	// 2. Enable HideDotfiles: true (in memory, no real user config writes)
+	settingsSvc.mu.Lock()
+	settingsSvc.settings.HideDotfiles = true
+	settingsSvc.mu.Unlock()
+
+	// 2a. ListDir(tmpDir, false) hides dotfiles AND hides non-dot git-ignored files
+	rootHideTrueShowFalse, err := fsSvc.ListDir(tmpDir, false)
+	if err != nil {
+		t.Fatalf("ListDir(hideDotfiles=true, showIgnored=false) failed: %v", err)
+	}
+	m2 := byName(rootHideTrueShowFalse)
+	for _, absent := range []string{".env", ".github", ".gitignore", ".env.local", ".git", "debug.log"} {
+		if _, ok := m2[absent]; ok {
+			t.Fatalf("expected %q hidden when HideDotfiles=true, showIgnored=false; got %+v", absent, rootHideTrueShowFalse)
+		}
+	}
+	if _, ok := m2["game"]; !ok {
+		t.Fatalf("expected non-dot directory 'game' to remain visible, got %+v", rootHideTrueShowFalse)
+	}
+
+	// 2b. ListDir(tmpDir, true) STILL hides all dotfiles regardless of showIgnored,
+	// while non-dot git-ignored files (`debug.log`, `game/_captures`) appear dimmed!
+	rootHideTrueShowTrue, err := fsSvc.ListDir(tmpDir, true)
+	if err != nil {
+		t.Fatalf("ListDir(hideDotfiles=true, showIgnored=true) failed: %v", err)
+	}
+	m3 := byName(rootHideTrueShowTrue)
+	for _, dot := range []string{".env", ".github", ".gitignore", ".env.local", ".git"} {
+		if _, ok := m3[dot]; ok {
+			t.Fatalf("expected dotfile %q hidden even when showIgnored=true with HideDotfiles=true; got %+v", dot, rootHideTrueShowTrue)
+		}
+	}
+	debugEntry, ok := m3["debug.log"]
+	if !ok || !debugEntry.IsIgnored {
+		t.Fatalf("expected non-dot git-ignored debug.log to appear dimmed with showIgnored=true when HideDotfiles=true; got ok=%v entry=%+v", ok, debugEntry)
+	}
+
+	// Check subdirectory `game` with HideDotfiles=true
+	gameDir := filepath.Join(tmpDir, "game")
+	gameHideTrueShowFalse, err := fsSvc.ListDir(gameDir, false)
+	if err != nil {
+		t.Fatalf("ListDir(game, false) failed: %v", err)
+	}
+	gm0 := byName(gameHideTrueShowFalse)
+	if _, ok := gm0["main.go"]; !ok {
+		t.Fatalf("expected game/main.go visible, got %+v", gameHideTrueShowFalse)
+	}
+	if _, ok := gm0["_captures"]; ok {
+		t.Fatalf("expected game/_captures hidden when showIgnored=false, got %+v", gameHideTrueShowFalse)
+	}
+
+	gameHideTrueShowTrue, err := fsSvc.ListDir(gameDir, true)
+	if err != nil {
+		t.Fatalf("ListDir(game, true) failed: %v", err)
+	}
+	gm1 := byName(gameHideTrueShowTrue)
+	capEntry, ok := gm1["_captures"]
+	if !ok || !capEntry.IsDir || !capEntry.IsIgnored {
+		t.Fatalf("expected game/_captures visible & IsIgnored=true when showIgnored=true & HideDotfiles=true, got ok=%v entry=%+v", ok, capEntry)
+	}
+
+	// 2c. Quick Open SearchFiles omits all dotfiles & dot-directories in BOTH showIgnored=false (git ls-files)
+	// and showIgnored=true (WalkDir), while non-dot git-ignored files follow showIgnored normally.
+	searchFalse, err := fsSvc.SearchFiles([]string{tmpDir}, "", false, 60)
+	if err != nil {
+		t.Fatalf("SearchFiles(hideDotfiles=true, showIgnored=false) failed: %v", err)
+	}
+	sf := relSet(searchFalse)
+	if !sf["game/main.go"] {
+		t.Fatalf("expected game/main.go in SearchFiles(false), got %v", sf)
+	}
+	for _, forbid := range []string{".env", ".env.local", ".gitignore", ".github/workflows/ci.yml", "debug.log", "game/_captures/shot.png"} {
+		if sf[forbid] {
+			t.Fatalf("expected %q omitted from SearchFiles(hideDotfiles=true, showIgnored=false), got %v", forbid, sf)
+		}
+	}
+
+	searchTrue, err := fsSvc.SearchFiles([]string{tmpDir}, "", true, 60)
+	if err != nil {
+		t.Fatalf("SearchFiles(hideDotfiles=true, showIgnored=true) failed: %v", err)
+	}
+	st := relSet(searchTrue)
+	for _, want := range []string{"game/main.go", "debug.log", "game/_captures/shot.png"} {
+		if !st[want] {
+			t.Fatalf("expected %q in SearchFiles(hideDotfiles=true, showIgnored=true), got %v", want, st)
+		}
+	}
+	for _, forbid := range []string{".env", ".env.local", ".gitignore", ".github/workflows/ci.yml"} {
+		if st[forbid] {
+			t.Fatalf("expected dotfile %q omitted from SearchFiles(hideDotfiles=true, showIgnored=true), got %v", forbid, st)
+		}
+	}
+
+	// 2d. Remote directory listing (`parseRemoteListDir`) filters dot-prefixed entries when hideDotfiles=true
+	remoteRaw := []byte(`{
+		"path": "/home/user/project",
+		"home": "/home/user",
+		"status": "ok",
+		"truncated": false,
+		"entries": [
+			{"name": "README.md", "file": true, "symlink": false},
+			{"name": ".git", "file": false, "symlink": false},
+			{"name": ".github", "file": false, "symlink": false},
+			{"name": ".gitignore", "file": true, "symlink": false},
+			{"name": ".env", "file": true, "symlink": false},
+			{"name": "src", "file": false, "symlink": false}
+		]
+	}`)
+	remoteShown, err := parseRemoteListDir(remoteRaw, "/home/user/project", false, defaultExcludedFiles(), false)
+	if err != nil {
+		t.Fatalf("parseRemoteListDir(hideDotfiles=false) failed: %v", err)
+	}
+	rShownMap := byName(remoteShown)
+	for _, dot := range []string{".github", ".gitignore", ".env"} {
+		if e, ok := rShownMap[dot]; !ok || e.IsIgnored {
+			t.Fatalf("expected remote %q visible & un-dimmed when hideDotfiles=false, got ok=%v entry=%+v", dot, ok, e)
+		}
+	}
+
+	remoteHidden, err := parseRemoteListDir(remoteRaw, "/home/user/project", true, defaultExcludedFiles(), true)
+	if err != nil {
+		t.Fatalf("parseRemoteListDir(hideDotfiles=true) failed: %v", err)
+	}
+	if len(remoteHidden) != 2 || remoteHidden[0].Name != "src" || remoteHidden[1].Name != "README.md" {
+		t.Fatalf("expected only [src, README.md] when hideDotfiles=true, got %+v", remoteHidden)
 	}
 }
 
@@ -2020,5 +2258,156 @@ func TestUpdateServiceCheckAndVerifySHA256(t *testing.T) {
 	}
 	if explicitFalseSettings.CheckForUpdates {
 		t.Fatalf("expected explicit checkForUpdates:false to remain false")
+	}
+}
+
+func TestUpdateServicePeriodicCheckRespectsToggle(t *testing.T) {
+	// Isolate persisted settings.json writes from the real user profile.
+	cfgDir := t.TempDir()
+	t.Setenv("APPDATA", cfgDir)
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("HOME", cfgDir)
+
+	var hits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/"+GitHubRepo+"/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		rel := githubRelease{
+			TagName:     "v0.2.0",
+			HTMLURL:     srv.URL + "/releases/tag/v0.2.0",
+			Body:        "Periodic test release",
+			PublishedAt: "2026-06-01T12:00:00Z",
+			Assets: []githubReleaseAsset{
+				{
+					Name:               "Loupe-for-Rex-0.2.0-windows-amd64-portable.zip",
+					BrowserDownloadURL: srv.URL + "/download/Loupe-for-Rex-0.2.0-windows-amd64-portable.zip",
+					Size:               42,
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rel)
+	}))
+	defer srv.Close()
+
+	settingsSvc := NewSettingsService()
+	svc := NewUpdateService(settingsSvc)
+
+	// Verify production defaults before injecting short test intervals.
+	if svc.initialDelay != 4*time.Second || svc.checkInterval != 24*time.Hour {
+		t.Fatalf("unexpected default update intervals: initialDelay=%v checkInterval=%v", svc.initialDelay, svc.checkInterval)
+	}
+
+	svc.apiBaseURL = srv.URL
+	svc.versionOverride = "0.1.0"
+	svc.initialDelay = 5 * time.Millisecond
+	svc.checkInterval = 25 * time.Millisecond
+	svc.goos = "windows"
+	svc.goarch = "amd64"
+	svc.exePathFn = func() (string, error) { return filepath.Join(t.TempDir(), "loupe.exe"), nil }
+
+	if err := svc.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("ServiceStartup failed: %v", err)
+	}
+	defer func() {
+		_ = svc.ServiceShutdown()
+	}()
+
+	waitFor := func(desc string, timeout time.Duration, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s (hits=%d)", desc, hits.Load())
+	}
+
+	// 1. Periodic checks fire repeatedly while CheckForUpdates == true.
+	waitFor("at least 3 automatic update checks", 2*time.Second, func() bool {
+		return hits.Load() >= 3
+	})
+
+	info := svc.GetLatestUpdateInfo()
+	if info == nil || !info.UpdateAvailable || info.LatestVersion != "0.2.0" || info.CurrentVersion != "0.1.0" || info.Error != "" {
+		t.Fatalf("unexpected UpdateInfo from periodic check: %+v", info)
+	}
+
+	// 2. Toggling CheckForUpdates = false stops further automatic requests cleanly.
+	curSettings := settingsSvc.GetSettings()
+	curSettings.CheckForUpdates = false
+	if _, err := settingsSvc.SaveSettings(curSettings); err != nil {
+		t.Fatalf("SaveSettings(CheckForUpdates=false) failed: %v", err)
+	}
+
+	// Allow any already-in-flight check to complete, then confirm no further hits occur across several ticks.
+	time.Sleep(45 * time.Millisecond)
+	hitsWhileDisabled := hits.Load()
+	time.Sleep(120 * time.Millisecond)
+	if got := hits.Load(); got != hitsWhileDisabled {
+		t.Fatalf("expected no automatic update requests while CheckForUpdates=false, hits grew from %d to %d", hitsWhileDisabled, got)
+	}
+
+	// 3. Re-enabling CheckForUpdates = true resumes periodic checks without restarting.
+	curSettings.CheckForUpdates = true
+	if _, err := settingsSvc.SaveSettings(curSettings); err != nil {
+		t.Fatalf("SaveSettings(CheckForUpdates=true) failed: %v", err)
+	}
+	waitFor("periodic checks to resume after re-enabling toggle", 2*time.Second, func() bool {
+		return hits.Load() > hitsWhileDisabled
+	})
+
+	// 4. ServiceShutdown() cancels the background loop and exits the goroutine cleanly.
+	svc.mu.Lock()
+	doneCh := svc.loopDone
+	svc.mu.Unlock()
+	if doneCh == nil {
+		t.Fatal("expected active background loop channel before ServiceShutdown")
+	}
+
+	if err := svc.ServiceShutdown(); err != nil {
+		t.Fatalf("ServiceShutdown failed: %v", err)
+	}
+	select {
+	case <-doneCh:
+	default:
+		t.Fatal("expected periodic update goroutine to exit cleanly before ServiceShutdown returns")
+	}
+
+	hitsAfterShutdown := hits.Load()
+	time.Sleep(80 * time.Millisecond)
+	if got := hits.Load(); got != hitsAfterShutdown {
+		t.Fatalf("expected no requests after ServiceShutdown, hits grew from %d to %d", hitsAfterShutdown, got)
+	}
+
+	// 5. Demo mode never starts a background loop or hits the server.
+	demo, err := NewDemoBackend("hero", "")
+	if err != nil {
+		t.Fatalf("NewDemoBackend failed: %v", err)
+	}
+	defer demo.Cleanup()
+
+	demoSvc := NewUpdateService(settingsSvc)
+	demoSvc.apiBaseURL = srv.URL
+	demoSvc.versionOverride = "0.1.0"
+	demoSvc.initialDelay = 5 * time.Millisecond
+	demoSvc.checkInterval = 25 * time.Millisecond
+	demoSvc.setDemo(demo)
+
+	if err := demoSvc.ServiceStartup(context.Background(), application.ServiceOptions{}); err != nil {
+		t.Fatalf("demoSvc.ServiceStartup failed: %v", err)
+	}
+	defer func() {
+		_ = demoSvc.ServiceShutdown()
+	}()
+	time.Sleep(80 * time.Millisecond)
+	if got := hits.Load(); got != hitsAfterShutdown {
+		t.Fatalf("expected demo mode to make 0 background update requests, hits grew from %d to %d", hitsAfterShutdown, got)
 	}
 }

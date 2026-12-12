@@ -40,6 +40,8 @@ interface TitleBarProps {
   sidebarPosition: "left" | "right";
   showIgnored: boolean;
   wordWrap: boolean;
+  updateAvailableVersion?: string;
+  hasAgentIntegrationUpdate?: boolean;
   onCommand: (command: string) => void;
   onOpenQuickOpen: () => void;
   onToggleSidebar: () => void;
@@ -61,6 +63,8 @@ export function TitleBar({
   sidebarPosition,
   showIgnored,
   wordWrap,
+  updateAvailableVersion,
+  hasAgentIntegrationUpdate,
   onCommand,
   onOpenQuickOpen,
   onToggleSidebar,
@@ -72,6 +76,20 @@ export function TitleBar({
   const mac = isMacOS(osName);
   const isWindows = osName === "windows";
   const mod = modKeyLabel(osName);
+  const hasSettingsBadge = Boolean(updateAvailableVersion || hasAgentIntegrationUpdate);
+  const formattedUpdateVersion = updateAvailableVersion
+    ? updateAvailableVersion.startsWith("v")
+      ? updateAvailableVersion
+      : `v${updateAvailableVersion}`
+    : "";
+  const settingsTooltip =
+    formattedUpdateVersion && hasAgentIntegrationUpdate
+      ? `Settings (${mod}+,) — Update available (${formattedUpdateVersion}) & agent integration update`
+      : formattedUpdateVersion
+        ? `Settings (${mod}+,) — Update available (${formattedUpdateVersion})`
+        : hasAgentIntegrationUpdate
+          ? `Settings (${mod}+,) — Agent integration update available`
+          : `Settings (${mod}+,)`;
 
   useEffect(() => {
     if (!isWindows) return;
@@ -365,10 +383,16 @@ export function TitleBar({
             <button
               type="button"
               onClick={onOpenSettings}
-              title={`Settings (${mod}+,)`}
-              className="wails-no-drag p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title={settingsTooltip}
+              className="wails-no-drag relative p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               <Settings className="w-4 h-4" />
+              {hasSettingsBadge && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-shell)]"
+                />
+              )}
             </button>
           </div>
 

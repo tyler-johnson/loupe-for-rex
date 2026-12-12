@@ -53,6 +53,8 @@ interface SettingsModalProps {
   rexHosts: RexHost[];
   updateInfo: UpdateInfo | null;
   onUpdateInfoChange: (next: UpdateInfo | null) => void;
+  hasAgentIntegrationUpdate?: boolean;
+  onAgentStatusChanged?: (status: AgentIntegrationStatus) => void;
   onClose: () => void;
   onUpdate: (patch: Partial<AppSettings>) => void;
   onToggleRemoteHost: (hostLabel: string, enabled: boolean) => void;
@@ -145,6 +147,8 @@ export function SettingsModal({
   rexHosts,
   updateInfo,
   onUpdateInfoChange,
+  hasAgentIntegrationUpdate,
+  onAgentStatusChanged,
   onClose,
   onUpdate,
   onToggleRemoteHost,
@@ -205,6 +209,9 @@ export function SettingsModal({
         if (cancelled) return;
         setAgentStatus(status);
         setAgentSnippets(snippets);
+        if (status) {
+          onAgentStatusChanged?.(status);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -213,7 +220,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open, category]);
+  }, [open, category, onAgentStatusChanged]);
 
   useEffect(() => {
     if (!open || category !== "updates") return;
@@ -304,6 +311,9 @@ export function SettingsModal({
     try {
       const next = await fn();
       setAgentStatus(next);
+      if (next) {
+        onAgentStatusChanged?.(next);
+      }
     } catch (err) {
       setAgentError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -387,7 +397,18 @@ export function SettingsModal({
               {navItem("editor", "Source Editor", <Code2 className="w-4 h-4 text-[var(--accent)]" />)}
               {navItem("appearance", "Appearance", <Monitor className="w-4 h-4 text-[#a78bfa]" />)}
               {navItem("viewers", "Viewers & Preview", <Eye className="w-4 h-4 text-[#34d399]" />)}
-              {navItem("rex", "Rex Integration", <Terminal className="w-4 h-4 text-[#f59e0b]" />)}
+              {navItem(
+                "rex",
+                "Rex Integration",
+                <Terminal className="w-4 h-4 text-[#f59e0b]" />,
+                agentStatus
+                  ? Boolean(
+                      agentStatus.agentsSkillOutdated ||
+                        agentStatus.claudeSkillOutdated ||
+                        agentStatus.claudeHookOutdated,
+                    )
+                  : Boolean(hasAgentIntegrationUpdate),
+              )}
               {navItem(
                 "updates",
                 "Updates",
@@ -582,6 +603,13 @@ export function SettingsModal({
                   onChange={(v) => onUpdate({ showHiddenByDefault: v })}
                   label="Show Git-Ignored Files by Default"
                   description="Show files and folders matched by .gitignore (grayed out) in the file tree on startup."
+                />
+
+                <Toggle
+                  checked={settings.hideDotfiles}
+                  onChange={(v) => onUpdate({ hideDotfiles: v })}
+                  label="Hide Dotfiles"
+                  description="Hide files and folders starting with a dot (e.g. .env, .github, .gitignore) from the file tree and Quick Open, independent of .gitignore."
                 />
 
                 {/* Excluded System Files */}
@@ -1247,13 +1275,13 @@ export function SettingsModal({
                     </div>
                   )}
 
-                  {/* Startup Check Preference */}
+                  {/* Automatic Check Preference */}
                   <div className="pt-1 border-t border-[var(--border-subtle)]">
                     <Toggle
                       checked={settings.checkForUpdates}
                       onChange={(v) => onUpdate({ checkForUpdates: v })}
-                      label="Check for updates quietly on startup"
-                      description="Check GitHub Releases once in the background after startup. Shows only a quiet status bar pill when an update is ready — never popups."
+                      label="Automatic Update Checks (Daily)"
+                      description="Quietly check GitHub Releases on startup and once a day. Updates are never downloaded or installed automatically."
                     />
                   </div>
                 </div>

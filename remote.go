@@ -360,9 +360,9 @@ type rexListDirResponse struct {
 }
 
 // parseRemoteListDir parses `rex block call ... list_dir` JSON output, filters out configured
-// excluded system files (always hidden), keeps dotfiles visible, and sorts directories first
-// then case-insensitively by name.
-func parseRemoteListDir(data []byte, fallbackDir string, _ bool, excludedFiles []string) ([]FileEntry, error) {
+// excluded system files (always hidden) and optionally dot-prefixed entries when hideDotfiles
+// is enabled, and sorts directories first then case-insensitively by name.
+func parseRemoteListDir(data []byte, fallbackDir string, _ bool, excludedFiles []string, hideDotfiles bool) ([]FileEntry, error) {
 	var resp rexListDirResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, fmt.Errorf("unable to parse remote directory listing: %w", err)
@@ -383,6 +383,9 @@ func parseRemoteListDir(data []byte, fallbackDir string, _ bool, excludedFiles [
 			continue
 		}
 		if isExcludedFileName(name, excludedFiles) {
+			continue
+		}
+		if shouldHideDotfile(name, hideDotfiles) {
 			continue
 		}
 		isDir := !entry.File

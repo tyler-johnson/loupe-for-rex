@@ -135,6 +135,13 @@ func (fsSvc *FileService) excludedFiles() []string {
 	return fsSvc.settings.GetSettings().ExcludedFiles
 }
 
+func (fsSvc *FileService) hideDotfilesSetting() bool {
+	if fsSvc.settings == nil {
+		return false
+	}
+	return fsSvc.settings.GetSettings().HideDotfiles
+}
+
 func (fsSvc *FileService) setApp(app *application.App) {
 	fsSvc.app = app
 }
@@ -264,11 +271,15 @@ func (fsSvc *FileService) ListDir(dirPath string, showIgnored bool) ([]FileEntry
 	}
 
 	excluded := fsSvc.excludedFiles()
+	hideDotfiles := fsSvc.hideDotfilesSetting()
 	candidates := make([]os.DirEntry, 0, len(entries))
 	candidateNames := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if isExcludedFileName(name, excluded) {
+			continue
+		}
+		if shouldHideDotfile(name, hideDotfiles) {
 			continue
 		}
 		candidates = append(candidates, entry)
@@ -431,7 +442,7 @@ func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID s
 		return nil, fmt.Errorf("remote host %q is disabled or unknown", host)
 	}
 	if fsSvc.demo != nil {
-		return fsSvc.demo.ListRemoteDir(host, dirPath, fsSvc.excludedFiles())
+		return fsSvc.demo.ListRemoteDir(host, dirPath, fsSvc.excludedFiles(), fsSvc.hideDotfilesSetting())
 	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(blockID) == "" {
 		return nil, errors.New("missing remote session or block ID")
@@ -463,7 +474,7 @@ func (fsSvc *FileService) ListDirRemote(host string, sessionID string, blockID s
 		return nil, fmt.Errorf("remote list_dir failed: %w", err)
 	}
 
-	return parseRemoteListDir(out, cleanedDir, showIgnored, fsSvc.excludedFiles())
+	return parseRemoteListDir(out, cleanedDir, showIgnored, fsSvc.excludedFiles(), fsSvc.hideDotfilesSetting())
 }
 
 func (fsSvc *FileService) ReadFileRemote(host string, remotePath string) (*FileContent, error) {
@@ -1209,6 +1220,7 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showIgno
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	excluded := fsSvc.excludedFiles()
+	hideDotfiles := fsSvc.hideDotfilesSetting()
 
 	// Deduplicate roots first.
 	seenRoots := make(map[string]struct{})
@@ -1266,7 +1278,7 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showIgno
 		if !showIgnored && (os.Getenv("GIT_DIR") != "" || findGitRoot(rootPath) != "") {
 			if relFiles, ok := gitListNonIgnoredFiles(rootPath); ok {
 				for _, relSlash := range relFiles {
-					if relSlash == "" || hasExcludedPathSegment(relSlash, excluded) {
+					if relSlash == "" || hasExcludedPathSegment(relSlash, excluded) || hasDotfilePathSegment(relSlash, hideDotfiles) {
 						continue
 					}
 					visited++
@@ -1294,6 +1306,12 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showIgno
 				}
 				return nil
 			}
+			if shouldHideDotfile(name, hideDotfiles) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
 				// If rootPath itself wasn't a git repo (e.g. parent workspace containing repos),
 				// use git ls-files for any nested git repo when hiding git-ignored files.
@@ -1304,7 +1322,7 @@ func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showIgno
 							if relErr == nil {
 								subSlash := filepath.ToSlash(subRelPrefix)
 								for _, subFile := range relFiles {
-									if subFile == "" || hasExcludedPathSegment(subFile, excluded) {
+									if subFile == "" || hasExcludedPathSegment(subFile, excluded) || hasDotfilePathSegment(subFile, hideDotfiles) {
 										continue
 									}
 									visited++
@@ -1408,6 +1426,22 @@ func scoreQuickOpen(query, name, relPath string) int {
 		return -1
 	}
 	return score - len(lowerRel)
+}
+
+func shouldHideDotfile(name string, hideDotfiles bool) bool {
+	return hideDotfiles && strings.HasPrefix(name, ".")
+}
+
+func hasDotfilePathSegment(relSlash string, hideDotfiles bool) bool {
+	if !hideDotfiles || relSlash == "" {
+		return false
+	}
+	for _, seg := range strings.Split(relSlash, "/") {
+		if shouldHideDotfile(seg, true) {
+			return true
+		}
+	}
+	return false
 }
 
 func isExcludedFileName(name string, patterns []string) bool {

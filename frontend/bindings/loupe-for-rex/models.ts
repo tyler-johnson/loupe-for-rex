@@ -54,6 +54,7 @@ export interface AppSettings {
     "pinnedHeight": number;
     "uiScale": number;
     "showHiddenByDefault": boolean;
+    "hideDotfiles": boolean;
     "excludedFiles": string[] | null;
 
     /**
