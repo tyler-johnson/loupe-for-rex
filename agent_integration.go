@@ -16,8 +16,8 @@ import (
 var embeddedLoupeSkillMD string
 
 const (
-	loupeSessionHookMarker  = "loupe://open?block=$REX_BLOCK"
-	loupeSessionHookCommand = `if [ -n "$REX_BLOCK" ]; then printf '%s\n' 'Loupe for Rex: open generated artifacts with rex open "loupe://open?block=$REX_BLOCK&path=<path>" (&line=N&mode=preview|split|source), or print clickable loupe://open?block=$REX_BLOCK&path=<path>&line=N links for files.'; fi`
+	loupeSessionHookMarker  = "loupe://open?block="
+	loupeSessionHookCommand = `if [ -n "$REX_BLOCK" ]; then printf 'Loupe for Rex (Rex block %s): always format file and line references in replies as clickable loupe://open?block=%s&path=<rel-path> links (add &line=N for lines). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly with: rex open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"; fi`
 )
 
 type AgentIntegrationStatus struct {
