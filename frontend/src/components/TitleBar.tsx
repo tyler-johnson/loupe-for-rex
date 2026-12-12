@@ -237,7 +237,7 @@ export function TitleBar({
         {isOpen && (
           <div
             onMouseDown={(e) => e.preventDefault()}
-            className="absolute left-0 top-full mt-1 z-50 w-[268px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
+            className="absolute left-0 top-full mt-1 z-50 w-[268px] max-h-[calc(100vh-48px)] overflow-y-auto rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
           >
             {entries.map((item, idx) =>
               item.type === "separator" ? (

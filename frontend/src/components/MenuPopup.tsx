@@ -34,9 +34,19 @@ export function computeCornerMenuPosition(
   menuW: number,
   menuH: number,
   margin = 6
-): { left: number; top: number; flippedX: boolean; flippedY: boolean } {
+): {
+  left: number;
+  top: number;
+  maxHeight: number;
+  needsScroll: boolean;
+  flippedX: boolean;
+  flippedY: boolean;
+} {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const maxHeight = Math.max(120, vh - margin * 2);
+  const needsScroll = menuH > maxHeight;
+  const effectiveH = Math.min(menuH, maxHeight);
 
   let left = x;
   let flippedX = false;
@@ -48,20 +58,29 @@ export function computeCornerMenuPosition(
 
   let top = y;
   let flippedY = false;
-  if (y + menuH + margin > vh) {
-    top = y - menuH;
+  if (needsScroll) {
+    top = margin;
+  } else if (y + effectiveH + margin > vh) {
+    top = y - effectiveH;
     flippedY = true;
   }
-  top = Math.max(margin, Math.min(top, vh - menuH - margin));
+  top = Math.max(margin, Math.min(top, vh - effectiveH - margin));
 
-  return { left, top, flippedX, flippedY };
+  return { left, top, maxHeight, needsScroll, flippedX, flippedY };
 }
 
 export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; ready: boolean }>({
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    maxHeight?: number;
+    needsScroll: boolean;
+    ready: boolean;
+  }>({
     left: x,
     top: y,
+    needsScroll: false,
     ready: false,
   });
   const [openSubKey, setOpenSubKey] = useState<string | null>(null);
@@ -111,12 +130,22 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
   }, [onClose]);
 
   useLayoutEffect(() => {
-    const el = menuRef.current;
-    const rect = el?.getBoundingClientRect();
-    const measuredW = rect?.width || width;
-    const measuredH = rect?.height || 260;
-    const next = computeCornerMenuPosition(x, y, measuredW, measuredH, 6);
-    setPos({ left: next.left, top: next.top, ready: true });
+    const compute = () => {
+      const el = menuRef.current;
+      const measuredW = el?.offsetWidth || width;
+      const measuredH = el?.scrollHeight || 260;
+      const next = computeCornerMenuPosition(x, y, measuredW, measuredH, 6);
+      setPos({
+        left: next.left,
+        top: next.top,
+        maxHeight: next.needsScroll ? next.maxHeight : undefined,
+        needsScroll: next.needsScroll,
+        ready: true,
+      });
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
   }, [x, y, width, entries]);
 
   const hasAnyIconOrCheck = entries.some(
@@ -189,6 +218,8 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
           left: `${pos.left}px`,
           top: `${pos.top}px`,
           width: `${width}px`,
+          maxHeight: pos.maxHeight ? `${pos.maxHeight}px` : undefined,
+          overflowY: pos.needsScroll ? "auto" : undefined,
           visibility: pos.ready ? "visible" : "hidden",
         }}
         onMouseDown={(e) => e.preventDefault()}

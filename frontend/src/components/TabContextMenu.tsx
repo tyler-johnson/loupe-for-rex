@@ -54,9 +54,16 @@ export function TabContextMenu({
   const [rexSubOpen, setRexSubOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; ready: boolean }>({
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    maxHeight?: number;
+    needsScroll: boolean;
+    ready: boolean;
+  }>({
     left: 0,
     top: 0,
+    needsScroll: false,
     ready: false,
   });
 
@@ -103,11 +110,22 @@ export function TabContextMenu({
 
   useLayoutEffect(() => {
     if (!menu) return;
-    const rect = menuRef.current?.getBoundingClientRect();
-    const measuredW = rect?.width || 248;
-    const measuredH = rect?.height || 390;
-    const next = computeCornerMenuPosition(menu.x, menu.y, measuredW, measuredH, 6);
-    setPos({ left: next.left, top: next.top, ready: true });
+    const compute = () => {
+      const el = menuRef.current;
+      const measuredW = el?.offsetWidth || 248;
+      const measuredH = el?.scrollHeight || 390;
+      const next = computeCornerMenuPosition(menu.x, menu.y, measuredW, measuredH, 6);
+      setPos({
+        left: next.left,
+        top: next.top,
+        maxHeight: next.needsScroll ? next.maxHeight : undefined,
+        needsScroll: next.needsScroll,
+        ready: true,
+      });
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
   }, [menu]);
 
   if (!menu) return null;
@@ -145,6 +163,8 @@ export function TabContextMenu({
         style={{
           left: `${pos.left}px`,
           top: `${pos.top}px`,
+          maxHeight: pos.maxHeight ? `${pos.maxHeight}px` : undefined,
+          overflowY: pos.needsScroll ? "auto" : undefined,
           visibility: pos.ready ? "visible" : "hidden",
         }}
         onMouseDown={(e) => e.preventDefault()}
