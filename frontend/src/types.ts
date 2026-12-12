@@ -1,0 +1,91 @@
+import type { FileContent, FileEntry } from "../bindings/loupe-for-rex/models";
+
+export type ViewMode = "preview" | "split" | "source";
+
+export interface TabItem {
+  id: string; // scoped `${host}::${normalizedPath}` key
+  host: string; // "" for local, host label for remote Rex machine
+  path: string;
+  rootPath: string;
+  name: string;
+  ext: string;
+  kind: FileContent["kind"];
+  localUrl: string;
+  encoding: string;
+  size: number;
+  modTime: number;
+  isTooLarge: boolean;
+  /** Latest saved disk content (for text/md/html/svg). */
+  diskContent: string;
+  /** Current buffer content in editor. */
+  content: string;
+  dirty: boolean;
+  viewMode: ViewMode;
+  /** Set when disk changes while dirty === true. */
+  externalChangePending: boolean;
+  /** Incremented to bust iframe/media cache on disk reload. */
+  reloadNonce: number;
+  /** Optional 1-based line number to jump to in CodeEditor. */
+  jumpToLine?: number;
+  /** Incremented on every explicit jump-to-line request so repeat jumps trigger cleanly. */
+  jumpToLineNonce?: number;
+  loading: boolean;
+  error?: string;
+}
+
+export interface TargetRexBlock {
+  host: string; // "" for local, host label for remote Rex machine
+  sessionId: string;
+  sessionLabel: string;
+  blockId: string;
+  blockLabel: string;
+  processName: string;
+  cwd: string;
+  focused: boolean;
+}
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  host: string;
+  sessionId?: string;
+  blockId?: string;
+  entry: FileEntry;
+  rootPath: string;
+}
+
+export interface TabContextMenuState {
+  x: number;
+  y: number;
+  tab: TabItem;
+  tabIndex: number;
+  totalTabs: number;
+  hasCleanTabs: boolean;
+}
+
+export type PromptDialogState =
+  | {
+      kind: "new-file";
+      parentDir: string;
+    }
+  | {
+      kind: "new-folder";
+      parentDir: string;
+    }
+  | {
+      kind: "rename";
+      targetPath: string;
+      currentName: string;
+    }
+  | {
+      kind: "delete";
+      targetPath: string;
+      name: string;
+      isDir: boolean;
+    };
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone: "info" | "success" | "error";
+}

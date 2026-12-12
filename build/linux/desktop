@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Loupe
+Comment=Cross-platform desktop companion for Rex
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/loupe.exe %u
+Terminal=false
+Type=Application
+Icon=loupe.exe
+Categories=Utility;
+StartupWMClass=loupe.exe
+
+ 

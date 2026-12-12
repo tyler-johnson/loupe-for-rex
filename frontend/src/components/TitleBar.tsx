@@ -1,0 +1,368 @@
+import { useEffect, useState } from "react";
+import { Window } from "@wailsio/runtime";
+import {
+  Check,
+  Copy,
+  Minus,
+  PanelLeft,
+  PanelRight,
+  Search,
+  Settings,
+  Square,
+  X,
+} from "lucide-react";
+import { isMacOS, modKeyLabel } from "../lib/platform";
+
+type MenuId = "file" | "edit" | "view";
+
+interface MenuEntry {
+  type: "item" | "separator";
+  label?: string;
+  shortcut?: string;
+  command?: string;
+  checked?: boolean;
+  disabled?: boolean;
+}
+
+interface TitleBarProps {
+  osName: string;
+  fileManagerLabel: string;
+  activeTabName: string | null;
+  hasActiveTab: boolean;
+  isRemoteActiveTab: boolean;
+  canSave: boolean;
+  hasTabs: boolean;
+  canTogglePreview: boolean;
+  hasTargetRexBlock: boolean;
+  sidebarOpen: boolean;
+  sidebarPosition: "left" | "right";
+  showHidden: boolean;
+  wordWrap: boolean;
+  onCommand: (command: string) => void;
+  onOpenQuickOpen: () => void;
+  onToggleSidebar: () => void;
+  onOpenSettings: () => void;
+}
+
+export function TitleBar({
+  osName,
+  fileManagerLabel,
+  activeTabName,
+  hasActiveTab,
+  isRemoteActiveTab,
+  canSave,
+  hasTabs,
+  canTogglePreview,
+  hasTargetRexBlock,
+  sidebarOpen,
+  sidebarPosition,
+  showHidden,
+  wordWrap,
+  onCommand,
+  onOpenQuickOpen,
+  onToggleSidebar,
+  onOpenSettings,
+}: TitleBarProps) {
+  const [isMaximised, setIsMaximised] = useState(false);
+  const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
+
+  const mac = isMacOS(osName);
+  const isWindows = osName === "windows";
+  const mod = modKeyLabel(osName);
+
+  useEffect(() => {
+    if (!isWindows) return;
+    const syncMax = () => {
+      Window.IsMaximised()
+        .then((v) => setIsMaximised(!!v))
+        .catch(() => {});
+    };
+    syncMax();
+    window.addEventListener("resize", syncMax);
+    return () => window.removeEventListener("resize", syncMax);
+  }, [isWindows]);
+
+  // Close custom dropdown menu on Escape or clicking outside the app window.
+  useEffect(() => {
+    if (!openMenu) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    const handleBlur = () => setOpenMenu(null);
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [openMenu]);
+
+  const handleToggleMaximise = () => {
+    Window.ToggleMaximise()
+      .then(() => Window.IsMaximised())
+      .then((v) => setIsMaximised(!!v))
+      .catch(() => {});
+  };
+
+  const getMenuEntries = (id: MenuId): MenuEntry[] => {
+    switch (id) {
+      case "file":
+        return [
+          { type: "item", label: "Open Folder...", shortcut: `${mod}+O`, command: "file.open-folder" },
+          { type: "item", label: "Quick Open File...", shortcut: `${mod}+P`, command: "file.quick-open" },
+          { type: "separator" },
+          { type: "item", label: "Save", shortcut: `${mod}+S`, command: "file.save", disabled: !canSave },
+          { type: "item", label: "Reload Active File", command: "file.reload", disabled: !hasActiveTab },
+          { type: "item", label: "Close Tab", shortcut: `${mod}+W`, command: "file.close-tab", disabled: !hasActiveTab },
+          { type: "item", label: "Close All Tabs", command: "file.close-all", disabled: !hasTabs },
+          { type: "separator" },
+          ...(isRemoteActiveTab
+            ? [{ type: "item" as const, label: "Download Locally...", command: "file.download-remote", disabled: !hasActiveTab }]
+            : [
+                { type: "item" as const, label: fileManagerLabel, command: "file.reveal", disabled: !hasActiveTab },
+                { type: "item" as const, label: "Open with Default App", command: "file.open-default", disabled: !hasActiveTab },
+              ]),
+          { type: "separator" },
+          { type: "item", label: "Settings...", shortcut: `${mod}+,`, command: "app.settings" },
+          { type: "separator" },
+          { type: "item", label: "Exit", shortcut: "Alt+F4", command: "app.quit" },
+        ];
+      case "edit":
+        return [
+          { type: "item", label: "Word Wrap", shortcut: "Alt+Z", command: "edit.toggle-word-wrap", checked: wordWrap },
+          { type: "separator" },
+          { type: "item", label: "Copy Relative Path", command: "edit.copy-relative", disabled: !hasActiveTab },
+          { type: "item", label: "Copy Absolute Path", command: "edit.copy-absolute", disabled: !hasActiveTab },
+          {
+            type: "item",
+            label: "Send Active File to Rex",
+            command: "edit.send-rex",
+            disabled: !hasActiveTab || !hasTargetRexBlock,
+          },
+          { type: "separator" },
+          { type: "item", label: "Settings...", shortcut: `${mod}+,`, command: "app.settings" },
+        ];
+      case "view":
+        return [
+          { type: "item", label: "Show Sidebar", shortcut: `${mod}+B`, command: "view.toggle-sidebar", checked: sidebarOpen },
+          {
+            type: "item",
+            label: sidebarPosition === "left" ? "Move Sidebar to Right" : "Move Sidebar to Left",
+            command: "view.toggle-sidebar-position",
+          },
+          { type: "item", label: "Show Ignored & Dotfiles", command: "view.toggle-hidden", checked: showHidden },
+          {
+            type: "item",
+            label: "Toggle Preview / Source",
+            shortcut: `${mod}+Shift+V`,
+            command: "view.toggle-preview",
+            disabled: !canTogglePreview,
+          },
+          { type: "separator" },
+          { type: "item", label: "Zoom In", shortcut: `${mod}+=`, command: "view.zoom-in" },
+          { type: "item", label: "Zoom Out", shortcut: `${mod}+-`, command: "view.zoom-out" },
+          { type: "item", label: "Reset Zoom", shortcut: `${mod}+0`, command: "view.zoom-reset" },
+          { type: "separator" },
+          { type: "item", label: "Refresh Rex Sessions", command: "rex.refresh" },
+        ];
+    }
+  };
+
+  const renderMenuButton = (id: MenuId, label: string) => {
+    const isOpen = openMenu === id;
+    const entries = isOpen ? getMenuEntries(id) : [];
+
+    return (
+      <div key={id} className="relative wails-no-drag">
+        <button
+          type="button"
+          onClick={() => setOpenMenu((cur) => (cur === id ? null : id))}
+          onMouseEnter={() => {
+            if (openMenu !== null && openMenu !== id) {
+              setOpenMenu(id);
+            }
+          }}
+          className={`px-2.5 h-7 rounded text-[13px] transition-colors cursor-pointer ${
+            isOpen
+              ? "bg-[var(--bg-active)] text-[var(--text-heading)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          {label}
+        </button>
+
+        {isOpen && (
+          <div className="absolute left-0 top-full mt-1 z-50 w-[256px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none">
+            {entries.map((item, idx) =>
+              item.type === "separator" ? (
+                <div key={`sep-${idx}`} className="my-1 border-t border-[var(--border-subtle)]" />
+              ) : (
+                <button
+                  key={item.label}
+                  type="button"
+                  disabled={item.disabled}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (item.command) onCommand(item.command);
+                  }}
+                  className={`w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] transition-colors ${
+                    item.disabled
+                      ? "text-[var(--text-muted)] opacity-45 cursor-not-allowed"
+                      : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                      {item.checked ? (
+                        <Check className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      ) : null}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.shortcut && (
+                    <span className="text-[11.5px] font-mono text-[var(--text-muted)] shrink-0">
+                      {item.shortcut}
+                    </span>
+                  )}
+                </button>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      {/* Full-screen transparent click shield ABOVE iframes so clicking web browser panes closes top menu */}
+      {openMenu && (
+        <div
+          className="fixed inset-0 z-40"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setOpenMenu(null);
+          }}
+        />
+      )}
+
+      <header
+        className={`wails-drag relative z-50 h-[38px] bg-[var(--bg-shell)] flex items-center justify-between select-none shrink-0 ${
+          mac ? "pl-[78px] pr-2.5" : "pl-2.5 pr-0"
+        }`}
+      >
+        {/* Left: App icon + File / Edit / View menus */}
+        <div className="flex items-center gap-1 min-w-0 shrink-0">
+          <img
+            src="/icon.png"
+            alt="Loupe for Rex"
+            draggable={false}
+            className="w-[20px] h-[20px] mr-1.5 shrink-0 pointer-events-none"
+          />
+
+          {!mac && (
+            <nav className="flex items-center gap-0.5" aria-label="Application menu">
+              {renderMenuButton("file", "File")}
+              {renderMenuButton("edit", "Edit")}
+              {renderMenuButton("view", "View")}
+            </nav>
+          )}
+
+          {mac && (
+            <span className="text-[13px] font-medium text-[var(--text-secondary)] mr-2">
+              Loupe for Rex
+            </span>
+          )}
+        </div>
+
+        {/* Center: VS Code-style Quick Open command pill */}
+        <div className="flex-1 flex items-center justify-center px-4 min-w-0">
+          <button
+            type="button"
+            onClick={onOpenQuickOpen}
+            title={`Quick Open (${mod}+P)`}
+            className="wails-no-drag flex items-center justify-between gap-3 w-full max-w-[440px] h-[28px] px-3 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span className="text-[12.5px] leading-[1.35] truncate">
+                {activeTabName ? `${activeTabName} — Loupe for Rex` : "Loupe for Rex"}
+              </span>
+            </span>
+            <kbd className="inline-flex items-center justify-center h-[18px] px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-mono leading-none text-[var(--text-muted)] shrink-0">
+              {mod}+P
+            </kbd>
+          </button>
+        </div>
+
+        {/* Right: Sidebar toggle + Settings + Windows caption buttons */}
+        <div className="flex items-center h-full shrink-0">
+          <div className="flex items-center gap-0.5 pr-1.5">
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title={`${sidebarOpen ? "Hide" : "Show"} Sidebar (${mod}+B)`}
+              className={`wails-no-drag p-1.5 rounded transition-colors cursor-pointer ${
+                sidebarOpen
+                  ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              {sidebarPosition === "right" ? (
+                <PanelRight className="w-4 h-4" />
+              ) : (
+                <PanelLeft className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title={`Settings (${mod}+,)`}
+              className="wails-no-drag p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Native-proportioned Windows caption buttons */}
+          {isWindows && (
+            <div className="flex items-center h-full">
+              <button
+                type="button"
+                onClick={() => void Window.Minimise()}
+                title="Minimize"
+                aria-label="Minimize"
+                className="wails-no-drag w-[46px] h-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleMaximise}
+                title={isMaximised ? "Restore Down" : "Maximize"}
+                aria-label={isMaximised ? "Restore Down" : "Maximize"}
+                className="wails-no-drag w-[46px] h-full flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                {isMaximised ? (
+                  <Copy className="w-3.5 h-3.5 -scale-x-100" />
+                ) : (
+                  <Square className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void Window.Close()}
+                title="Close"
+                aria-label="Close"
+                className="wails-no-drag w-[46px] h-full flex items-center justify-center text-[var(--text-secondary)] hover:text-white hover:bg-[#c42b1c] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+    </>
+  );
+}

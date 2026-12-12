@@ -1,0 +1,349 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  FilePlus,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  Send,
+  Trash2,
+} from "lucide-react";
+import type { ContextMenuState } from "../types";
+
+interface ContextMenuProps {
+  menu: ContextMenuState | null;
+  fileManagerLabel: string;
+  hasTargetRexBlock: boolean;
+  onClose: () => void;
+  onOpen: (host: string, path: string, rootPath: string, forceSource: boolean) => void;
+  onSendToRex: (host: string, path: string, rootPath: string, mode: "at" | "relative" | "absolute") => void;
+  onCopyPath: (path: string, rootPath: string, mode: "relative" | "absolute") => void;
+  onReveal: (path: string) => void;
+  onOpenDefault: (path: string) => void;
+  onDownloadRemote: (host: string, path: string) => void;
+  onNewFile: (parentDir: string) => void;
+  onNewFolder: (parentDir: string) => void;
+  onRename: (path: string, currentName: string) => void;
+  onDelete: (path: string, name: string, isDir: boolean) => void;
+}
+
+export function ContextMenu({
+  menu,
+  fileManagerLabel,
+  hasTargetRexBlock,
+  onClose,
+  onOpen,
+  onSendToRex,
+  onCopyPath,
+  onReveal,
+  onOpenDefault,
+  onDownloadRemote,
+  onNewFile,
+  onNewFolder,
+  onRename,
+  onDelete,
+}: ContextMenuProps) {
+  const [rexSubOpen, setRexSubOpen] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const openSubmenu = () => {
+    clearCloseTimer();
+    setRexSubOpen(true);
+  };
+
+  const scheduleCloseSubmenu = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setRexSubOpen(false);
+    }, 150);
+  };
+
+  useEffect(() => {
+    clearCloseTimer();
+    setRexSubOpen(false);
+    return clearCloseTimer;
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const handleBlur = () => onClose();
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [menu, onClose]);
+
+  if (!menu) return null;
+
+  const { entry, rootPath, host } = menu;
+  const isRemote = !!host;
+  const parentDirForNew = entry.isDir
+    ? entry.path
+    : entry.path.replace(/[\\/][^\\/]+$/, "");
+
+  const menuWidth = 240;
+  const menuHeight = isRemote ? 250 : 380;
+  const left = Math.min(menu.x, window.innerWidth - menuWidth - 12);
+  const top = Math.min(menu.y, window.innerHeight - menuHeight - 12);
+  const subMenuLeft = left + menuWidth + 195 > window.innerWidth;
+
+  const itemCls =
+    "w-full flex items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded transition-colors cursor-pointer";
+
+  return (
+    <>
+      {/* Full-screen transparent backdrop sits ABOVE iframes so clicking web browser panes dismisses menu */}
+      <div
+        className="fixed inset-0 z-40"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+
+      <div
+        style={{ left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` }}
+        className="fixed z-50 w-[240px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
+      >
+        {!entry.isDir && (
+          <>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onOpen(host, entry.path, rootPath, false);
+                onClose();
+              }}
+            >
+              <FolderOpen className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>Open</span>
+            </button>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onOpen(host, entry.path, rootPath, true);
+                onClose();
+              }}
+            >
+              <Code2 className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>Open in Source Editor</span>
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+          </>
+        )}
+
+        {/* Send to Rex submenu */}
+        <div
+          className="relative"
+          onMouseEnter={openSubmenu}
+          onMouseLeave={scheduleCloseSubmenu}
+        >
+          <button
+            type="button"
+            disabled={!hasTargetRexBlock}
+            onClick={() => (rexSubOpen ? setRexSubOpen(false) : openSubmenu())}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 text-left text-[13px] rounded transition-colors ${
+              hasTargetRexBlock
+                ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                : "text-[var(--text-muted)] opacity-55 cursor-not-allowed"
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Send className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              <span>Send to Rex</span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+          </button>
+
+          {rexSubOpen && hasTargetRexBlock && (
+            <div
+              onMouseEnter={openSubmenu}
+              onMouseLeave={scheduleCloseSubmenu}
+              className={`absolute -top-1.5 z-50 ${
+                subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
+              }`}
+            >
+              <div className="w-[192px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onSendToRex(host, entry.path, rootPath, "at");
+                    onClose();
+                  }}
+                >
+                  <span className="font-mono text-xs text-[var(--accent-text)]">@relative/path</span>
+                </button>
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onSendToRex(host, entry.path, rootPath, "relative");
+                    onClose();
+                  }}
+                >
+                  <span className="font-mono text-xs">relative/path</span>
+                </button>
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onSendToRex(host, entry.path, rootPath, "absolute");
+                    onClose();
+                  }}
+                >
+                  <span className="font-mono text-xs">absolute/path</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onCopyPath(entry.path, rootPath, "relative");
+            onClose();
+          }}
+        >
+          <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+          <span>Copy Relative Path</span>
+        </button>
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onCopyPath(entry.path, rootPath, "absolute");
+            onClose();
+          }}
+        >
+          <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+          <span>Copy Absolute Path</span>
+        </button>
+
+        {isRemote ? (
+          !entry.isDir && (
+            <>
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  onDownloadRemote(host, entry.path);
+                  onClose();
+                }}
+              >
+                <Download className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Download Locally...</span>
+              </button>
+            </>
+          )
+        ) : (
+          <>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onReveal(entry.path);
+                onClose();
+              }}
+            >
+              <FolderOpen className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>{fileManagerLabel}</span>
+            </button>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onOpenDefault(entry.path);
+                onClose();
+              }}
+            >
+              <ExternalLink className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>Open with Default App</span>
+            </button>
+
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onNewFile(parentDirForNew);
+                onClose();
+              }}
+            >
+              <FilePlus className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>New File...</span>
+            </button>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onNewFolder(parentDirForNew);
+                onClose();
+              }}
+            >
+              <FolderPlus className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>New Folder...</span>
+            </button>
+
+            {entry.path !== rootPath && (
+              <>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onRename(entry.path, entry.name);
+                    onClose();
+                  }}
+                >
+                  <Pencil className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                  <span>Rename...</span>
+                </button>
+                <button
+                  type="button"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] text-[#ef4444] hover:bg-[#ef4444]/15 rounded transition-colors cursor-pointer"
+                  onClick={() => {
+                    onDelete(entry.path, entry.name, entry.isDir);
+                    onClose();
+                  }}
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>Delete...</span>
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  );
+}

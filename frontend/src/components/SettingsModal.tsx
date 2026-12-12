@@ -1,0 +1,544 @@
+import { useEffect, useState } from "react";
+import { Check, Code2, Eye, Monitor, RotateCcw, Server, Terminal, X } from "lucide-react";
+import type { AppSettings, RexHost } from "../../bindings/loupe-for-rex/models";
+import { THEMES } from "../lib/themes";
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: AppSettings;
+  rexHosts: RexHost[];
+  onClose: () => void;
+  onUpdate: (patch: Partial<AppSettings>) => void;
+  onToggleRemoteHost: (hostLabel: string, enabled: boolean) => void;
+  onReset: () => void;
+}
+
+type Category = "editor" | "appearance" | "viewers" | "rex";
+
+const UI_SCALES = [85, 90, 100, 110, 115, 125, 135, 150];
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+  description,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  description: string;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-6 py-3 border-b border-[var(--border-subtle)] last:border-b-0">
+      <div className="space-y-0.5">
+        <div className="text-[13.5px] font-medium text-[var(--text-heading)]">{label}</div>
+        <div className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">{description}</div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`inline-flex items-center w-[40px] h-[22px] p-[3px] rounded-full transition-colors shrink-0 mt-0.5 cursor-pointer ${
+          checked ? "bg-[var(--accent)]" : "bg-[var(--border-strong)]"
+        }`}
+      >
+        <span
+          className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+            checked ? "translate-x-[18px]" : "translate-x-0"
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
+function Segmented<T extends string | number>({
+  value,
+  options,
+  onChange,
+  label,
+  description,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (next: T) => void;
+  label: string;
+  description: string;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-6 py-3 border-b border-[var(--border-subtle)] last:border-b-0">
+      <div className="space-y-0.5">
+        <div className="text-[13.5px] font-medium text-[var(--text-heading)]">{label}</div>
+        <div className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">{description}</div>
+      </div>
+      <div className="flex items-center rounded-md bg-[var(--bg-base)] border border-[var(--border-subtle)] p-0.5 shrink-0">
+        {options.map((opt) => (
+          <button
+            key={String(opt.value)}
+            type="button"
+            onClick={() => onChange(opt.value)}
+            className={`px-2.5 py-1 rounded text-xs transition-colors cursor-pointer ${
+              value === opt.value
+                ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function SettingsModal({
+  open,
+  settings,
+  rexHosts,
+  onClose,
+  onUpdate,
+  onToggleRemoteHost,
+  onReset,
+}: SettingsModalProps) {
+  const [category, setCategory] = useState<Category>("editor");
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const navItem = (id: Category, label: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setCategory(id)}
+      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13.5px] transition-colors cursor-pointer text-left ${
+        category === id
+          ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-heading)]"
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-6"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[820px] h-[600px] max-h-[88vh] rounded-xl bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="h-12 px-5 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
+          <div className="text-[15px] font-semibold text-[var(--text-heading)]">Settings</div>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close (Esc)"
+            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {/* Left Category Sidebar */}
+          <aside className="w-[200px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] p-3 flex flex-col justify-between">
+            <div className="space-y-1">
+              {navItem("editor", "Source Editor", <Code2 className="w-4 h-4 text-[var(--accent)]" />)}
+              {navItem("appearance", "Appearance", <Monitor className="w-4 h-4 text-[#a78bfa]" />)}
+              {navItem("viewers", "Viewers & Preview", <Eye className="w-4 h-4 text-[#34d399]" />)}
+              {navItem("rex", "Rex Integration", <Terminal className="w-4 h-4 text-[#f59e0b]" />)}
+            </div>
+
+            <button
+              type="button"
+              onClick={onReset}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Defaults</span>
+            </button>
+          </aside>
+
+          {/* Right Settings List */}
+          <div className="flex-1 overflow-y-auto px-6 py-4">
+            {category === "editor" && (
+              <div>
+                <Toggle
+                  checked={settings.wordWrap}
+                  onChange={(v) => onUpdate({ wordWrap: v })}
+                  label="Word Wrap"
+                  description="Wrap long lines inside the CodeMirror source editor instead of scrolling horizontally (Alt+Z)."
+                />
+
+                <div className="flex items-start justify-between gap-6 py-3 border-b border-[var(--border-subtle)]">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Editor Font Size</div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)]">Font size in pixels for the source editor.</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="range"
+                      min={11}
+                      max={24}
+                      value={settings.editorFontSize}
+                      onChange={(e) => onUpdate({ editorFontSize: Number(e.target.value) })}
+                      className="w-28 accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span className="w-11 text-right font-mono text-xs text-[var(--text-primary)]">
+                      {settings.editorFontSize}px
+                    </span>
+                  </div>
+                </div>
+
+                <Segmented
+                  value={settings.tabSize}
+                  options={[
+                    { value: 2, label: "2" },
+                    { value: 4, label: "4" },
+                    { value: 8, label: "8" },
+                  ]}
+                  onChange={(v) => onUpdate({ tabSize: v })}
+                  label="Tab Size"
+                  description="Number of spaces rendered per tab stop."
+                />
+
+                <Toggle
+                  checked={settings.insertSpaces}
+                  onChange={(v) => onUpdate({ insertSpaces: v })}
+                  label="Insert Spaces"
+                  description="Insert spaces when pressing Tab instead of literal tab characters."
+                />
+
+                <Toggle
+                  checked={settings.showLineNumbers}
+                  onChange={(v) => onUpdate({ showLineNumbers: v })}
+                  label="Line Numbers"
+                  description="Display line numbers in the editor gutter."
+                />
+
+                <Toggle
+                  checked={settings.highlightActiveLine}
+                  onChange={(v) => onUpdate({ highlightActiveLine: v })}
+                  label="Highlight Active Line"
+                  description="Subtly highlight the line currently containing the cursor."
+                />
+
+                <Toggle
+                  checked={settings.autoCloseBrackets}
+                  onChange={(v) => onUpdate({ autoCloseBrackets: v })}
+                  label="Auto-Close Brackets & Quotes"
+                  description="Automatically insert matching closing brackets and quotation marks."
+                />
+
+                <Toggle
+                  checked={settings.showFoldGutter}
+                  onChange={(v) => onUpdate({ showFoldGutter: v })}
+                  label="Code Folding Gutter"
+                  description="Show collapse/expand fold controls next to line numbers."
+                />
+
+                <div className="py-3 space-y-2">
+                  <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Editor Font Family</div>
+                  <input
+                    type="text"
+                    value={settings.editorFontFamily}
+                    onChange={(e) => onUpdate({ editorFontFamily: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded bg-[var(--bg-base)] border border-[var(--border-strong)] font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {category === "appearance" && (
+              <div>
+                {/* Color Theme Grid */}
+                <div className="py-3 border-b border-[var(--border-subtle)] space-y-3">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Color Theme</div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)]">
+                      Follow your OS appearance or pick a curated dark or light palette.
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {THEMES.map((t) => {
+                      const active = settings.theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => onUpdate({ theme: t.id })}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                            active
+                              ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-base)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="flex items-center -space-x-1 shrink-0">
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-black/25"
+                                style={{ backgroundColor: t.swatches[0] }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-black/25"
+                                style={{ backgroundColor: t.swatches[1] }}
+                              />
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-black/25"
+                                style={{ backgroundColor: t.swatches[2] }}
+                              />
+                            </span>
+                            <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                              {t.label}
+                            </span>
+                          </div>
+                          {active && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Segmented
+                  value={settings.sidebarPosition}
+                  options={[
+                    { value: "left", label: "Left" },
+                    { value: "right", label: "Right" },
+                  ]}
+                  onChange={(v) => onUpdate({ sidebarPosition: v })}
+                  label="File Browser Position"
+                  description="Dock the file explorer sidebar on the left or right side of the window."
+                />
+
+                <div className="flex items-start justify-between gap-6 py-3 border-b border-[var(--border-subtle)]">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Interface Zoom</div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)]">
+                      Scale the entire interface cleanly for high-DPI / 1440p / 4K monitors (Ctrl+= / Ctrl+- / Ctrl+0).
+                    </div>
+                  </div>
+                  <select
+                    value={settings.uiScale}
+                    onChange={(e) => onUpdate({ uiScale: Number(e.target.value) })}
+                    className="bg-[var(--bg-base)] border border-[var(--border-strong)] rounded-md px-2.5 py-1.5 text-xs font-mono text-[var(--text-primary)] outline-none focus:border-[var(--accent)] cursor-pointer"
+                  >
+                    {UI_SCALES.map((pct) => (
+                      <option key={pct} value={pct} className="bg-[var(--bg-panel)] text-[var(--text-primary)]">
+                        {pct}%
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <Toggle
+                  checked={settings.showHiddenByDefault}
+                  onChange={(v) => onUpdate({ showHiddenByDefault: v })}
+                  label="Show Ignored & Dotfiles by Default"
+                  description="Show .git, node_modules, dist, build, and hidden dotfiles in the file tree on startup."
+                />
+              </div>
+            )}
+
+            {category === "viewers" && (
+              <div>
+                <div className="flex items-start justify-between gap-6 py-3 border-b border-[var(--border-subtle)]">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Markdown Font Size</div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)]">Base body font size for rendered Markdown documents.</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="range"
+                      min={12}
+                      max={22}
+                      value={settings.markdownFontSize}
+                      onChange={(e) => onUpdate({ markdownFontSize: Number(e.target.value) })}
+                      className="w-28 accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span className="w-11 text-right font-mono text-xs text-[var(--text-primary)]">
+                      {settings.markdownFontSize}px
+                    </span>
+                  </div>
+                </div>
+
+                <Segmented
+                  value={settings.defaultMarkdownView}
+                  options={[
+                    { value: "preview", label: "Preview" },
+                    { value: "split", label: "Split" },
+                    { value: "source", label: "Source" },
+                  ]}
+                  onChange={(v) => onUpdate({ defaultMarkdownView: v })}
+                  label="Default Markdown Mode"
+                  description="Initial view mode when opening .md and .mdx files."
+                />
+
+                <Segmented
+                  value={settings.defaultHtmlView}
+                  options={[
+                    { value: "preview", label: "Preview" },
+                    { value: "source", label: "Source" },
+                  ]}
+                  onChange={(v) => onUpdate({ defaultHtmlView: v })}
+                  label="Default HTML / SVG Mode"
+                  description="Initial view mode when opening .html, .htm, and .svg files."
+                />
+
+                <Segmented
+                  value={settings.defaultPdfRenderer}
+                  options={[
+                    { value: "pdfjs", label: "PDF.js" },
+                    { value: "native", label: "Native" },
+                  ]}
+                  onChange={(v) => onUpdate({ defaultPdfRenderer: v })}
+                  label="Default PDF Renderer"
+                  description="Choose bundled PDF.js canvas rendering or the platform WebView PDF plugin."
+                />
+
+                <Toggle
+                  checked={settings.imageCheckerboard}
+                  onChange={(v) => onUpdate({ imageCheckerboard: v })}
+                  label="Image Transparency Grid"
+                  description="Show a checkerboard background behind transparent images and SVGs by default."
+                />
+
+                <Toggle
+                  checked={settings.autoReloadCleanFiles}
+                  onChange={(v) => onUpdate({ autoReloadCleanFiles: v })}
+                  label="Auto-Reload Changed Files"
+                  description="Automatically reload open tabs when files change on disk (unless you have unsaved edits)."
+                />
+              </div>
+            )}
+
+            {category === "rex" && (
+              <div>
+                <Segmented
+                  value={settings.defaultRexPathFormat}
+                  options={[
+                    { value: "at", label: "@relative" },
+                    { value: "relative", label: "relative" },
+                    { value: "absolute", label: "absolute" },
+                  ]}
+                  onChange={(v) => onUpdate({ defaultRexPathFormat: v })}
+                  label="Default Send-to-Rex Format"
+                  description="Path format used by the quick @file button in the status bar and Edit menu."
+                />
+
+                <Toggle
+                  checked={settings.appendTrailingSpaceOnSend}
+                  onChange={(v) => onUpdate({ appendTrailingSpaceOnSend: v })}
+                  label="Append Trailing Space on Send"
+                  description="Add a space after the inserted path so you can immediately type instructions in Rex."
+                />
+
+                {/* Remote Rex Hosts */}
+                <div className="pt-4 mt-1 border-t border-[var(--border-subtle)] space-y-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--text-heading)]">
+                      <Server className="w-4 h-4 text-[var(--accent)]" />
+                      <span>Remote Rex Hosts</span>
+                    </div>
+                    <div className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                      Remote machines configured in Rex appear automatically. Toggle a host off to hide its sessions and disconnect.
+                    </div>
+                  </div>
+
+                  {rexHosts.length === 0 ? (
+                    <div className="px-3.5 py-3 rounded-lg bg-[var(--bg-base)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] leading-relaxed">
+                      No remote hosts configured in Rex yet. Run{" "}
+                      <code className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono text-[var(--text-heading)]">
+                        rex hosts add
+                      </code>{" "}
+                      in your terminal to add a remote machine.
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] divide-y divide-[var(--border-subtle)]">
+                      {rexHosts.map((host) => {
+                        const statusColor = !host.enabled
+                          ? "bg-[var(--text-muted)]"
+                          : host.connected
+                            ? "bg-[#34d399]"
+                            : "bg-[#f59e0b]";
+                        const statusLabel = !host.enabled
+                          ? "Hidden"
+                          : host.connected
+                            ? "Connected"
+                            : "Offline";
+                        const primaryEndpoint = host.endpoints?.[0] ?? "";
+
+                        return (
+                          <div
+                            key={host.id || host.label}
+                            className="flex items-center justify-between gap-4 px-3.5 py-3"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[13.5px] font-medium text-[var(--text-heading)] truncate">
+                                  {host.label}
+                                </span>
+                                <span
+                                  title={host.error || statusLabel}
+                                  className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] shrink-0"
+                                >
+                                  <span className={`w-1.5 h-1.5 rounded-full ${statusColor}`} />
+                                  <span>{statusLabel}</span>
+                                </span>
+                              </div>
+                              {primaryEndpoint && (
+                                <div className="text-xs font-mono text-[var(--text-muted)] truncate" title={primaryEndpoint}>
+                                  {primaryEndpoint}
+                                </div>
+                              )}
+                              {host.enabled && !host.connected && host.error && (
+                                <div className="text-[11.5px] text-[#f59e0b] truncate" title={host.error}>
+                                  {host.error}
+                                </div>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={host.enabled}
+                              aria-label={`Toggle remote host ${host.label}`}
+                              onClick={() => onToggleRemoteHost(host.label, !host.enabled)}
+                              className={`inline-flex items-center w-[40px] h-[22px] p-[3px] rounded-full transition-colors shrink-0 cursor-pointer ${
+                                host.enabled ? "bg-[var(--accent)]" : "bg-[var(--border-strong)]"
+                              }`}
+                            >
+                              <span
+                                className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                                  host.enabled ? "translate-x-[18px]" : "translate-x-0"
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

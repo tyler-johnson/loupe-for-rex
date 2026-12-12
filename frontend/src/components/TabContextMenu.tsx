@@ -1,0 +1,352 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  RotateCw,
+  Send,
+  X,
+} from "lucide-react";
+import type { TabContextMenuState } from "../types";
+import { modKeyLabel } from "../lib/platform";
+
+interface TabContextMenuProps {
+  menu: TabContextMenuState | null;
+  osName: string;
+  fileManagerLabel: string;
+  hasTargetRexBlock: boolean;
+  onClose: () => void;
+  onCloseTab: (tabId: string) => void;
+  onCloseOthers: (tabId: string) => void;
+  onCloseToRight: (tabId: string) => void;
+  onCloseSaved: () => void;
+  onCloseAll: () => void;
+  onSendToRex: (host: string, path: string, rootPath: string, mode: "at" | "relative" | "absolute") => void;
+  onCopyPath: (path: string, rootPath: string, mode: "relative" | "absolute") => void;
+  onReveal: (path: string) => void;
+  onOpenDefault: (path: string) => void;
+  onDownloadRemote: (host: string, path: string) => void;
+  onReload: (tabId: string) => void;
+}
+
+export function TabContextMenu({
+  menu,
+  osName,
+  fileManagerLabel,
+  hasTargetRexBlock,
+  onClose,
+  onCloseTab,
+  onCloseOthers,
+  onCloseToRight,
+  onCloseSaved,
+  onCloseAll,
+  onSendToRex,
+  onCopyPath,
+  onReveal,
+  onOpenDefault,
+  onDownloadRemote,
+  onReload,
+}: TabContextMenuProps) {
+  const [rexSubOpen, setRexSubOpen] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const openSubmenu = () => {
+    clearCloseTimer();
+    setRexSubOpen(true);
+  };
+
+  const scheduleCloseSubmenu = () => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setRexSubOpen(false);
+    }, 150);
+  };
+
+  useEffect(() => {
+    clearCloseTimer();
+    setRexSubOpen(false);
+    return clearCloseTimer;
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const handleBlur = () => onClose();
+    window.addEventListener("keydown", handleKey);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [menu, onClose]);
+
+  if (!menu) return null;
+
+  const { tab, tabIndex, totalTabs, hasCleanTabs } = menu;
+  const isRemote = !!tab.host;
+  const hasOthers = totalTabs > 1;
+  const hasRight = tabIndex < totalTabs - 1;
+  const mod = modKeyLabel(osName);
+
+  const menuWidth = 248;
+  const menuHeight = 390;
+  const left = Math.min(menu.x, window.innerWidth - menuWidth - 12);
+  const top = Math.min(menu.y, window.innerHeight - menuHeight - 12);
+  const subMenuLeft = left + menuWidth + 195 > window.innerWidth;
+
+  const itemCls =
+    "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded transition-colors cursor-pointer";
+  const disabledCls =
+    "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 text-left text-[13px] text-[var(--text-muted)] opacity-45 rounded cursor-not-allowed";
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-40"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+
+      <div
+        style={{ left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` }}
+        className="fixed z-50 w-[248px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 select-none"
+      >
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onCloseTab(tab.id);
+            onClose();
+          }}
+        >
+          <span className="flex items-center gap-2.5">
+            <X className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+            <span>Close</span>
+          </span>
+          <span className="text-[11.5px] font-mono text-[var(--text-muted)]">{mod}+W</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasOthers}
+          className={hasOthers ? itemCls : disabledCls}
+          onClick={() => {
+            onCloseOthers(tab.id);
+            onClose();
+          }}
+        >
+          <span className="pl-[26px]">Close Others</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasRight}
+          className={hasRight ? itemCls : disabledCls}
+          onClick={() => {
+            onCloseToRight(tab.id);
+            onClose();
+          }}
+        >
+          <span className="pl-[26px]">Close to the Right</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasCleanTabs}
+          className={hasCleanTabs ? itemCls : disabledCls}
+          onClick={() => {
+            onCloseSaved();
+            onClose();
+          }}
+        >
+          <span className="pl-[26px]">Close Saved</span>
+        </button>
+
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onCloseAll();
+            onClose();
+          }}
+        >
+          <span className="pl-[26px]">Close All</span>
+        </button>
+
+        <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+        {/* Send to Rex submenu */}
+        <div
+          className="relative"
+          onMouseEnter={openSubmenu}
+          onMouseLeave={scheduleCloseSubmenu}
+        >
+          <button
+            type="button"
+            disabled={!hasTargetRexBlock}
+            onClick={() => (rexSubOpen ? setRexSubOpen(false) : openSubmenu())}
+            className={hasTargetRexBlock ? itemCls : disabledCls}
+          >
+            <span className="flex items-center gap-2.5">
+              <Send className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              <span>Send to Rex</span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+          </button>
+
+          {rexSubOpen && hasTargetRexBlock && (
+            <div
+              onMouseEnter={openSubmenu}
+              onMouseLeave={scheduleCloseSubmenu}
+              className={`absolute -top-1.5 z-50 ${
+                subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
+              }`}
+            >
+              <div className="w-[192px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onSendToRex(tab.host, tab.path, tab.rootPath, "at");
+                    onClose();
+                  }}
+                >
+                  <span className="font-mono text-xs text-[var(--accent-text)]">@relative/path</span>
+                </button>
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onSendToRex(tab.host, tab.path, tab.rootPath, "relative");
+                    onClose();
+                  }}
+                >
+                  <span className="font-mono text-xs">relative/path</span>
+                </button>
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onSendToRex(tab.host, tab.path, tab.rootPath, "absolute");
+                    onClose();
+                  }}
+                >
+                  <span className="font-mono text-xs">absolute/path</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onCopyPath(tab.path, tab.rootPath, "relative");
+            onClose();
+          }}
+        >
+          <span className="flex items-center gap-2.5">
+            <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+            <span>Copy Relative Path</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onCopyPath(tab.path, tab.rootPath, "absolute");
+            onClose();
+          }}
+        >
+          <span className="flex items-center gap-2.5">
+            <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+            <span>Copy Absolute Path</span>
+          </span>
+        </button>
+
+        <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+        {isRemote ? (
+          <button
+            type="button"
+            className={itemCls}
+            onClick={() => {
+              onDownloadRemote(tab.host, tab.path);
+              onClose();
+            }}
+          >
+            <span className="flex items-center gap-2.5">
+              <Download className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>Download Locally...</span>
+            </span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onReveal(tab.path);
+                onClose();
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <FolderOpen className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>{fileManagerLabel}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onOpenDefault(tab.path);
+                onClose();
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <ExternalLink className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Open with Default App</span>
+              </span>
+            </button>
+          </>
+        )}
+
+        <button
+          type="button"
+          className={itemCls}
+          onClick={() => {
+            onReload(tab.id);
+            onClose();
+          }}
+        >
+          <span className="flex items-center gap-2.5">
+            <RotateCw className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+            <span>{isRemote ? "Reload from Remote" : "Reload from Disk"}</span>
+          </span>
+        </button>
+      </div>
+    </>
+  );
+}

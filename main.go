@@ -1,0 +1,130 @@
+package main
+
+import (
+	"embed"
+	"log"
+	"os"
+	"runtime"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func init() {
+	application.RegisterEvent[RexState]("rex:state-changed")
+	application.RegisterEvent[DirChangedEvent]("fs:dir-changed")
+	application.RegisterEvent[FileChangedEvent]("fs:file-changed")
+	application.RegisterEvent[ContextMenuActionEvent]("ui:context-action")
+	application.RegisterEvent[AppCommandEvent]("ui:app-command")
+	application.RegisterEvent[OpenTargetRequest]("ui:open-target")
+}
+
+func main() {
+	registry := NewRootRegistry()
+	remoteCache := NewRemoteCache()
+	watcherService := NewWatcherService()
+	settingsService := NewSettingsService()
+	rexService := NewRexService(registry, watcherService, settingsService)
+	fileService := NewFileService(registry, watcherService, rexService, remoteCache)
+	deepLinkService := NewDeepLinkService(rexService)
+
+	app := application.New(application.Options{
+		Name:        "Loupe for Rex",
+		Description: "Lightweight cross-platform desktop companion for Rex",
+		Services: []application.Service{
+			application.NewService(watcherService),
+			application.NewService(settingsService),
+			application.NewService(fileService),
+			application.NewService(rexService),
+			application.NewService(deepLinkService),
+		},
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "dev.loupe.rex",
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				deepLinkService.handleSecondInstance(data)
+			},
+		},
+		Assets: application.AssetOptions{
+			Handler:        application.AssetFileServerFS(assets),
+			Middleware:     LocalAssetMiddleware(registry, rexService, remoteCache),
+			DisableLogging: true,
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+	})
+
+	watcherService.setApp(app)
+	rexService.setApp(app)
+	fileService.setApp(app)
+	settingsService.setApp(app)
+	deepLinkService.setApp(app)
+
+	rexService.setLoupeURLHandler(func(rawURL, host, sessionID, blockID string) {
+		deepLinkService.handleURL(rawURL, host, sessionID, blockID)
+	})
+
+	// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux).
+	_ = registerURLScheme()
+
+	// Queue any cold-start CLI arguments (`loupe path/to/file.md`, `loupe "loupe://..."`).
+	if len(os.Args) > 1 {
+		wd, _ := os.Getwd()
+		deepLinkService.enqueueColdStartArgs(os.Args[1:], wd)
+	}
+
+	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(event *application.ApplicationEvent) {
+		if event == nil || event.Context() == nil {
+			return
+		}
+		if rawURL := event.Context().URL(); rawURL != "" {
+			deepLinkService.handleURL(rawURL, "", "", "")
+		}
+	})
+
+	app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(event *application.ApplicationEvent) {
+		if event == nil || event.Context() == nil {
+			return
+		}
+		ctx := event.Context()
+		if files := ctx.OpenedFiles(); len(files) > 0 {
+			for _, f := range files {
+				deepLinkService.handleOpenFile(f)
+			}
+			return
+		}
+		if filename := ctx.Filename(); filename != "" {
+			deepLinkService.handleOpenFile(filename)
+		}
+	})
+
+	configurePlatformMenu(app)
+
+	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "Loupe for Rex",
+		Width:            1280,
+		Height:           820,
+		MinWidth:         760,
+		MinHeight:        500,
+		Frameless:        runtime.GOOS == "windows",
+		BackgroundColour: application.NewRGB(15, 17, 21),
+		URL:              "/",
+		Windows: application.WindowsWindow{
+			Theme:       application.Dark,
+			DisableMenu: true,
+		},
+		Mac: application.MacWindow{
+			Appearance:              application.NSAppearanceNameDarkAqua,
+			TitleBar:                application.MacTitleBarHiddenInset,
+			InvisibleTitleBarHeight: 38,
+		},
+	})
+	deepLinkService.setMainWindow(mainWindow)
+
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

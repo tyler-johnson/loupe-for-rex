@@ -1,0 +1,1740 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Application, Events, Window } from "@wailsio/runtime";
+import { AlertCircle, FolderPlus, RefreshCw, Search, Settings } from "lucide-react";
+import {
+  FsDirChanged,
+  FsFileChanged,
+  RexStateChanged,
+  UiAppCommand,
+  UiOpenTarget,
+} from "../bindings/events";
+import type {
+  AppCommandEvent,
+  AppSettings,
+  DirChangedEvent,
+  FileChangedEvent,
+  FileEntry,
+  ManualRoot,
+  OpenTargetRequest,
+  RexState,
+} from "../bindings/loupe-for-rex/models";
+import { ConsumePendingOpenTargets } from "../bindings/loupe-for-rex/deeplinkservice";
+import {
+  CreateFile,
+  CreateFolder,
+  DeletePath,
+  DownloadRemoteFile,
+  FormatPathForRex,
+  GetManualRoots,
+  ListDir,
+  ListDirRemote,
+  OpenWithDefaultApp,
+  PickAndAddFolder,
+  ReadFile,
+  ReadFileRemote,
+  RemoveManualRoot,
+  RenamePath,
+  ResolveRelativePath,
+  ResolveRemoteRelativePath,
+  RevealInFileManager,
+  UnwatchFile,
+  WriteFile,
+  WriteFileRemote,
+} from "../bindings/loupe-for-rex/fileservice";
+import { GetState, Refresh, SendToBlock, SetHiddenRemoteHosts } from "../bindings/loupe-for-rex/rexservice";
+import {
+  GetSettings,
+  ResetSettings,
+  SaveSettings,
+} from "../bindings/loupe-for-rex/settingsservice";
+import type {
+  ContextMenuState,
+  PromptDialogState,
+  TabContextMenuState,
+  TabItem,
+  TargetRexBlock,
+  ToastMessage,
+  ViewMode,
+} from "./types";
+import {
+  defaultViewModeForKind,
+  isEditableKind,
+  isModEvent,
+  modKeyLabel,
+  normalizePathKey,
+  scopedPathKey,
+} from "./lib/platform";
+import { isLightTheme, resolveEffectiveTheme } from "./lib/themes";
+import { TitleBar } from "./components/TitleBar";
+import { Sidebar } from "./components/Sidebar";
+import { TabBar } from "./components/TabBar";
+import { StatusBar } from "./components/StatusBar";
+import { ContextMenu } from "./components/ContextMenu";
+import { TabContextMenu } from "./components/TabContextMenu";
+import { QuickOpenModal } from "./components/QuickOpenModal";
+import { PromptModal } from "./components/PromptModal";
+import { SettingsModal } from "./components/SettingsModal";
+import { CodeEditor } from "./components/viewers/CodeEditor";
+import { MarkdownViewer } from "./components/viewers/MarkdownViewer";
+import { HtmlPreview } from "./components/viewers/HtmlPreview";
+import { PdfViewer } from "./components/viewers/PdfViewer";
+import { MediaViewer } from "./components/viewers/MediaViewer";
+import { BinaryView } from "./components/viewers/BinaryView";
+
+const INITIAL_REX_STATE: RexState = {
+  connected: false,
+  rexFound: false,
+  rexPath: "",
+  error: "",
+  sessions: [],
+  hosts: [],
+  os: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "darwin" : "windows",
+  fileManagerLabel:
+    typeof navigator !== "undefined" && /Mac/i.test(navigator.platform)
+      ? "Reveal in Finder"
+      : "Reveal in Explorer",
+};
+
+const DEFAULT_SETTINGS: AppSettings = {
+  wordWrap: true,
+  editorFontSize: 14,
+  tabSize: 2,
+  insertSpaces: true,
+  showLineNumbers: true,
+  highlightActiveLine: true,
+  autoCloseBrackets: true,
+  showFoldGutter: true,
+  editorFontFamily:
+    '"JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, ui-monospace, monospace',
+  theme: "dark",
+  sidebarPosition: "left",
+  sidebarOpen: true,
+  sidebarWidth: 290,
+  pinnedCollapsed: false,
+  pinnedHeight: 190,
+  uiScale: 100,
+  showHiddenByDefault: false,
+  markdownFontSize: 15,
+  defaultMarkdownView: "preview",
+  defaultHtmlView: "preview",
+  defaultPdfRenderer: "pdfjs",
+  imageCheckerboard: true,
+  autoReloadCleanFiles: true,
+  defaultRexPathFormat: "at",
+  appendTrailingSpaceOnSend: true,
+  hiddenRemoteHosts: [],
+};
+
+const ZOOM_STEPS = [85, 90, 100, 110, 115, 125, 135, 150];
+
+export default function App() {
+  const [rexState, setRexState] = useState<RexState>(INITIAL_REX_STATE);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true
+  );
+  const [manualRoots, setManualRoots] = useState<ManualRoot[]>([]);
+  const [showHidden, setShowHidden] = useState(false);
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(290);
+  const [isResizing, setIsResizing] = useState(false);
+  const latestSidebarWidthRef = useRef(sidebarWidth);
+  latestSidebarWidthRef.current = sidebarWidth;
+
+  const [dirCache, setDirCache] = useState<Record<string, FileEntry[]>>({});
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const expandedDirMetaRef = useRef<
+    Record<string, { host: string; path: string; sessionId: string; blockId: string }>
+  >({});
+
+  const [tabs, setTabs] = useState<TabItem[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+
+  const [selectedBlockKey, setSelectedBlockKey] = useState<string>("");
+  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
+  const [promptDialog, setPromptDialog] = useState<PromptDialogState | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const recentSavesRef = useRef<Record<string, number>>({});
+  const showHiddenRef = useRef(showHidden);
+  const osNameRef = useRef(rexState.os);
+  const rexStateRef = useRef(rexState);
+  const expandedDirsRef = useRef(expandedDirs);
+  const tabsRef = useRef(tabs);
+  const settingsRef = useRef(settings);
+
+  showHiddenRef.current = showHidden;
+  osNameRef.current = rexState.os;
+  rexStateRef.current = rexState;
+  expandedDirsRef.current = expandedDirs;
+  tabsRef.current = tabs;
+  settingsRef.current = settings;
+
+  // Watch OS color scheme changes for `theme === "system"`.
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, []);
+
+  const effectiveTheme = useMemo(
+    () => resolveEffectiveTheme(settings.theme, systemPrefersDark),
+    [settings.theme, systemPrefersDark]
+  );
+  const lightMode = useMemo(() => isLightTheme(effectiveTheme), [effectiveTheme]);
+
+  // Apply data-theme attribute on <html> cleanly whenever theme changes.
+  useEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
+    document.documentElement.classList.toggle("dark", !lightMode);
+  }, [effectiveTheme, lightMode]);
+
+  const pushToast = useCallback((text: string, tone: ToastMessage["tone"] = "info") => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2800);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      void SaveSettings(next)
+        .then((saved) => {
+          if (saved) setSettings(saved);
+        })
+        .catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    void ResetSettings()
+      .then((def) => {
+        if (def) {
+          setSettings(def);
+          setSidebarOpen(def.sidebarOpen);
+          setSidebarWidth(def.sidebarWidth);
+          void SetHiddenRemoteHosts(def.hiddenRemoteHosts ?? [])
+            .then((st) => {
+              if (st) setRexState(st);
+            })
+            .catch(() => {});
+          pushToast("Settings reset to defaults", "info");
+        }
+      })
+      .catch(() => {});
+  }, [pushToast]);
+
+  const handleToggleRemoteHost = useCallback(
+    (hostLabel: string, enabled: boolean) => {
+      const current = settingsRef.current.hiddenRemoteHosts ?? [];
+      const nextHidden = enabled
+        ? current.filter((h) => h !== hostLabel)
+        : Array.from(new Set([...current, hostLabel]));
+      updateSettings({ hiddenRemoteHosts: nextHidden });
+      void SetHiddenRemoteHosts(nextHidden)
+        .then((st) => {
+          if (st) setRexState(st);
+          pushToast(
+            enabled ? `Showing remote host ${hostLabel}` : `Hidden remote host ${hostLabel}`,
+            "info"
+          );
+        })
+        .catch((err) => {
+          pushToast(err instanceof Error ? err.message : String(err), "error");
+        });
+    },
+    [pushToast, updateSettings]
+  );
+
+  const toggleSidebarOpen = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      updateSettings({ sidebarOpen: next });
+      return next;
+    });
+  }, [updateSettings]);
+
+  // Apply native WebView zoom whenever uiScale changes.
+  useEffect(() => {
+    const factor = Math.max(0.8, Math.min(1.5, (settings.uiScale || 100) / 100));
+    void Window.SetZoom(factor).catch(() => {});
+  }, [settings.uiScale]);
+
+  const stepZoom = useCallback(
+    (direction: "in" | "out" | "reset") => {
+      if (direction === "reset") {
+        updateSettings({ uiScale: 100 });
+        pushToast("Zoom: 100%", "info");
+        return;
+      }
+      const cur = settingsRef.current.uiScale;
+      if (direction === "in") {
+        const next = ZOOM_STEPS.find((s) => s > cur) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+        updateSettings({ uiScale: next });
+        pushToast(`Zoom: ${next}%`, "info");
+      } else {
+        const prevSteps = ZOOM_STEPS.filter((s) => s < cur);
+        const next = prevSteps.length > 0 ? prevSteps[prevSteps.length - 1] : ZOOM_STEPS[0];
+        updateSettings({ uiScale: next });
+        pushToast(`Zoom: ${next}%`, "info");
+      }
+    },
+    [pushToast, updateSettings]
+  );
+
+  const toggleWordWrap = useCallback(() => {
+    const next = !settingsRef.current.wordWrap;
+    updateSettings({ wordWrap: next });
+    pushToast(`Word Wrap: ${next ? "On" : "Off"}`, "info");
+  }, [pushToast, updateSettings]);
+
+  // Derive flattened list of all terminal blocks across all Rex sessions (local + remote).
+  const availableBlocks = useMemo<TargetRexBlock[]>(() => {
+    const list: TargetRexBlock[] = [];
+    for (const sess of rexState.sessions ?? []) {
+      const sessHost = sess.host || "";
+      for (const b of sess.blocks ?? []) {
+        if (b.creatorName !== "com.superlogical.terminal") continue;
+        list.push({
+          host: b.host || sessHost,
+          sessionId: sess.sessionId,
+          sessionLabel: sess.label || sess.sessionId.slice(0, 10),
+          blockId: b.blockId,
+          blockLabel: b.label || "terminal",
+          processName: b.processName || "",
+          cwd: b.cwd || "",
+          focused: b.focused || b.blockId === sess.focusedBlockId,
+        });
+      }
+    }
+    return list;
+  }, [rexState.sessions]);
+
+  useEffect(() => {
+    if (availableBlocks.length === 0) {
+      if (selectedBlockKey !== "") setSelectedBlockKey("");
+      return;
+    }
+    const stillExists = availableBlocks.some(
+      (b) => `${b.host}::${b.sessionId}::${b.blockId}` === selectedBlockKey
+    );
+    if (!stillExists) {
+      const preferred = availableBlocks.find((b) => b.focused) ?? availableBlocks[0];
+      setSelectedBlockKey(`${preferred.host}::${preferred.sessionId}::${preferred.blockId}`);
+    }
+  }, [availableBlocks, selectedBlockKey]);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? null,
+    [tabs, activeTabId]
+  );
+
+  // Local roots only for QuickOpenModal and local file creation matching (remote roots are skipped cleanly).
+  const allRootPaths = useMemo(() => {
+    const paths: string[] = [];
+    const seen = new Set<string>();
+    const add = (p: string) => {
+      const key = normalizePathKey(p, rexState.os);
+      if (!seen.has(key)) {
+        seen.add(key);
+        paths.push(p);
+      }
+    };
+    for (const s of rexState.sessions ?? []) {
+      if (s.host) continue;
+      for (const r of s.roots ?? []) {
+        if (r.host) continue;
+        add(r.path);
+      }
+    }
+    for (const m of manualRoots) {
+      add(m.path);
+    }
+    return paths;
+  }, [rexState.sessions, rexState.os, manualRoots]);
+
+  const loadDirectory = useCallback(
+    async (
+      host: string,
+      dirPath: string,
+      hiddenOverride?: boolean,
+      sessionId = "",
+      blockId = ""
+    ) => {
+      const useHidden = hiddenOverride ?? showHiddenRef.current;
+      const key = scopedPathKey(host, dirPath, osNameRef.current);
+      try {
+        const entries = host
+          ? await ListDirRemote(host, sessionId, blockId, dirPath, useHidden)
+          : await ListDir(dirPath, useHidden);
+        setDirCache((prev) => ({ ...prev, [key]: entries ?? [] }));
+      } catch {
+        setDirCache((prev) => ({ ...prev, [key]: [] }));
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    GetSettings()
+      .then((s) => {
+        if (s) {
+          setSettings(s);
+          setShowHidden(s.showHiddenByDefault);
+          setSidebarOpen(s.sidebarOpen);
+          setSidebarWidth(s.sidebarWidth);
+        }
+      })
+      .catch(() => {});
+
+    GetState()
+      .then((st) => {
+        if (st) setRexState(st);
+      })
+      .catch(() => {});
+
+    GetManualRoots()
+      .then((roots) => {
+        setManualRoots(roots ?? []);
+      })
+      .catch(() => {});
+
+    const offRex = Events.On(RexStateChanged, (ev) => {
+      const next = ev.data as RexState;
+      if (next) setRexState(next);
+    });
+
+    const offDir = Events.On(FsDirChanged, (ev) => {
+      const payload = ev.data as DirChangedEvent;
+      if (!payload?.dirPath) return;
+      const key = scopedPathKey("", payload.dirPath, osNameRef.current);
+      if (expandedDirsRef.current[key]) {
+        void loadDirectory("", payload.dirPath);
+      }
+    });
+
+    const offFile = Events.On(FsFileChanged, (ev) => {
+      const payload = ev.data as FileChangedEvent;
+      if (!payload?.filePath) return;
+      const key = scopedPathKey("", payload.filePath, osNameRef.current);
+
+      const lastSave = recentSavesRef.current[key] ?? 0;
+      if (Date.now() - lastSave < 650) {
+        return;
+      }
+
+      const existing = tabsRef.current.find((t) => t.id === key && !t.host);
+      if (!existing) return;
+
+      if (existing.dirty || !settingsRef.current.autoReloadCleanFiles) {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === key ? { ...t, externalChangePending: true } : t))
+        );
+        return;
+      }
+
+      if (payload.op === "remove") {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === key ? { ...t, error: "File was removed from disk." } : t
+          )
+        );
+        return;
+      }
+
+      ReadFile(existing.path)
+        .then((fc) => {
+          if (!fc) return;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === key && !t.dirty
+                ? {
+                    ...t,
+                    size: fc.size,
+                    modTime: fc.modTime,
+                    kind: fc.kind,
+                    localUrl: fc.localUrl,
+                    encoding: fc.encoding,
+                    isTooLarge: fc.isTooLarge,
+                    diskContent: fc.content,
+                    content: fc.content,
+                    externalChangePending: false,
+                    reloadNonce: t.reloadNonce + 1,
+                    error: undefined,
+                  }
+                : t
+            )
+          );
+        })
+        .catch(() => {});
+    });
+
+    return () => {
+      offRex();
+      offDir();
+      offFile();
+    };
+  }, [loadDirectory]);
+
+  useEffect(() => {
+    for (const [key, isOpen] of Object.entries(expandedDirsRef.current)) {
+      if (isOpen) {
+        const meta = expandedDirMetaRef.current[key];
+        if (meta) {
+          void loadDirectory(meta.host, meta.path, showHidden, meta.sessionId, meta.blockId);
+        }
+      }
+    }
+  }, [showHidden, loadDirectory]);
+
+  const handleToggleDir = useCallback(
+    (host: string, dirPath: string, sessionId = "", blockId = "") => {
+      const key = scopedPathKey(host, dirPath, osNameRef.current);
+      expandedDirMetaRef.current[key] = { host, path: dirPath, sessionId, blockId };
+      const willOpen = !expandedDirsRef.current[key];
+      setExpandedDirs((prev) => ({ ...prev, [key]: willOpen }));
+      if (willOpen) {
+        void loadDirectory(host, dirPath, undefined, sessionId, blockId);
+      }
+    },
+    [loadDirectory]
+  );
+
+  const openFile = useCallback(
+    async (
+      host: string,
+      filePath: string,
+      rootPath: string,
+      forceSource = false,
+      options?: { mode?: ViewMode; line?: number; toastOnError?: boolean }
+    ) => {
+      const requestedMode = options?.mode;
+      const requestedLine = options?.line && options.line > 0 ? Math.floor(options.line) : undefined;
+      const resolveModeForKind = (kind: string, currentMode?: ViewMode): ViewMode => {
+        const s = settingsRef.current;
+        if (forceSource && isEditableKind(kind)) {
+          return "source";
+        }
+        if (requestedMode) {
+          if (kind === "markdown") return requestedMode;
+          if (kind === "html" || kind === "svg") {
+            return requestedMode === "preview" ? "preview" : "source";
+          }
+          if (kind === "text") return "source";
+          return defaultViewModeForKind(kind);
+        }
+        if (requestedLine) {
+          if (kind === "markdown") {
+            if (currentMode === "source" || currentMode === "split") return currentMode;
+            return s.defaultMarkdownView === "source" ? "source" : "split";
+          }
+          if (kind === "html" || kind === "svg") return "source";
+          if (kind === "text") return "source";
+        }
+        if (currentMode) return currentMode;
+        if (kind === "markdown") return s.defaultMarkdownView as ViewMode;
+        if (kind === "html" || kind === "svg") return s.defaultHtmlView as ViewMode;
+        return defaultViewModeForKind(kind);
+      };
+
+      const key = scopedPathKey(host, filePath, osNameRef.current);
+      const existing = tabsRef.current.find((t) => t.id === key);
+
+      if (existing) {
+        setActiveTabId(key);
+        const nextMode = resolveModeForKind(existing.kind, existing.viewMode);
+        const shouldUpdateJump = !!(requestedLine && isEditableKind(existing.kind));
+        const shouldUpdateRoot = !!(rootPath && !existing.rootPath);
+        if (nextMode !== existing.viewMode || shouldUpdateJump || shouldUpdateRoot) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === key
+                ? {
+                    ...t,
+                    viewMode: nextMode,
+                    rootPath: shouldUpdateRoot ? rootPath : t.rootPath,
+                    jumpToLine: shouldUpdateJump ? requestedLine : t.jumpToLine,
+                    jumpToLineNonce: shouldUpdateJump
+                      ? (t.jumpToLineNonce ?? 0) + 1
+                      : t.jumpToLineNonce,
+                  }
+                : t
+            )
+          );
+        }
+        return;
+      }
+
+      const fileName = filePath.split(/[\\/]/).pop() || filePath;
+      const dotIdx = fileName.lastIndexOf(".");
+      const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : "";
+
+      const placeholder: TabItem = {
+        id: key,
+        host,
+        path: filePath,
+        rootPath,
+        name: fileName,
+        ext,
+        kind: "text",
+        localUrl: "",
+        encoding: "UTF-8",
+        size: 0,
+        modTime: 0,
+        isTooLarge: false,
+        diskContent: "",
+        content: "",
+        dirty: false,
+        viewMode: forceSource ? "source" : requestedMode ?? "preview",
+        externalChangePending: false,
+        reloadNonce: 0,
+        jumpToLine: requestedLine,
+        jumpToLineNonce: requestedLine ? 1 : undefined,
+        loading: true,
+      };
+
+      setTabs((prev) => [...prev, placeholder]);
+      setActiveTabId(key);
+
+      try {
+        const fc = host ? await ReadFileRemote(host, filePath) : await ReadFile(filePath);
+        if (!fc) throw new Error("Empty file response");
+        const mode = resolveModeForKind(fc.kind);
+
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === key
+              ? {
+                  ...t,
+                  path: fc.path,
+                  name: fc.name,
+                  ext: fc.ext,
+                  kind: fc.kind,
+                  localUrl: fc.localUrl,
+                  encoding: fc.encoding,
+                  size: fc.size,
+                  modTime: fc.modTime,
+                  isTooLarge: fc.isTooLarge,
+                  diskContent: fc.content,
+                  content: fc.content,
+                  viewMode: mode,
+                  jumpToLine: requestedLine && isEditableKind(fc.kind) ? requestedLine : undefined,
+                  jumpToLineNonce: requestedLine && isEditableKind(fc.kind) ? 1 : undefined,
+                  loading: false,
+                  error: undefined,
+                }
+              : t
+          )
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (options?.toastOnError) {
+          pushToast(msg, "error");
+        }
+        setTabs((prev) =>
+          prev.map((t) => (t.id === key ? { ...t, loading: false, error: msg } : t))
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleOpenTarget = useCallback(
+    async (req: OpenTargetRequest) => {
+      const targetPath = req?.path?.trim() || "";
+      if (!targetPath) {
+        pushToast("Unable to open target: missing file path", "error");
+        return;
+      }
+
+      const targetHost = req.host?.trim() || "";
+      if (targetHost) {
+        const knownHosts = rexStateRef.current.hosts ?? [];
+        const matchedHost = knownHosts.find((h) => h.label === targetHost);
+        if (matchedHost && !matchedHost.enabled) {
+          pushToast(
+            `Remote host "${targetHost}" is hidden. Enable it in Settings to open files from it.`,
+            "error"
+          );
+          return;
+        }
+        if (knownHosts.length > 0 && !matchedHost) {
+          pushToast(`Unknown remote host "${targetHost}"`, "error");
+          return;
+        }
+      }
+
+      const mode: ViewMode | undefined =
+        req.mode === "preview" || req.mode === "split" || req.mode === "source"
+          ? req.mode
+          : undefined;
+      const line = req.line && req.line > 0 ? req.line : undefined;
+      const fallbackRoot =
+        req.rootPath?.trim() ||
+        targetPath.replace(/[\\/][^\\/]+$/, "") ||
+        targetPath;
+
+      await openFile(targetHost, targetPath, fallbackRoot, false, {
+        mode,
+        line,
+        toastOnError: true,
+      });
+    },
+    [openFile, pushToast]
+  );
+
+  // Listen to deep-link / CLI open-target events and drain any cold-start targets on mount.
+  useEffect(() => {
+    const offOpenTarget = Events.On(UiOpenTarget, (ev) => {
+      const req = ev.data as OpenTargetRequest;
+      if (req) {
+        void handleOpenTarget(req);
+      }
+    });
+
+    void ConsumePendingOpenTargets()
+      .then((pending) => {
+        for (const req of pending ?? []) {
+          void handleOpenTarget(req);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      offOpenTarget();
+    };
+  }, [handleOpenTarget]);
+
+  const closeTab = useCallback((tabId: string) => {
+    const closing = tabsRef.current.find((t) => t.id === tabId);
+    if (closing && !closing.host) {
+      void UnwatchFile(closing.path);
+    }
+
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === tabId);
+      if (idx === -1) return prev;
+      const next = prev.filter((t) => t.id !== tabId);
+      setActiveTabId((curActive) => {
+        if (curActive !== tabId) return curActive;
+        if (next.length === 0) return null;
+        return next[Math.min(idx, next.length - 1)].id;
+      });
+      return next;
+    });
+  }, []);
+
+  const closeAllTabs = useCallback(() => {
+    for (const t of tabsRef.current) {
+      if (!t.host) void UnwatchFile(t.path);
+    }
+    setTabs([]);
+    setActiveTabId(null);
+  }, []);
+
+  const closeOtherTabs = useCallback((keepTabId: string) => {
+    for (const t of tabsRef.current) {
+      if (t.id !== keepTabId && !t.host) {
+        void UnwatchFile(t.path);
+      }
+    }
+    setTabs((prev) => prev.filter((t) => t.id === keepTabId));
+    setActiveTabId(keepTabId);
+  }, []);
+
+  const closeTabsToRight = useCallback((tabId: string) => {
+    const idx = tabsRef.current.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const toClose = tabsRef.current.slice(idx + 1);
+    const closedIds = new Set(toClose.map((t) => t.id));
+    for (const t of toClose) {
+      if (!t.host) void UnwatchFile(t.path);
+    }
+    setTabs((prev) => prev.slice(0, idx + 1));
+    setActiveTabId((cur) => (cur && closedIds.has(cur) ? tabId : cur));
+  }, []);
+
+  const closeSavedTabs = useCallback(() => {
+    const toClose = tabsRef.current.filter((t) => !t.dirty);
+    const remaining = tabsRef.current.filter((t) => t.dirty);
+    const closedIds = new Set(toClose.map((t) => t.id));
+    for (const t of toClose) {
+      if (!t.host) void UnwatchFile(t.path);
+    }
+    setTabs(remaining);
+    setActiveTabId((cur) => {
+      if (cur && !closedIds.has(cur)) return cur;
+      return remaining.length > 0 ? remaining[remaining.length - 1].id : null;
+    });
+  }, []);
+
+  const handleEditorChange = useCallback((tabId: string, nextValue: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              content: nextValue,
+              dirty: nextValue !== t.diskContent,
+            }
+          : t
+      )
+    );
+  }, []);
+
+  const saveTab = useCallback(
+    async (tabId: string) => {
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target || !isEditableKind(target.kind) || target.isTooLarge) return;
+      try {
+        recentSavesRef.current[target.id] = Date.now();
+        if (target.host) {
+          await WriteFileRemote(target.host, target.path, target.content);
+        } else {
+          await WriteFile(target.path, target.content);
+        }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  diskContent: t.content,
+                  dirty: false,
+                  externalChangePending: false,
+                  size: new Blob([t.content]).size,
+                  reloadNonce: t.reloadNonce + 1,
+                }
+              : t
+          )
+        );
+        pushToast(
+          target.host ? `Saved ${target.name} (${target.host})` : `Saved ${target.name}`,
+          "success"
+        );
+      } catch (err) {
+        pushToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
+  const reloadTabFromDisk = useCallback(
+    async (tabId: string) => {
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target) return;
+      try {
+        const fc = target.host
+          ? await ReadFileRemote(target.host, target.path)
+          : await ReadFile(target.path);
+        if (!fc) return;
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  size: fc.size,
+                  modTime: fc.modTime,
+                  kind: fc.kind,
+                  localUrl: fc.localUrl,
+                  encoding: fc.encoding,
+                  isTooLarge: fc.isTooLarge,
+                  diskContent: fc.content,
+                  content: fc.content,
+                  dirty: false,
+                  externalChangePending: false,
+                  reloadNonce: t.reloadNonce + 1,
+                  error: undefined,
+                }
+              : t
+          )
+        );
+      } catch (err) {
+        pushToast(`Reload failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
+  const changeViewMode = useCallback((tabId: string, mode: ViewMode) => {
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, viewMode: mode } : t)));
+  }, []);
+
+  const cycleActiveViewMode = useCallback(() => {
+    if (!activeTabId) return;
+    const tab = tabsRef.current.find((t) => t.id === activeTabId);
+    if (!tab) return;
+    if (tab.kind === "markdown") {
+      const next: ViewMode =
+        tab.viewMode === "preview" ? "split" : tab.viewMode === "split" ? "source" : "preview";
+      changeViewMode(tab.id, next);
+    } else if (tab.kind === "html" || tab.kind === "svg") {
+      changeViewMode(tab.id, tab.viewMode === "preview" ? "source" : "preview");
+    }
+  }, [activeTabId, changeViewMode]);
+
+  const handleRefreshRex = useCallback(async () => {
+    try {
+      const st = await Refresh();
+      if (st) setRexState(st);
+    } catch {
+      // handled in state
+    }
+  }, []);
+
+  const handleAddManualFolder = useCallback(async () => {
+    try {
+      const added = await PickAndAddFolder();
+      if (!added) return;
+      const updated = await GetManualRoots();
+      setManualRoots(updated ?? []);
+      const key = scopedPathKey("", added.path, osNameRef.current);
+      expandedDirMetaRef.current[key] = { host: "", path: added.path, sessionId: "", blockId: "" };
+      setExpandedDirs((prev) => ({ ...prev, [key]: true }));
+      void loadDirectory("", added.path);
+    } catch (err) {
+      pushToast(`Could not add folder: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  }, [loadDirectory, pushToast]);
+
+  const handleRemoveManualRoot = useCallback(async (dirPath: string) => {
+    await RemoveManualRoot(dirPath);
+    const updated = await GetManualRoots();
+    setManualRoots(updated ?? []);
+  }, []);
+
+  const handleDownloadRemote = useCallback(
+    async (host: string, remotePath: string) => {
+      try {
+        const savedPath = await DownloadRemoteFile(host, remotePath);
+        if (savedPath) {
+          const base = savedPath.split(/[\\/]/).pop() || savedPath;
+          pushToast(`Downloaded ${base}`, "success");
+        }
+      } catch (err) {
+        pushToast(`Download failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
+  const handleSendToRex = useCallback(
+    async (
+      fileHost: string,
+      filePath: string,
+      rootPath: string,
+      mode?: "at" | "relative" | "absolute"
+    ) => {
+      const target = availableBlocks.find(
+        (b) => `${b.host}::${b.sessionId}::${b.blockId}` === selectedBlockKey
+      );
+      if (!target) {
+        pushToast("No target Rex terminal block available", "error");
+        return;
+      }
+
+      const useMode = mode ?? (settingsRef.current.defaultRexPathFormat as "at" | "relative" | "absolute");
+      const effectiveRoot = target.host === fileHost && target.cwd ? target.cwd : rootPath;
+      try {
+        const formatted = await FormatPathForRex(filePath, effectiveRoot, useMode);
+        const suffix = settingsRef.current.appendTrailingSpaceOnSend ? " " : "";
+        await SendToBlock(target.host, target.sessionId, target.blockId, formatted + suffix);
+        const targetPrefix = target.host ? `[${target.host}] ` : "";
+        pushToast(
+          `Sent ${formatted} → ${targetPrefix}${target.sessionLabel} / ${target.blockLabel}`,
+          "success"
+        );
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [availableBlocks, selectedBlockKey, pushToast]
+  );
+
+  const handleCopyPath = useCallback(
+    async (filePath: string, rootPath: string, mode: "relative" | "absolute") => {
+      try {
+        const formatted = await FormatPathForRex(filePath, rootPath, mode);
+        const unquoted = formatted.replace(/^"|"$/g, "");
+        await navigator.clipboard.writeText(unquoted);
+        pushToast(`Copied ${mode} path`, "info");
+      } catch {
+        pushToast("Clipboard copy failed", "error");
+      }
+    },
+    [pushToast]
+  );
+
+  // Unified command dispatcher for custom top-bar menus AND macOS native menu bar.
+  const dispatchAppCommand = useCallback(
+    (command: string) => {
+      const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+
+      switch (command) {
+        case "file.open-folder":
+          void handleAddManualFolder();
+          break;
+        case "file.quick-open":
+          setQuickOpenOpen(true);
+          break;
+        case "file.save":
+          if (curTab) void saveTab(curTab.id);
+          break;
+        case "file.reload":
+          if (curTab) void reloadTabFromDisk(curTab.id);
+          break;
+        case "file.close-tab":
+          if (curTab) closeTab(curTab.id);
+          break;
+        case "file.close-all":
+          closeAllTabs();
+          break;
+        case "file.reveal":
+          if (curTab && !curTab.host) void RevealInFileManager(curTab.path);
+          break;
+        case "file.open-default":
+          if (curTab && !curTab.host) void OpenWithDefaultApp(curTab.path);
+          break;
+        case "file.download-remote":
+          if (curTab?.host) void handleDownloadRemote(curTab.host, curTab.path);
+          break;
+        case "app.settings":
+          setSettingsOpen(true);
+          break;
+        case "app.quit":
+          void Application.Quit();
+          break;
+        case "edit.toggle-word-wrap":
+          toggleWordWrap();
+          break;
+        case "edit.copy-relative":
+          if (curTab) void handleCopyPath(curTab.path, curTab.rootPath, "relative");
+          break;
+        case "edit.copy-absolute":
+          if (curTab) void handleCopyPath(curTab.path, curTab.rootPath, "absolute");
+          break;
+        case "edit.send-rex":
+          if (curTab) void handleSendToRex(curTab.host, curTab.path, curTab.rootPath);
+          break;
+        case "view.toggle-sidebar":
+          toggleSidebarOpen();
+          break;
+        case "view.toggle-sidebar-position":
+          updateSettings({
+            sidebarPosition: settingsRef.current.sidebarPosition === "right" ? "left" : "right",
+          });
+          break;
+        case "view.toggle-hidden":
+          setShowHidden((v) => !v);
+          break;
+        case "view.toggle-preview":
+          cycleActiveViewMode();
+          break;
+        case "view.zoom-in":
+          stepZoom("in");
+          break;
+        case "view.zoom-out":
+          stepZoom("out");
+          break;
+        case "view.zoom-reset":
+          stepZoom("reset");
+          break;
+        case "rex.refresh":
+          void handleRefreshRex();
+          break;
+      }
+    },
+    [
+      activeTabId,
+      handleAddManualFolder,
+      handleDownloadRemote,
+      saveTab,
+      reloadTabFromDisk,
+      closeTab,
+      closeAllTabs,
+      toggleWordWrap,
+      handleCopyPath,
+      handleSendToRex,
+      toggleSidebarOpen,
+      updateSettings,
+      cycleActiveViewMode,
+      stepZoom,
+      handleRefreshRex,
+    ]
+  );
+
+  // Listen to macOS native menu bar commands emitted from Go.
+  useEffect(() => {
+    const offCmd = Events.On(UiAppCommand, (ev) => {
+      const payload = ev.data as AppCommandEvent;
+      if (payload?.command) {
+        dispatchAppCommand(payload.command);
+      }
+    });
+    return () => offCmd();
+  }, [dispatchAppCommand]);
+
+  // Global cross-platform keyboard shortcuts.
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        toggleWordWrap();
+        return;
+      }
+
+      if (!isModEvent(e, osNameRef.current)) return;
+      const key = e.key.toLowerCase();
+
+      if (key === "p" && !e.shiftKey) {
+        e.preventDefault();
+        setQuickOpenOpen((v) => !v);
+      } else if (key === "," && !e.shiftKey) {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+      } else if (key === "o" && !e.shiftKey) {
+        e.preventDefault();
+        void handleAddManualFolder();
+      } else if (key === "b" && !e.shiftKey) {
+        e.preventDefault();
+        toggleSidebarOpen();
+      } else if (key === "w" && !e.shiftKey) {
+        if (activeTabId) {
+          e.preventDefault();
+          closeTab(activeTabId);
+        }
+      } else if (key === "s" && !e.shiftKey) {
+        if (activeTabId) {
+          e.preventDefault();
+          void saveTab(activeTabId);
+        }
+      } else if (key === "v" && e.shiftKey) {
+        e.preventDefault();
+        cycleActiveViewMode();
+      } else if (key === "=" || key === "+") {
+        e.preventDefault();
+        stepZoom("in");
+      } else if (key === "-") {
+        e.preventDefault();
+        stepZoom("out");
+      } else if (key === "0") {
+        e.preventDefault();
+        stepZoom("reset");
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    activeTabId,
+    closeTab,
+    saveTab,
+    cycleActiveViewMode,
+    toggleWordWrap,
+    handleAddManualFolder,
+    stepZoom,
+  ]);
+
+  // Sidebar drag resize (works cleanly for both Left and Right docked positions, persists on mouseup).
+  const sidebarPos = (settings.sidebarPosition === "right" ? "right" : "left") as "left" | "right";
+  useEffect(() => {
+    if (!isResizing) return;
+    const onMove = (e: MouseEvent) => {
+      const nextWidth = sidebarPos === "right" ? window.innerWidth - e.clientX - 9 : e.clientX - 9;
+      const clamped = Math.round(Math.max(200, Math.min(640, nextWidth)));
+      latestSidebarWidthRef.current = clamped;
+      setSidebarWidth(clamped);
+    };
+    const onUp = () => {
+      setIsResizing(false);
+      updateSettings({ sidebarWidth: latestSidebarWidthRef.current });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [isResizing, sidebarPos, updateSettings]);
+
+  const handleOpenRelativeLink = useCallback(
+    async (host: string, basePath: string, rootPath: string, href: string) => {
+      try {
+        const targetPath = host
+          ? await ResolveRemoteRelativePath(basePath, href)
+          : await ResolveRelativePath(basePath, href);
+        if (targetPath) {
+          void openFile(host, targetPath, rootPath, false);
+        }
+      } catch {
+        pushToast(`Could not open link: ${href}`, "error");
+      }
+    },
+    [openFile, pushToast]
+  );
+
+  const handleCreateFile = useCallback(
+    async (parentDir: string, name: string) => {
+      try {
+        const entry = await CreateFile(parentDir, name);
+        await loadDirectory("", parentDir);
+        if (entry) {
+          const matchingRoot =
+            allRootPaths.find((r) =>
+              normalizePathKey(entry.path, osNameRef.current).startsWith(
+                normalizePathKey(r, osNameRef.current)
+              )
+            ) || parentDir;
+          void openFile("", entry.path, matchingRoot, true);
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [allRootPaths, loadDirectory, openFile, pushToast]
+  );
+
+  const handleCreateFolder = useCallback(
+    async (parentDir: string, name: string) => {
+      try {
+        await CreateFolder(parentDir, name);
+        await loadDirectory("", parentDir);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [loadDirectory, pushToast]
+  );
+
+  const handleRename = useCallback(
+    async (oldPath: string, newName: string) => {
+      try {
+        const newPath = await RenamePath(oldPath, newName);
+        const parentDir = oldPath.replace(/[\\/][^\\/]+$/, "");
+        await loadDirectory("", parentDir);
+
+        const oldKey = scopedPathKey("", oldPath, osNameRef.current);
+        const newKey = scopedPathKey("", newPath, osNameRef.current);
+        const newBase = newPath.split(/[\\/]/).pop() || newName;
+        const dotIdx = newBase.lastIndexOf(".");
+        const newExt = dotIdx >= 0 ? newBase.slice(dotIdx).toLowerCase() : "";
+
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === oldKey
+              ? { ...t, id: newKey, path: newPath, name: newBase, ext: newExt }
+              : t
+          )
+        );
+        setActiveTabId((cur) => (cur === oldKey ? newKey : cur));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [loadDirectory, pushToast]
+  );
+
+  const handleDelete = useCallback(
+    async (targetPath: string) => {
+      try {
+        await DeletePath(targetPath);
+        const parentDir = targetPath.replace(/[\\/][^\\/]+$/, "");
+        await loadDirectory("", parentDir);
+
+        const deletedKey = scopedPathKey("", targetPath, osNameRef.current);
+        const affectedTabs = tabsRef.current.filter(
+          (t) =>
+            !t.host &&
+            (t.id === deletedKey ||
+              t.id.startsWith(deletedKey + "/") ||
+              t.id.startsWith(deletedKey + "\\"))
+        );
+        for (const t of affectedTabs) {
+          closeTab(t.id);
+        }
+        pushToast("Deleted", "info");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [closeTab, loadDirectory, pushToast]
+  );
+
+  const mod = modKeyLabel(rexState.os);
+  const canTogglePreview =
+    activeTab?.kind === "markdown" || activeTab?.kind === "html" || activeTab?.kind === "svg";
+  const canSave = !!(
+    activeTab &&
+    activeTab.dirty &&
+    isEditableKind(activeTab.kind) &&
+    !activeTab.isTooLarge
+  );
+
+  const sidebarElement = sidebarOpen ? (
+    <Sidebar
+      width={sidebarWidth}
+      position={sidebarPos}
+      pinnedCollapsed={settings.pinnedCollapsed}
+      pinnedHeight={settings.pinnedHeight}
+      osName={rexState.os}
+      rexConnected={rexState.connected}
+      rexFound={rexState.rexFound}
+      sessions={rexState.sessions ?? []}
+      manualRoots={manualRoots}
+      showHidden={showHidden}
+      activeTabId={activeTabId}
+      dirCache={dirCache}
+      expandedDirs={expandedDirs}
+      onToggleDir={handleToggleDir}
+      onSelectFile={(host, fp, rp) => void openFile(host, fp, rp, false)}
+      onContextMenu={(e, entry, rootPath, host, sessionId, blockId) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          host,
+          sessionId,
+          blockId,
+          entry,
+          rootPath,
+        });
+      }}
+      onHideRemoteHost={(host) => handleToggleRemoteHost(host, false)}
+      onToggleHidden={() => setShowHidden((v) => !v)}
+      onRefreshRex={() => void handleRefreshRex()}
+      onAddManualFolder={() => void handleAddManualFolder()}
+      onRemoveManualRoot={(p) => void handleRemoveManualRoot(p)}
+      onOpenQuickOpen={() => setQuickOpenOpen(true)}
+      onTogglePinnedCollapsed={() =>
+        updateSettings({ pinnedCollapsed: !settingsRef.current.pinnedCollapsed })
+      }
+      onCommitPinnedHeight={(h) => updateSettings({ pinnedHeight: h })}
+    />
+  ) : null;
+
+  const resizeHandle = sidebarOpen ? (
+    <div
+      onMouseDown={() => setIsResizing(true)}
+      className="group w-[6px] shrink-0 z-20 cursor-col-resize flex items-center justify-center py-2"
+    >
+      <div
+        className={`w-[2px] h-full rounded-full transition-colors ${
+          isResizing
+            ? "bg-[var(--accent)]"
+            : "bg-transparent group-hover:bg-[var(--accent)]/60"
+        }`}
+      />
+    </div>
+  ) : null;
+
+  return (
+    <div className="w-screen h-screen flex flex-col bg-[var(--bg-shell)] text-[var(--text-primary)] overflow-hidden border border-[var(--border-subtle)]">
+      {/* Integrated VS Code-style Top Bar */}
+      <TitleBar
+        osName={rexState.os}
+        fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
+        activeTabName={activeTab?.name ?? null}
+        hasActiveTab={!!activeTab}
+        isRemoteActiveTab={!!activeTab?.host}
+        canSave={canSave}
+        hasTabs={tabs.length > 0}
+        canTogglePreview={canTogglePreview}
+        hasTargetRexBlock={availableBlocks.length > 0}
+        sidebarOpen={sidebarOpen}
+        sidebarPosition={sidebarPos}
+        showHidden={showHidden}
+        wordWrap={settings.wordWrap}
+        onCommand={dispatchAppCommand}
+        onOpenQuickOpen={() => setQuickOpenOpen(true)}
+        onToggleSidebar={toggleSidebarOpen}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      {/* Main body: floating rounded cards on outer shell with thin 6px margins & gap */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative px-1.5">
+        {sidebarPos === "left" && (
+          <>
+            {sidebarElement}
+            {resizeHandle}
+          </>
+        )}
+
+        {/* Prevent iframes from swallowing mouse events while resizing */}
+        {isResizing && <div className="fixed inset-0 z-40 cursor-col-resize" />}
+
+        {/* Main editor / viewer card */}
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--bg-base)] rounded-lg border border-[var(--border-card)] overflow-hidden">
+          {tabs.length > 0 && (
+            <TabBar
+              tabs={tabs}
+              activeTabId={activeTabId}
+              osName={rexState.os}
+              onSelectTab={(id) => setActiveTabId(id)}
+              onCloseTab={closeTab}
+              onTabContextMenu={(e, tab, index) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setContextMenu(null);
+                setTabContextMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  tab,
+                  tabIndex: index,
+                  totalTabs: tabs.length,
+                  hasCleanTabs: tabs.some((t) => !t.dirty),
+                });
+              }}
+              onChangeViewMode={changeViewMode}
+              onSaveActive={() => activeTabId && void saveTab(activeTabId)}
+            />
+          )}
+
+          {/* Non-intrusive disk conflict banner when dirty buffer changed externally */}
+          {activeTab?.externalChangePending && (
+            <div className="flex items-center justify-between px-3.5 py-2 bg-[#f59e0b]/15 border-b border-[#f59e0b]/35 text-[13px] text-[#f59e0b] shrink-0">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>File changed on disk.</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void reloadTabFromDisk(activeTab.id)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#f59e0b]/20 hover:bg-[#f59e0b]/30 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Reload</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTabs((prev) =>
+                      prev.map((t) =>
+                        t.id === activeTab.id ? { ...t, externalChangePending: false } : t
+                      )
+                    )
+                  }
+                  className="px-2 py-1 rounded opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Active tab content */}
+          <div className="flex-1 min-h-0 relative overflow-hidden">
+            {!activeTab ? (
+              <div className="h-full flex flex-col items-center justify-center p-8 text-center select-none">
+                <div className="w-full max-w-sm space-y-6">
+                  <div className="flex flex-col items-center gap-3">
+                    <img
+                      src="/icon.png"
+                      alt="Loupe for Rex"
+                      className="w-20 h-20 opacity-85"
+                    />
+                    <div className="space-y-1">
+                      <h1 className="text-lg font-medium tracking-tight text-[var(--text-heading)]">
+                        Loupe for Rex
+                      </h1>
+                      <p className="text-[13px] text-[var(--text-muted)]">
+                        Workspace explorer, previewer, and editor for Rex
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 text-[13px] max-w-[290px] mx-auto">
+                    {[
+                      { label: "Quick Open", keys: [mod, "P"] },
+                      { label: "Open Folder", keys: [mod, "O"] },
+                      { label: "Toggle Sidebar", keys: [mod, "B"] },
+                      { label: "Preview / Source", keys: [mod, "Shift", "V"] },
+                      { label: "Settings", keys: [mod, ","] },
+                    ].map((row) => (
+                      <div key={row.label} className="flex items-center justify-between gap-4">
+                        <span className="text-[var(--text-secondary)]">{row.label}</span>
+                        <span className="flex items-center gap-1">
+                          {row.keys.map((k) => (
+                            <kbd
+                              key={k}
+                              className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-card)] text-[11.5px] font-mono leading-none text-[var(--text-secondary)]"
+                            >
+                              {k}
+                            </kbd>
+                          ))}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setQuickOpenOpen(true)}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <span>Quick Open</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleAddManualFolder()}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <span>Open Folder</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <span>Settings</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : activeTab.loading ? (
+              <div className="h-full flex items-center justify-center text-sm text-[var(--text-muted)]">
+                Loading {activeTab.name}...
+              </div>
+            ) : activeTab.error ? (
+              <div className="h-full flex items-center justify-center p-6">
+                <div className="rounded-xl bg-[var(--bg-panel)] border border-[var(--border-strong)] p-5 text-center space-y-2 max-w-md">
+                  <div className="text-sm font-medium text-[#ef4444]">Unable to display file</div>
+                  <div className="text-xs text-[var(--text-secondary)]">{activeTab.error}</div>
+                </div>
+              </div>
+            ) : activeTab.kind === "binary" || activeTab.isTooLarge ? (
+              <BinaryView
+                name={activeTab.name}
+                path={activeTab.path}
+                size={activeTab.size}
+                isTooLarge={activeTab.isTooLarge}
+                isRemote={!!activeTab.host}
+                fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
+                onReveal={() => void RevealInFileManager(activeTab.path)}
+                onOpenDefault={() => void OpenWithDefaultApp(activeTab.path)}
+                onDownloadRemote={() => void handleDownloadRemote(activeTab.host, activeTab.path)}
+              />
+            ) : activeTab.kind === "markdown" ? (
+              <MarkdownViewer
+                key={activeTab.id}
+                content={activeTab.content}
+                fileName={activeTab.name}
+                localUrl={activeTab.localUrl}
+                viewMode={activeTab.viewMode}
+                settings={settings}
+                isLightTheme={lightMode}
+                jumpToLine={activeTab.jumpToLine}
+                jumpToLineNonce={activeTab.jumpToLineNonce}
+                onChange={(val) => handleEditorChange(activeTab.id, val)}
+                onSave={() => void saveTab(activeTab.id)}
+                onOpenRelativeLink={(href) =>
+                  void handleOpenRelativeLink(activeTab.host, activeTab.path, activeTab.rootPath, href)
+                }
+                onOpenExternalLink={(href) => void OpenWithDefaultApp(href)}
+              />
+            ) : activeTab.kind === "html" || activeTab.kind === "svg" ? (
+              <HtmlPreview
+                key={activeTab.id}
+                kind={activeTab.kind}
+                host={activeTab.host}
+                filePath={activeTab.path}
+                fileName={activeTab.name}
+                content={activeTab.content}
+                localUrl={activeTab.localUrl}
+                reloadNonce={activeTab.reloadNonce}
+                viewMode={activeTab.viewMode}
+                settings={settings}
+                isLightTheme={lightMode}
+                jumpToLine={activeTab.jumpToLine}
+                jumpToLineNonce={activeTab.jumpToLineNonce}
+                onChange={(val) => handleEditorChange(activeTab.id, val)}
+                onSave={() => void saveTab(activeTab.id)}
+                onReload={() => void reloadTabFromDisk(activeTab.id)}
+                onOpenExternal={(target) => void OpenWithDefaultApp(target || activeTab.path)}
+                onDownloadRemote={
+                  activeTab.host
+                    ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
+                    : undefined
+                }
+              />
+            ) : activeTab.kind === "pdf" ? (
+              <PdfViewer
+                key={activeTab.id}
+                localUrl={activeTab.localUrl}
+                size={activeTab.size}
+                reloadNonce={activeTab.reloadNonce}
+                defaultRenderer={settings.defaultPdfRenderer as "pdfjs" | "native"}
+                isRemote={!!activeTab.host}
+                onOpenExternal={() => void OpenWithDefaultApp(activeTab.path)}
+                onDownloadRemote={
+                  activeTab.host
+                    ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
+                    : undefined
+                }
+              />
+            ) : activeTab.kind === "image" ||
+              activeTab.kind === "video" ||
+              activeTab.kind === "audio" ? (
+              <MediaViewer
+                key={activeTab.id}
+                kind={activeTab.kind}
+                name={activeTab.name}
+                localUrl={activeTab.localUrl}
+                size={activeTab.size}
+                reloadNonce={activeTab.reloadNonce}
+                defaultCheckerboard={settings.imageCheckerboard}
+                isRemote={!!activeTab.host}
+                onOpenExternal={() => void OpenWithDefaultApp(activeTab.path)}
+                onDownloadRemote={
+                  activeTab.host
+                    ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
+                    : undefined
+                }
+              />
+            ) : (
+              <CodeEditor
+                key={activeTab.id}
+                value={activeTab.content}
+                fileName={activeTab.name}
+                settings={settings}
+                isLightTheme={lightMode}
+                jumpToLine={activeTab.jumpToLine}
+                jumpToLineNonce={activeTab.jumpToLineNonce}
+                onChange={(val) => handleEditorChange(activeTab.id, val)}
+                onSave={() => void saveTab(activeTab.id)}
+              />
+            )}
+          </div>
+        </main>
+
+        {sidebarPos === "right" && (
+          <>
+            {resizeHandle}
+            {sidebarElement}
+          </>
+        )}
+      </div>
+
+      {/* Bottom status bar */}
+      <StatusBar
+        rexConnected={rexState.connected}
+        rexFound={rexState.rexFound}
+        rexError={rexState.error}
+        activeTab={activeTab}
+        availableBlocks={availableBlocks}
+        selectedBlockKey={selectedBlockKey}
+        onSelectBlockKey={setSelectedBlockKey}
+        onRefreshRex={() => void handleRefreshRex()}
+        onQuickSendActiveFile={() =>
+          activeTab && void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath)
+        }
+      />
+
+      {/* Custom VS Code-style Context Menu (with iframe click-shield & window blur auto-dismiss) */}
+      <ContextMenu
+        menu={contextMenu}
+        fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
+        hasTargetRexBlock={availableBlocks.length > 0}
+        onClose={() => setContextMenu(null)}
+        onOpen={(host, p, r, forceSrc) => void openFile(host, p, r, forceSrc)}
+        onSendToRex={(host, p, r, mode) => void handleSendToRex(host, p, r, mode)}
+        onCopyPath={(p, r, mode) => void handleCopyPath(p, r, mode)}
+        onReveal={(p) => void RevealInFileManager(p)}
+        onOpenDefault={(p) => void OpenWithDefaultApp(p)}
+        onDownloadRemote={(host, p) => void handleDownloadRemote(host, p)}
+        onNewFile={(parentDir) => setPromptDialog({ kind: "new-file", parentDir })}
+        onNewFolder={(parentDir) => setPromptDialog({ kind: "new-folder", parentDir })}
+        onRename={(targetPath, currentName) =>
+          setPromptDialog({ kind: "rename", targetPath, currentName })
+        }
+        onDelete={(targetPath, name, isDir) =>
+          setPromptDialog({ kind: "delete", targetPath, name, isDir })
+        }
+      />
+
+      {/* Tab Bar Context Menu */}
+      <TabContextMenu
+        menu={tabContextMenu}
+        osName={rexState.os}
+        fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
+        hasTargetRexBlock={availableBlocks.length > 0}
+        onClose={() => setTabContextMenu(null)}
+        onCloseTab={closeTab}
+        onCloseOthers={closeOtherTabs}
+        onCloseToRight={closeTabsToRight}
+        onCloseSaved={closeSavedTabs}
+        onCloseAll={closeAllTabs}
+        onSendToRex={(host, p, r, mode) => void handleSendToRex(host, p, r, mode)}
+        onCopyPath={(p, r, mode) => void handleCopyPath(p, r, mode)}
+        onReveal={(p) => void RevealInFileManager(p)}
+        onOpenDefault={(p) => void OpenWithDefaultApp(p)}
+        onDownloadRemote={(host, p) => void handleDownloadRemote(host, p)}
+        onReload={(tabId) => void reloadTabFromDisk(tabId)}
+      />
+
+      {/* Quick Open (Mod+P) */}
+      <QuickOpenModal
+        open={quickOpenOpen}
+        rootPaths={allRootPaths}
+        showHidden={showHidden}
+        onClose={() => setQuickOpenOpen(false)}
+        onSelect={(fp, rp) => void openFile("", fp, rp, false)}
+      />
+
+      {/* Settings (Mod+,) */}
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        rexHosts={rexState.hosts ?? []}
+        onClose={() => setSettingsOpen(false)}
+        onUpdate={updateSettings}
+        onToggleRemoteHost={handleToggleRemoteHost}
+        onReset={handleResetSettings}
+      />
+
+      {/* File/Folder Create, Rename, Delete confirmation modal */}
+      <PromptModal
+        dialog={promptDialog}
+        onClose={() => setPromptDialog(null)}
+        onSubmitNewFile={(dir, name) => void handleCreateFile(dir, name)}
+        onSubmitNewFolder={(dir, name) => void handleCreateFolder(dir, name)}
+        onSubmitRename={(oldPath, nextName) => void handleRename(oldPath, nextName)}
+        onConfirmDelete={(targetPath) => void handleDelete(targetPath)}
+      />
+
+      {/* Subtle toast stack */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-11 right-3.5 z-50 flex flex-col gap-1.5 pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`px-3.5 py-2 rounded-md border text-[13px] shadow-lg ${
+                t.tone === "error"
+                  ? "bg-[#dc2626] border-[#ef4444] text-white"
+                  : t.tone === "success"
+                    ? "bg-[#15803d] border-[#22c55e] text-white"
+                    : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--text-heading)]"
+              }`}
+            >
+              {t.text}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

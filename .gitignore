@@ -1,0 +1,15 @@
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+
+# Build artifacts & OS files
+*.syso
+*.exe
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini
+.env
+.env.local
