@@ -687,12 +687,25 @@ kbd {
 
 .hero-slot {
   display: none;
-  aspect-ratio: 1920 / 1100;
+  aspect-ratio: 1360 / 820;
   min-height: 360px;
 }
 
 .hero-slot.active {
   display: block;
+}
+
+.hero-slot[data-state="loaded"] {
+  aspect-ratio: auto;
+  min-height: 0;
+}
+
+.hero-slot[data-state="loaded"] .screenshot-img {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
 }
 
 .screenshot-img {
