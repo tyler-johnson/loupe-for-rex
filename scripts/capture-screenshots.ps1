@@ -125,8 +125,6 @@ if ([System.Windows.Forms.Screen]::PrimaryScreen.DeviceName -eq "WinDisc") {
 if (-not ("LoupeScreenCapture.NativeCapture" -as [type])) {
     $csharpCode = @"
 using System;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 namespace LoupeScreenCapture
@@ -276,7 +274,7 @@ namespace LoupeScreenCapture
             SetForegroundWindow(hwnd);
         }
 
-        public static int[] CaptureWindowToPng(IntPtr hwnd, string outputPath)
+        public static int[] GetVisibleBounds(IntPtr hwnd)
         {
             RECT rect;
             if (!TryGetVisibleRect(hwnd, out rect))
@@ -293,33 +291,47 @@ namespace LoupeScreenCapture
                 );
             }
 
-            using (Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
-            {
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.CopyFromScreen(
-                        rect.Left,
-                        rect.Top,
-                        0,
-                        0,
-                        new Size(width, height),
-                        CopyPixelOperation.SourceCopy
-                    );
-                }
-                bmp.Save(outputPath, ImageFormat.Png);
-            }
-
-            return new int[] { width, height };
+            return new int[] { rect.Left, rect.Top, width, height };
         }
     }
 }
 "@
-    $drawingRefs = @(
-        [System.Drawing.Bitmap].Assembly.Location,
-        [System.Drawing.Point].Assembly.Location,
-        [System.Drawing.Imaging.ImageFormat].Assembly.Location
-    ) | Where-Object { $_ } | Select-Object -Unique
-    Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies $drawingRefs
+    Add-Type -TypeDefinition $csharpCode
+}
+
+function Save-WindowCapturePng {
+    param(
+        [IntPtr]$Hwnd,
+        [string]$OutputPath
+    )
+
+    $bounds = [LoupeScreenCapture.NativeCapture]::GetVisibleBounds($Hwnd)
+    $left = [int]$bounds[0]
+    $top = [int]$bounds[1]
+    $width = [int]$bounds[2]
+    $height = [int]$bounds[3]
+
+    $bmp = New-Object System.Drawing.Bitmap($width, $height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.CopyFromScreen(
+                $left,
+                $top,
+                0,
+                0,
+                (New-Object System.Drawing.Size($width, $height)),
+                [System.Drawing.CopyPixelOperation]::SourceCopy
+            )
+        } finally {
+            $g.Dispose()
+        }
+        $bmp.Save($OutputPath, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $bmp.Dispose()
+    }
+
+    return @($width, $height)
 }
 
 [LoupeScreenCapture.NativeCapture]::EnableDpiAwareness()
@@ -396,7 +408,7 @@ foreach ($shot in $SelectedShots) {
             throw ("Loupe exited before capture completed (preset: {0})." -f $shot.Preset)
         }
 
-        $dims = [LoupeScreenCapture.NativeCapture]::CaptureWindowToPng($hwnd, $outPath)
+        $dims = Save-WindowCapturePng -Hwnd $hwnd -OutputPath $outPath
         $fileInfo = Get-Item -LiteralPath $outPath
         $sizeKB = [Math]::Round($fileInfo.Length / 1024.0, 1)
 
