@@ -36,6 +36,23 @@ type DetachTabRequest struct {
 	ScreenY  int    `json:"screenY"`
 }
 
+// macTitleBarHiddenCompact is MacTitleBarHiddenInset with a unified-compact toolbar.
+// The preset's "Automatic" toolbar style resolves to the full unified style, whose
+// titlebar is 52pt tall on macOS 26 with traffic lights centred 26pt from the top,
+// below the 38px web title bar. Unified-compact keeps the lights centred inside a
+// title-bar-sized strip (40pt on macOS 26), matching macTitleBarHeight below.
+var macTitleBarHiddenCompact = application.MacTitleBar{
+	AppearsTransparent:   true,
+	HideTitle:            true,
+	FullSizeContent:      true,
+	UseToolbar:           true,
+	HideToolbarSeparator: true,
+	ToolbarStyle:         application.MacToolbarStyleUnifiedCompact,
+}
+
+// macTitleBarHeight must match the macOS header height in frontend TitleBar.tsx.
+const macTitleBarHeight = 40
+
 // defaultWindowOptions returns the shared cross-platform chrome options used for both
 // the main Loupe for Rex window and detached secondary windows.
 func defaultWindowOptions(name, title, targetURL string, width, height int) application.WebviewWindowOptions {
@@ -69,9 +86,9 @@ func defaultWindowOptions(name, title, targetURL string, width, height int) appl
 		},
 		Mac: application.MacWindow{
 			Appearance:              application.NSAppearanceNameDarkAqua,
-			TitleBar:                application.MacTitleBarHiddenInset,
+			TitleBar:                macTitleBarHiddenCompact,
 			Backdrop:                application.MacBackdropNormal,
-			InvisibleTitleBarHeight: 38,
+			InvisibleTitleBarHeight: macTitleBarHeight,
 		},
 	}
 }

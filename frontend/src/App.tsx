@@ -2094,11 +2094,11 @@ export default function App() {
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => setQuickOpenOpen(true)}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                      className="flex shrink-0 items-center gap-2 whitespace-nowrap px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
                     >
                       <Search className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                       <span>Quick Open</span>
@@ -2106,7 +2106,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void handleAddManualFolder()}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                      className="flex shrink-0 items-center gap-2 whitespace-nowrap px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
                     >
                       <FolderPlus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                       <span>Open Folder</span>
@@ -2114,7 +2114,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setSettingsOpen(true)}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                      className="flex shrink-0 items-center gap-2 whitespace-nowrap px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
                     >
                       <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                       <span>Settings</span>
@@ -2291,6 +2291,7 @@ export default function App() {
 
       {/* Bottom status bar */}
       <StatusBar
+        osName={rexState.os}
         rexConnecting={rexState.connecting}
         rexConnected={rexState.connected}
         rexFound={rexState.rexFound}

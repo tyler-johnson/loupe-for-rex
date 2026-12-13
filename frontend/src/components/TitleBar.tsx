@@ -306,8 +306,8 @@ export function TitleBar({
       )}
 
       <header
-        className={`wails-drag relative z-50 h-[38px] bg-[var(--bg-shell)] flex items-center justify-between select-none shrink-0 ${
-          mac ? "pl-[78px] pr-2.5" : "pl-2.5 pr-0"
+        className={`wails-drag relative z-50 bg-[var(--bg-shell)] flex items-center justify-between select-none shrink-0 ${
+          mac ? "h-[40px] pl-[84px] pr-4" : "h-[38px] pl-2.5 pr-0"
         }`}
       >
         {/* Left: App icon + File / Edit / View menus */}

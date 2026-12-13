@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronUp, Download, LocateFixed, Send } from "lucide-react";
 import { targetBlockKey, type TabItem, type TargetRexBlock } from "../types";
-import { formatBytes, isEditableKind } from "../lib/platform";
+import { formatBytes, isEditableKind, isMacOS } from "../lib/platform";
 import { detectLanguageLabel } from "../lib/editorLanguages";
 import { DISMISS_MENUS_EVENT } from "../lib/editActions";
 import { AgentIcon } from "./AgentIcon";
@@ -23,6 +23,7 @@ interface StatusBarProps {
   formatDisplayPath?: (path: string, host: string) => string;
   updateAvailableVersion?: string;
   onOpenUpdates?: () => void;
+  osName?: string;
 }
 
 function formatSessionDisplay(block: TargetRexBlock): string {
@@ -46,7 +47,10 @@ export function StatusBar({
   formatDisplayPath,
   updateAvailableVersion,
   onOpenUpdates,
+  osName = "",
 }: StatusBarProps) {
+  // macOS 26 windows have large rounded corners; inset the bar ends so they clear the curve.
+  const mac = isMacOS(osName);
   const [pickerOpen, setPickerOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [popoverPos, setPopoverPos] = useState<{
@@ -136,7 +140,7 @@ export function StatusBar({
     : "Target Rex pane";
 
   return (
-    <footer className="h-[28px] px-3 bg-[var(--bg-shell)] flex items-center justify-between gap-3 text-[13px] text-[var(--text-secondary)] select-none shrink-0">
+    <footer className={`${mac ? "h-[32px] pb-1 px-5" : "h-[28px] px-3"} bg-[var(--bg-shell)] flex items-center justify-between gap-3 text-[13px] text-[var(--text-secondary)] select-none shrink-0`}>
       {/* Left: Rex connection + active file path */}
       <div className="flex items-center gap-3 min-w-0">
         <button

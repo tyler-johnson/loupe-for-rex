@@ -2756,14 +2756,14 @@ func TestDefaultWindowOptionsChrome(t *testing.T) {
 	if opts.Frameless != wantFrameless {
 		t.Fatalf("expected Frameless=%v on %s, got %v", wantFrameless, runtime.GOOS, opts.Frameless)
 	}
-	if opts.Mac.TitleBar != application.MacTitleBarHiddenInset {
-		t.Fatalf("expected MacTitleBarHiddenInset, got %+v", opts.Mac.TitleBar)
+	if opts.Mac.TitleBar != macTitleBarHiddenCompact {
+		t.Fatalf("expected macTitleBarHiddenCompact, got %+v", opts.Mac.TitleBar)
 	}
 	if opts.Mac.Backdrop != application.MacBackdropNormal {
 		t.Fatalf("expected MacBackdropNormal, got %+v", opts.Mac.Backdrop)
 	}
-	if opts.Mac.InvisibleTitleBarHeight != 38 {
-		t.Fatalf("expected InvisibleTitleBarHeight=38, got %d", opts.Mac.InvisibleTitleBarHeight)
+	if opts.Mac.InvisibleTitleBarHeight != 40 {
+		t.Fatalf("expected InvisibleTitleBarHeight=40, got %d", opts.Mac.InvisibleTitleBarHeight)
 	}
 	if opts.Mac.Appearance != application.NSAppearanceNameDarkAqua {
 		t.Fatalf("expected NSAppearanceNameDarkAqua, got %q", opts.Mac.Appearance)
