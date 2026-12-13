@@ -695,6 +695,23 @@ func TestResolveOpenTargetWithRexBlocks(t *testing.T) {
 	}
 }
 
+func TestCLIFlagValueSetIgnoresFlagValuesAsOpenedFiles(t *testing.T) {
+	workDir := t.TempDir()
+	args := []string{"--demo", "--size", "1360x820", "--demo-preset", "hero", "--session", "work", "notes.md", "--", "--size", "after.md"}
+	set := newCLIFlagValueSet(args, workDir)
+
+	for _, skip := range []string{"1360x820", " 1360x820 ", "hero", "work", filepath.Join(workDir, "1360x820")} {
+		if !set.contains(skip) {
+			t.Fatalf("expected %q to be treated as a CLI flag value", skip)
+		}
+	}
+	for _, keep := range []string{"notes.md", filepath.Join(workDir, "notes.md"), "after.md", "--demo", ""} {
+		if set.contains(keep) {
+			t.Fatalf("expected %q to be opened normally, not skipped as a flag value", keep)
+		}
+	}
+}
+
 func TestParseCLIArgs(t *testing.T) {
 	workDir := t.TempDir()
 	args := []string{

@@ -334,6 +334,48 @@ func ParseCLIArgs(args []string, workingDir string) []OpenTargetRequest {
 	return out
 }
 
+// cliFlagValueSet holds the arguments consumed as values of Loupe's value-taking flags,
+// e.g. "1360x820" in `--size 1360x820`.
+type cliFlagValueSet map[string]struct{}
+
+// newCLIFlagValueSet collects flag values from args (without argv[0]), using the same
+// rules as ParseCLIArgs. Relative values are also recorded resolved against workingDir.
+func newCLIFlagValueSet(args []string, workingDir string) cliFlagValueSet {
+	set := cliFlagValueSet{}
+	for i := 0; i < len(args); i++ {
+		trimmed := strings.TrimSpace(args[i])
+		if trimmed == "--" {
+			break
+		}
+		if !isCLIFlagWithValue(trimmed) || i+1 >= len(args) {
+			continue
+		}
+		val := strings.TrimSpace(args[i+1])
+		if val == "" || strings.HasPrefix(val, "-") {
+			continue
+		}
+		i++
+		set[filepath.Clean(val)] = struct{}{}
+		if !filepath.IsAbs(val) && workingDir != "" {
+			set[filepath.Join(workingDir, val)] = struct{}{}
+		}
+	}
+	return set
+}
+
+// contains reports whether an OS-delivered "opened file" is really one of Loupe's own
+// flag values. On macOS, AppKit treats every argv entry that doesn't start with "-" as a
+// document and re-delivers it through ApplicationOpenedWithFile, so launching
+// `loupe --size 1360x820` would otherwise open a bogus "1360x820" tab.
+func (s cliFlagValueSet) contains(filePath string) bool {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return false
+	}
+	_, ok := s[filepath.Clean(trimmed)]
+	return ok
+}
+
 // ResolveOpenTarget enriches an OpenTargetRequest using tracked RexService state:
 // - Resolves BlockID to infer Host, SessionID, CWD, and RootPath.
 // - Resolves relative paths against the matching block's CWD (local or remote).

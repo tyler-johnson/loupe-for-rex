@@ -342,6 +342,11 @@ for entry in "${SELECTED_SHOTS[@]}"; do
         exit 1
     fi
 
+    # Re-assert focus right before capture: on the first (cold) launch the activation
+    # above can land before the app is ready, leaving the window inactive (grey traffic lights).
+    osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $CURRENT_PID) to true" >/dev/null 2>&1 || true
+    sleep 0.4
+
     # Refresh window ID in case window recreated, falling back to previously found ID
     refreshed_id="$(find_window_id_for_pid "$CURRENT_PID" 2>/dev/null || true)"
     if [[ -n "$refreshed_id" ]]; then

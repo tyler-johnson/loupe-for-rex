@@ -150,6 +150,17 @@ func main() {
 		}
 	})
 
+	// AppKit re-delivers bare argv entries as opened files, including the values of our
+	// own flags (`--size 1360x820`); those must not be opened as tabs.
+	startupWD, _ := os.Getwd()
+	cliFlagValues := newCLIFlagValueSet(os.Args[1:], startupWD)
+	openFile := func(f string) {
+		if cliFlagValues.contains(f) {
+			return
+		}
+		deepLinkService.handleOpenFile(f)
+	}
+
 	app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(event *application.ApplicationEvent) {
 		if event == nil || event.Context() == nil {
 			return
@@ -157,12 +168,12 @@ func main() {
 		ctx := event.Context()
 		if files := ctx.OpenedFiles(); len(files) > 0 {
 			for _, f := range files {
-				deepLinkService.handleOpenFile(f)
+				openFile(f)
 			}
 			return
 		}
 		if filename := ctx.Filename(); filename != "" {
-			deepLinkService.handleOpenFile(filename)
+			openFile(filename)
 		}
 	})
 
