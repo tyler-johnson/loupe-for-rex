@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -83,6 +84,16 @@ func findRexBinaryOS() string {
 
 func osName() string {
 	return "windows"
+}
+
+// isRunningInSession0 reports whether the current process is executing in Windows Session 0
+// (non-interactive service session, e.g. shells spawned by a Windows service such as rex-server).
+func isRunningInSession0() bool {
+	var sessionID uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &sessionID); err != nil {
+		return false
+	}
+	return sessionID == 0
 }
 
 func fileManagerLabel() string {

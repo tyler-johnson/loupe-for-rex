@@ -3547,3 +3547,122 @@ func TestIsolatedSessionLoopbackIPC(t *testing.T) {
 		t.Fatalf("expected live descriptor %s to be removed on Close()", srv.descPath)
 	}
 }
+
+func TestMainInstanceLoopbackIPC(t *testing.T) {
+	descPath := filepath.Join(t.TempDir(), "main-listener.json")
+
+	type launchCall struct {
+		args       []string
+		workingDir string
+	}
+	var received []launchCall
+
+	srv, err := startMainIPCServerAt(descPath, 12345, func(args []string, workingDir string) {
+		received = append(received, launchCall{args: args, workingDir: workingDir})
+	})
+	if err != nil {
+		t.Fatalf("startMainIPCServerAt failed: %v", err)
+	}
+	defer srv.Close()
+
+	if !fileExists(descPath) {
+		t.Fatalf("expected main descriptor file %s to exist", descPath)
+	}
+
+	// 1. Forward a loupe:// deep link (as Windows Session 0 Start-Process does).
+	wantArgs1 := []string{"loupe.exe", "loupe://open?block=block:abc&path=game/tools/hidden_desktop.py&line=103"}
+	if !tryForwardToMainInstanceAt(descPath, wantArgs1, `D:\battle-royale`) {
+		t.Fatal("expected loupe:// launch to forward to main IPC listener")
+	}
+	if len(received) != 1 || len(received[0].args) != 2 || received[0].args[1] != wantArgs1[1] || received[0].workingDir != `D:\battle-royale` {
+		t.Fatalf("unexpected first launch payload: %+v", received)
+	}
+
+	// 2. Forward a local CLI path with workingDir, and a bare focus invocation.
+	wantArgs2 := []string{"loupe.exe", "README.md:42"}
+	if !tryForwardToMainInstanceAt(descPath, wantArgs2, `C:\repo`) {
+		t.Fatal("expected CLI file launch to forward to main IPC listener")
+	}
+	if !tryForwardToMainInstanceAt(descPath, []string{"loupe.exe"}, "") {
+		t.Fatal("expected bare focus launch to forward to main IPC listener")
+	}
+	if len(received) != 3 || received[1].args[1] != "README.md:42" || received[1].workingDir != `C:\repo` || len(received[2].args) != 1 {
+		t.Fatalf("unexpected launch payloads: %+v", received)
+	}
+
+	// 3. Invalid token returns 403 Forbidden and does not invoke callback.
+	badStatus, dialFailed, err := postToMainIPCListener(sessionIPCDescriptor{
+		PID:   12345,
+		Port:  srv.port,
+		Token: "wrong-token",
+	}, wantArgs1, "")
+	if err != nil || dialFailed {
+		t.Fatalf("unexpected transport error on bad token: err=%v dialFailed=%v", err, dialFailed)
+	}
+	if badStatus != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for invalid token, got %d", badStatus)
+	}
+	if len(received) != 3 {
+		t.Fatalf("expected callback not to run for invalid token, got %d calls", len(received))
+	}
+
+	// 4. Close() does not clobber a newer instance's descriptor.
+	srv2, err := startMainIPCServerAt(descPath, 67890, func(args []string, workingDir string) {})
+	if err != nil {
+		t.Fatalf("second startMainIPCServerAt failed: %v", err)
+	}
+	defer srv2.Close()
+
+	srv.Close()
+	if !fileExists(descPath) {
+		t.Fatal("closing older server must not delete newer instance descriptor")
+	}
+	if !tryForwardToMainInstanceAt(descPath, []string{"loupe.exe"}, "") {
+		t.Fatal("expected newer server descriptor to remain reachable")
+	}
+
+	srv2.Close()
+	if fileExists(descPath) {
+		t.Fatalf("expected closing active server to remove descriptor %s", descPath)
+	}
+
+	// 5. Stale unreachable descriptor is cleaned up automatically.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := deadLn.Addr().(*net.TCPAddr).Port
+	_ = deadLn.Close()
+
+	staleBytes, err := json.Marshal(sessionIPCDescriptor{
+		PID:   999999,
+		Port:  deadPort,
+		Token: "dead-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(descPath, staleBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if tryForwardToMainInstanceAt(descPath, wantArgs1, "") {
+		t.Fatal("expected stale descriptor forwarding to fail")
+	}
+	if fileExists(descPath) {
+		t.Fatalf("expected stale descriptor %s to be deleted automatically", descPath)
+	}
+
+	// 6. macOS bare launches stay on Wails SingleInstance so AppleEvent URLs aren't dropped.
+	if shouldTryEarlyMainIPCForward("darwin", []string{"loupe"}) {
+		t.Fatal("darwin bare launch should defer to Wails SingleInstance for AppleEvent URLs")
+	}
+	if !shouldTryEarlyMainIPCForward("darwin", []string{"loupe", "README.md"}) {
+		t.Fatal("darwin CLI launch with args should allow early main IPC forward")
+	}
+	if !shouldTryEarlyMainIPCForward("windows", []string{"loupe.exe"}) {
+		t.Fatal("windows bare launch should allow early main IPC forward")
+	}
+	if !shouldTryEarlyMainIPCForward("linux", []string{"loupe"}) {
+		t.Fatal("linux bare launch should allow early main IPC forward")
+	}
+}

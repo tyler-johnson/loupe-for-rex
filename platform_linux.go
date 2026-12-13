@@ -19,6 +19,10 @@ func hideCmdWindow(_ *exec.Cmd) {
 	// Not needed on Linux.
 }
 
+func isRunningInSession0() bool {
+	return false
+}
+
 func revealInFileManager(targetPath string) error {
 	cleanPath, err := filepath.Abs(filepath.Clean(targetPath))
 	if err != nil {

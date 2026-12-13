@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,12 @@ type sessionIPCOpenRequest struct {
 	URL   string `json:"url"`
 }
 
+type mainIPCLaunchRequest struct {
+	Token      string   `json:"token"`
+	Args       []string `json:"args"`
+	WorkingDir string   `json:"workingDir"`
+}
+
 type sessionIPCServer struct {
 	descPath   string
 	port       int
@@ -45,6 +52,14 @@ func sessionListenersDir() string {
 		return ""
 	}
 	return filepath.Join(dir, "session-listeners")
+}
+
+func mainListenerPath() string {
+	dir := appConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "main-listener.json")
 }
 
 func generateSessionIPCToken() (string, error) {
@@ -179,7 +194,14 @@ func (s *sessionIPCServer) Close() {
 	}
 	s.closeOnce.Do(func() {
 		if s.descPath != "" {
-			_ = os.Remove(s.descPath)
+			// Only remove the descriptor if it still belongs to this listener instance,
+			// so a shutting-down process never clobbers a newer instance's descriptor.
+			if raw, err := os.ReadFile(s.descPath); err == nil {
+				var existing sessionIPCDescriptor
+				if json.Unmarshal(raw, &existing) != nil || existing.Token == s.token {
+					_ = os.Remove(s.descPath)
+				}
+			}
 		}
 		if s.httpServer != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -187,6 +209,148 @@ func (s *sessionIPCServer) Close() {
 			cancel()
 		}
 	})
+}
+
+func startMainIPCServer(onLaunch func(args []string, workingDir string)) (*sessionIPCServer, error) {
+	return startMainIPCServerAt(mainListenerPath(), os.Getpid(), onLaunch)
+}
+
+func startMainIPCServerAt(
+	descPath string,
+	pid int,
+	onLaunch func(args []string, workingDir string),
+) (*sessionIPCServer, error) {
+	if strings.TrimSpace(descPath) == "" {
+		return nil, errors.New("main IPC descriptor path is unavailable")
+	}
+	token, err := generateSessionIPCToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate main IPC token: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen on loopback: %w", err)
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.Port <= 0 {
+		_ = ln.Close()
+		return nil, errors.New("failed to determine bound loopback port")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/launch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		defer r.Body.Close()
+
+		body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		var payload mainIPCLaunchRequest
+		if err := json.Unmarshal(body, &payload); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if subtle.ConstantTimeCompare([]byte(payload.Token), []byte(token)) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
+		if onLaunch != nil {
+			onLaunch(payload.Args, payload.WorkingDir)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	httpSrv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 2 * time.Second,
+	}
+
+	desc := sessionIPCDescriptor{
+		PID:   pid,
+		Port:  tcpAddr.Port,
+		Token: token,
+	}
+	descBytes, err := json.Marshal(desc)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("marshal main IPC descriptor: %w", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(descPath), 0700); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("create main IPC descriptor dir: %w", err)
+	}
+	if err := atomicWriteFile(descPath, descBytes, 0600); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("write main IPC descriptor: %w", err)
+	}
+
+	srv := &sessionIPCServer{
+		descPath:   descPath,
+		port:       tcpAddr.Port,
+		token:      token,
+		httpServer: httpSrv,
+	}
+
+	go func() {
+		_ = httpSrv.Serve(ln)
+	}()
+
+	return srv, nil
+}
+
+// shouldTryEarlyMainIPCForward reports whether a new process should try forwarding
+// over the main loopback IPC listener before Wails initialization.
+// On macOS, LaunchServices delivers `loupe://` URLs via AppleEvent (not argv), so
+// bare launches (`len(args) <= 1`) must proceed into Wails SingleInstance so
+// `captureLaunchURL()` can forward the URL instead of dropping it.
+func shouldTryEarlyMainIPCForward(goos string, args []string) bool {
+	if goos == "darwin" {
+		return len(args) > 1
+	}
+	return true
+}
+
+func tryForwardToMainInstance(args []string, workingDir string) bool {
+	if !shouldTryEarlyMainIPCForward(runtime.GOOS, args) {
+		return false
+	}
+	return tryForwardToMainInstanceAt(mainListenerPath(), args, workingDir)
+}
+
+func tryForwardToMainInstanceAt(descPath string, args []string, workingDir string) bool {
+	if strings.TrimSpace(descPath) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(descPath)
+	if err != nil {
+		return false
+	}
+	var desc sessionIPCDescriptor
+	if err := json.Unmarshal(raw, &desc); err != nil {
+		return false
+	}
+	if desc.Port <= 0 || desc.Port > 65535 || strings.TrimSpace(desc.Token) == "" {
+		return false
+	}
+
+	statusCode, dialFailed, err := postToMainIPCListener(desc, args, workingDir)
+	if err != nil {
+		if dialFailed {
+			_ = os.Remove(descPath)
+		}
+		return false
+	}
+	return statusCode == http.StatusOK
 }
 
 func tryForwardURLToIsolatedSession(rawURL string) bool {
@@ -251,7 +415,22 @@ func postToSessionIPCListener(desc sessionIPCDescriptor, rawURL string) (statusC
 	if err != nil {
 		return 0, false, err
 	}
+	return postLoopbackIPC(desc.Port, "/open", bodyBytes)
+}
 
+func postToMainIPCListener(desc sessionIPCDescriptor, args []string, workingDir string) (statusCode int, dialFailed bool, err error) {
+	bodyBytes, err := json.Marshal(mainIPCLaunchRequest{
+		Token:      desc.Token,
+		Args:       args,
+		WorkingDir: workingDir,
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return postLoopbackIPC(desc.Port, "/launch", bodyBytes)
+}
+
+func postLoopbackIPC(port int, endpointPath string, bodyBytes []byte) (statusCode int, dialFailed bool, err error) {
 	dialer := &net.Dialer{Timeout: 350 * time.Millisecond}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -269,7 +448,7 @@ func postToSessionIPCListener(desc sessionIPCDescriptor, rawURL string) (statusC
 		Timeout:   2 * time.Second,
 	}
 
-	endpoint := fmt.Sprintf("http://127.0.0.1:%d/open", desc.Port)
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d%s", port, endpointPath)
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return 0, false, err

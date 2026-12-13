@@ -31,11 +31,24 @@ func main() {
 
 	cliFlags := parseCLIFlags(os.Args[1:])
 
-	// Before launching Wails / SingleInstance, forward matching `loupe://` deep links to any
-	// running isolated `--session` window so they route directly without touching main Loupe.
+	// Before launching Wails / SingleInstance:
+	// 1. Forward matching `loupe://` deep links to any running isolated `--session` window
+	//    so they route directly without touching main Loupe.
+	// 2. Forward to any running main Loupe instance over localhost IPC. On Windows this
+	//    crosses the Session 0 -> Session 1 boundary (e.g. shells/agents spawned by the
+	//    rex-server Windows service reaching the desktop Loupe app), where Wails's
+	//    Win32 mutex + WM_COPYDATA single-instance check cannot cross sessions.
 	if !cliFlags.Demo && cliFlags.SessionFilter == "" {
 		if tryForwardCLIArgsToIsolatedSession(os.Args[1:]) {
 			return
+		}
+		wd, _ := os.Getwd()
+		if tryForwardToMainInstance(os.Args, wd) {
+			return
+		}
+		if isRunningInSession0() {
+			log.Printf("loupe: cannot launch desktop GUI from Windows Session 0 and no running Loupe instance answered; open Loupe for Rex on your desktop first")
+			os.Exit(1)
 		}
 	}
 
@@ -206,6 +219,19 @@ func main() {
 		)
 		if err != nil {
 			log.Printf("loupe: warning: failed to start isolated session IPC server: %v", err)
+		} else {
+			defer ipcServer.Close()
+		}
+	} else if demoBackend == nil {
+		var err error
+		ipcServer, err = startMainIPCServer(func(args []string, workingDir string) {
+			deepLinkService.handleSecondInstance(application.SecondInstanceData{
+				Args:       args,
+				WorkingDir: workingDir,
+			})
+		})
+		if err != nil {
+			log.Printf("loupe: warning: failed to start main loopback IPC server: %v", err)
 		} else {
 			defer ipcServer.Close()
 		}
