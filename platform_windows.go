@@ -201,6 +201,29 @@ func extractWindowsPortableExe(zipPath, destPath string) error {
 	return fmt.Errorf("loupe.exe not found inside %s", filepath.Base(zipPath))
 }
 
+func launchWindowsInstaller(installerPath string) error {
+	absPath, err := filepath.Abs(filepath.Clean(installerPath))
+	if err != nil {
+		return err
+	}
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	filePtr, err := windows.UTF16PtrFromString(absPath)
+	if err != nil {
+		return err
+	}
+	dirPtr, err := windows.UTF16PtrFromString(filepath.Dir(absPath))
+	if err != nil {
+		return err
+	}
+	// Use ShellExecute instead of CreateProcess (exec.Command) so Windows triggers
+	// the UAC elevation prompt for machine-scope NSIS installers instead of failing
+	// with ERROR_ELEVATION_REQUIRED (740).
+	return windows.ShellExecute(0, verbPtr, filePtr, nil, dirPtr, windows.SW_SHOWNORMAL)
+}
+
 func applyDownloadedUpdate(
 	info UpdateInfo,
 	downloadedPath string,
@@ -219,9 +242,7 @@ func applyDownloadedUpdate(
 			Percent: 100,
 			Message: "Launching installer...",
 		})
-		cmd := exec.Command(downloadedPath)
-		cmd.Dir = filepath.Dir(downloadedPath)
-		if err := cmd.Start(); err != nil {
+		if err := launchWindowsInstaller(downloadedPath); err != nil {
 			return fmt.Errorf("launch installer: %w", err)
 		}
 		emit(UpdateProgressEvent{
