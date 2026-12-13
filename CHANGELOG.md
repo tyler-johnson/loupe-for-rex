@@ -4,6 +4,15 @@ All notable changes to **Loupe for Rex** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-13
+
+### Added
+- **Markdown Release Notes in Settings:** **Settings → Updates** now renders release notes as formatted GitHub-Flavored Markdown with scrollable tables and external links opening in your default browser.
+- **Launch Checkbox on Windows Installer:** Added a **Launch Loupe for Rex** checkbox (checked by default) to the NSIS installer finish page, launching de-elevated under the interactive user token.
+
+### Fixed
+- **Windows In-App Update Installer Launch (UAC):** Switched the Windows updater from `CreateProcess` (`exec.Command`) to `ShellExecute` so launching the machine-scope NSIS installer properly triggers the Windows UAC elevation prompt instead of failing with `The requested operation requires elevation`.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
@@ -27,5 +36,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `loupe://` URL scheme registration, single-instance forwarding, isolated `--session` mode, and built-in AI agent skill & Claude Code `SessionStart` hook installer (`loupe skill setup`).
 - Built-in GitHub Releases update checker and in-app updater.
 
+[0.2.1]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tyler-johnson/loupe-for-rex/releases/tag/v0.1.0
