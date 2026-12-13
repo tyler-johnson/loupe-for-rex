@@ -1131,20 +1131,21 @@ kbd {
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  gap: 14px;
+  gap: 10px;
 }
 
 .metric-item {
   text-align: center;
-  padding: 8px 6px;
+  padding: 8px 2px;
 }
 
 .metric-value {
-  font-size: clamp(1.15rem, 1.55vw, 1.34rem);
+  font-size: clamp(1.02rem, 1.32vw, 1.18rem);
   font-weight: 800;
   letter-spacing: -0.025em;
   color: var(--text-heading);
   margin-bottom: 4px;
+  white-space: nowrap;
 }
 
 .metric-label {

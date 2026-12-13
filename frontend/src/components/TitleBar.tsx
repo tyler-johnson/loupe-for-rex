@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { Window } from "@wailsio/runtime";
 import {
   Check,
@@ -292,6 +292,15 @@ export function TitleBar({
     );
   };
 
+  const handleTitleBarDoubleClick = (e: MouseEvent<HTMLElement>) => {
+    if (mac || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".wails-no-drag, button, a, input, [role='menu'], [role='menuitem']")) {
+      return;
+    }
+    handleToggleMaximise();
+  };
+
   return (
     <>
       {/* Full-screen transparent click shield ABOVE iframes so clicking web browser panes closes top menu */}
@@ -306,6 +315,7 @@ export function TitleBar({
       )}
 
       <header
+        onDoubleClick={handleTitleBarDoubleClick}
         className={`wails-drag relative z-50 bg-[var(--bg-shell)] flex items-center justify-between select-none shrink-0 ${
           mac ? "h-[40px] pl-[84px] pr-4" : "h-[38px] pl-2.5 pr-0"
         }`}
