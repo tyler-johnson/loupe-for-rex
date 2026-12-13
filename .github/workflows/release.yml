@@ -475,7 +475,11 @@ jobs:
           chmod +x bin/loupe
 
       - name: Validate desktop entry
-        run: desktop-file-validate build/linux/desktop
+        run: |
+          set -euo pipefail
+          cp build/linux/desktop /tmp/loupe.desktop
+          desktop-file-validate /tmp/loupe.desktop
+          rm -f /tmp/loupe.desktop
 
       - name: Build .deb package
         run: |
@@ -486,7 +490,9 @@ jobs:
             -format deb \
             -config ./build/linux/nfpm/nfpm.yaml \
             -out ./bin
-          mv bin/loupe.deb "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.deb"
+          DEB_FILE="$(find bin -maxdepth 1 -name '*.deb' | head -n 1)"
+          test -n "$DEB_FILE"
+          mv "$DEB_FILE" "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.deb"
           dpkg-deb --info "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.deb"
 
       - name: Build .AppImage package
@@ -502,7 +508,9 @@ jobs:
             -desktopfile ./build/linux/loupe.desktop \
             -outputdir ./bin \
             -builddir ./build/linux/appimage/build
-          mv bin/loupe-x86_64.AppImage "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.AppImage"
+          APPIMAGE_FILE="$(find bin -maxdepth 1 -name '*.AppImage' | head -n 1)"
+          test -n "$APPIMAGE_FILE"
+          mv "$APPIMAGE_FILE" "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.AppImage"
           chmod +x "dist-artifacts/Loupe-for-Rex-${RELEASE_VERSION}-linux-amd64.AppImage"
 
       - name: Build portable .tar.gz archive
