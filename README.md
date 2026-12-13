@@ -34,20 +34,15 @@ Built for developers running **Claude Code**, **Codex**, **OpenCode**, **Pi**, *
 
 ## Screenshots
 
-<!-- Replace once captured: drop hero-windows.png and hero-macos.png into site/assets/screenshots/ (see site/assets/screenshots/README.md) -->
 <table>
   <tr>
     <td width="50%" align="center">
       <strong>Windows (WebView2)</strong><br />
-      <!-- Replace once captured -->
-      <img src="site/assets/screenshots/hero-windows.png" alt="Loupe for Rex on Windows 11 (WebView2) — drop screenshot at site/assets/screenshots/hero-windows.png" />
-      <br /><sub><code>site/assets/screenshots/hero-windows.png</code> · 1920×1100</sub>
+      <img src="site/assets/screenshots/hero-windows.png" alt="Loupe for Rex running on Windows 11 with WebView2" />
     </td>
     <td width="50%" align="center">
       <strong>macOS (WKWebView)</strong><br />
-      <!-- Replace once captured -->
-      <img src="site/assets/screenshots/hero-macos.png" alt="Loupe for Rex on macOS (WKWebView) — drop screenshot at site/assets/screenshots/hero-macos.png" />
-      <br /><sub><code>site/assets/screenshots/hero-macos.png</code> · 1920×1100</sub>
+      <img src="site/assets/screenshots/hero-macos.png" alt="Loupe for Rex running on macOS with WKWebView" />
     </td>
   </tr>
 </table>
@@ -58,21 +53,21 @@ Built for developers running **Claude Code**, **Codex**, **OpenCode**, **Pi**, *
 
 AI coding agents live in the terminal, but the artifacts they produce — architecture docs, interactive HTML reports, diffs, PDFs, plots, and recordings — demand a fast visual companion. Opening a heavyweight Electron IDE or juggling twenty browser tabs breaks flow.
 
-**Loupe for Rex** pairs a **~15 MB native Go + Wails v3** backend with your OS's native webview (**WebView2** on Windows, **WKWebView** on macOS) and binds directly to your live Rex sessions — local and remote.
+**Loupe for Rex** pairs a **~18 MB native Go + Wails v3** backend with your OS's native webview (**WebView2** on Windows, **WKWebView** on macOS) and binds directly to your live Rex sessions — local and remote.
 
 ## Highlights
 
-- **Live Local + Remote Rex Sync:** Automatically discovers active local and remote Rex sessions (`rex hosts`), deduplicates shared working directories across panes, streams instant updates via `rex events --all --json`, and lets you hide noisy hosts in one click. Gracefully falls back to pinned local folders when Rex is offline.
-- **Open Files Straight from AI Agents (`loupe://` Deep Links):** Registers the `loupe://` URL scheme and runs as a single instance so shells or AI agents can open any local or remote Rex file (and jump to a line) in Loupe with zero remote setup.
-- **Send Context Back to Rex:** Right-click any file or folder to inject `@relative/path`, `relative/path`, or `absolute/path` straight into the focused Rex terminal block — **without** auto-submitting.
-- **All Your Dev Artifacts in One Tabbed Window:**
-  - **Markdown (`.md`, `.mdx`):** GitHub-Flavored Markdown (tables, task lists, callouts, syntax highlighting, clickable relative links) with **Preview | Split | Source** toggle.
+- **Live Local + Remote Rex Sync:** Automatically discovers active local and remote Rex sessions (`rex hosts`), deduplicates shared working directories across panes, streams live pane titles and agent status via `rex events --all --json`, and lets you hide noisy hosts in one click. Gracefully falls back to pinned local folders when Rex is offline.
+- **Open Files Straight from AI Agents (`loupe://` Deep Links):** Registers the `loupe://` URL scheme and runs as a single instance so shells or AI agents can open any local or remote Rex file (and jump to a line or view mode) right inside Loupe.
+- **Send Context Back to Rex:** Right-click any file, tab, or editor — or click **`@file`** in the status bar — to inject `@relative/path`, `relative/path`, or `absolute/path` straight into the target Rex pane **without** auto-submitting. A live Rex-style pane picker with Auto mode and agent icons lets you see or pin the exact destination pane.
+- **All Your Dev Artifacts in One Tabbed Workspace:**
+  - **Markdown (`.md`, `.mdx`):** GitHub-Flavored Markdown (tables, task lists, callouts, sanitized GitHub-style HTML, syntax highlighting, clickable relative links) with **Preview | Split | Source** toggle.
   - **HTML & SVG Browser (`.html`, `.htm`, `.svg`):** Built-in preview backed by Go's workspace-scoped middleware (`/__local__/<root-id>/...`) with Back/Forward history, `file:///` bar, and **Preview | Source** toggle.
   - **Inline PDF (`.pdf`):** Bundled `pdfjs-dist` viewer with page navigation & zoom plus native fallback.
   - **Images, Video & Audio:** Zoom + transparency checkerboard for images; HTML5 `<video>` / `<audio>` streamed via Go `http.ServeContent()` with full HTTP `206 Partial Content` Range scrubbing and playback speed controls.
-  - **CodeMirror 6 Source Editor:** 100+ languages, find (`Mod+F`), line jump, word wrap, live `fsnotify` reload banners, and save (`Mod+S`).
-- **Carded Modern Shell & 9 Built-In Themes:** Crisp VS Code-inspired carded workspace with **System**, **Obsidian Dark**, **Daylight Light**, **Catppuccin Mocha**, **Tokyo Night**, **Nord**, **Gruvbox Dark**, **Rosé Pine**, and **Solarized Light**.
-- **Instant Quick Open (`Ctrl+P` / `⌘P`):** Fuzzy file search across every active Rex workspace root and pinned folder.
+  - **CodeMirror 6 Source Editor:** 100+ languages, find & replace, line jump, word wrap, live `fsnotify` reload banners, and save (`Mod+S`).
+- **VS Code-Style Tabs, Explorer & 9 Built-In Themes:** Preview vs. persistent tabs, drag-to-reorder, tear-off to new windows, real `.gitignore` filtering with separate Hide Dotfiles and configurable Excluded System Files lists, Interface Size (`Small | Medium | Large`), and 9 themes (**System**, **Obsidian Dark**, **Daylight Light**, **Catppuccin Mocha**, **Tokyo Night**, **Nord**, **Gruvbox Dark**, **Rosé Pine**, **Solarized Light**).
+- **Instant Quick Open (`Ctrl+P` / `⌘P`) & Built-In Updater:** Fuzzy file search across every active Rex workspace root and pinned folder, plus optional daily update checks and SHA-256-verified in-app updates from GitHub Releases.
 
 ---
 
@@ -82,8 +77,8 @@ Grab the latest prebuilt release for **Windows** or **macOS** from [GitHub Relea
 
 | Platform | Runtime | Release Artifact |
 | --- | --- | --- |
-| **Windows 10 / 11** (`amd64`) | Native WebView2 | Installer / portable `.exe` on [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest) |
-| **macOS** (Apple Silicon & Intel) | Native WKWebView | Universal `.app` / `.dmg` on [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest) |
+| **Windows 10 / 11** (`amd64` & `arm64`) | Native WebView2 | NSIS installer (`amd64`) & portable `.zip` on [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest) |
+| **macOS** (Apple Silicon & Intel) | Native WKWebView | Universal `.dmg` & `.zip` on [GitHub Releases](https://github.com/tyler-johnson/loupe-for-rex/releases/latest) |
 
 ---
 
@@ -220,13 +215,15 @@ go build -tags purego -o bin/loupe-darwin-arm64 .
 | --- | --- |
 | `main.go` | Wails v3 app bootstrap, single-instance & OS launch hooks, `loupe skill` CLI, service registration, window setup |
 | `agent_integration.go` | Embedded `skills/loupe/SKILL.md` installer, safe Claude Code `SessionStart` hook management, manual snippets |
-| `deeplink.go` | `loupe://` deep-link & CLI argument parsing, `$REX_BLOCK` resolution, startup queue |
-| `rex.go` / `remote.go` | Local & remote Rex host/session discovery, `rex events` stream (`url_clicked`), `rex send`, remote file access |
-| `files.go` | Lazy directory listing, file read/write/CRUD, Quick Open search, manual roots |
+| `deeplink.go` / `session_ipc.go` | `loupe://` deep-link & CLI argument parsing, `$REX_BLOCK` resolution, startup queue, isolated `--session` IPC |
+| `rex.go` / `remote.go` | Local & remote Rex host/session discovery, live titles & `program_status`, `rex events` stream, `rex send`, remote file access |
+| `files.go` | Lazy directory listing, real `.gitignore` & excluded-file filtering, file read/write/CRUD, Quick Open search, manual roots |
 | `watcher.go` | `fsnotify` directory & file watching with debounced Wails events |
-| `middleware.go` | Workspace-scoped `/__local__/<root-id>/...` HTTP middleware using `http.ServeContent()` |
-| `settings.go` | Persistent user settings (themes, editor preferences, hidden Rex hosts) |
-| `platform_windows.go` / `platform_darwin.go` | Native Explorer/Finder reveal, URL-scheme hooks, macOS login-shell `rex` lookup & Edit menu |
+| `middleware.go` | Workspace-scoped `/__local__/<root-id>/...` & `/__remote__/<host>/...` HTTP middleware using `http.ServeContent()` |
+| `settings.go` | Persistent user settings (themes, interface size, editor preferences, `.gitignore`/dotfile/excluded-file rules, hidden Rex hosts) |
+| `updater.go` / `version.go` | GitHub Releases version check, daily update polling, SHA-256 verification, in-app self-update |
+| `windows.go` | Secondary window creation & tab tear-off handoff |
+| `platform_windows.go` / `platform_darwin.go` / `platform_linux.go` | Native Explorer/Finder reveal, URL-scheme hooks, macOS login-shell `rex` lookup & Edit menu, OS update installers |
 | `frontend/src/` | React + TypeScript + Tailwind CSS carded UI, CodeMirror 6, viewers, context menus, 9 themes |
 
 ---
