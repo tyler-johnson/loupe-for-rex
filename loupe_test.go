@@ -3666,3 +3666,98 @@ func TestMainInstanceLoopbackIPC(t *testing.T) {
 		t.Fatal("linux bare launch should allow early main IPC forward")
 	}
 }
+
+func TestExplorerTreeStatePersistence(t *testing.T) {
+	tmpDir := t.TempDir()
+	statePath := filepath.Join(tmpDir, "state.json")
+	pinnedDir := filepath.Join(tmpDir, "pinned-project")
+	if err := os.MkdirAll(pinnedDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh FileService starts with HasSavedState=false and empty lists.
+	svc1 := NewFileService(NewRootRegistry(), nil, nil, nil, nil)
+	svc1.statePathOverride = statePath
+	svc1.loadPersistedState()
+
+	initial := svc1.GetExplorerTreeState()
+	if initial.HasSavedState || len(initial.ExpandedDirs) != 0 || len(initial.CollapsedSessions) != 0 {
+		t.Fatalf("expected empty initial tree state, got %+v", initial)
+	}
+
+	// 2. Add a manual root and save expanded dirs (local + remote, with duplicates) and collapsed sessions.
+	if _, err := svc1.AddManualRoot(pinnedDir); err != nil {
+		t.Fatalf("AddManualRoot failed: %v", err)
+	}
+	err := svc1.SaveExplorerTreeState(ExplorerTreeState{
+		ExpandedDirs: []ExpandedDirEntry{
+			{Host: "", Path: pinnedDir},
+			{Host: "", Path: pinnedDir + string(filepath.Separator)}, // duplicate with trailing slash
+			{Host: "devbox", Path: "/home/dev/app"},
+			{Host: "devbox", Path: "/home/dev/app/"}, // duplicate remote with trailing slash
+			{Host: "", Path: "   "},                  // empty ignored
+		},
+		CollapsedSessions: []string{"::session:1", "::session:1", "devbox::session:2", ""},
+	})
+	if err != nil {
+		t.Fatalf("SaveExplorerTreeState failed: %v", err)
+	}
+
+	// 3. Reload into a brand-new FileService instance and confirm BOTH manual roots and tree state survive.
+	svc2 := NewFileService(NewRootRegistry(), nil, nil, nil, nil)
+	svc2.statePathOverride = statePath
+	svc2.loadPersistedState()
+
+	roots := svc2.GetManualRoots()
+	if len(roots) != 1 || normalizePathForCompare(roots[0].Path) != normalizePathForCompare(pinnedDir) {
+		t.Fatalf("expected manual root %q to persist alongside tree state, got %+v", pinnedDir, roots)
+	}
+	loaded := svc2.GetExplorerTreeState()
+	if !loaded.HasSavedState {
+		t.Fatal("expected HasSavedState=true after reload")
+	}
+	if len(loaded.ExpandedDirs) != 2 {
+		t.Fatalf("expected 2 deduplicated expanded dirs, got %+v", loaded.ExpandedDirs)
+	}
+	if loaded.ExpandedDirs[0].Host != "" || loaded.ExpandedDirs[1].Host != "devbox" || loaded.ExpandedDirs[1].Path != "/home/dev/app" {
+		t.Fatalf("unexpected expanded dirs after reload: %+v", loaded.ExpandedDirs)
+	}
+	if len(loaded.CollapsedSessions) != 2 || loaded.CollapsedSessions[0] != "::session:1" || loaded.CollapsedSessions[1] != "devbox::session:2" {
+		t.Fatalf("unexpected collapsed sessions after reload: %+v", loaded.CollapsedSessions)
+	}
+
+	// 4. Saving an intentionally all-collapsed state preserves HasSavedState=true across restarts.
+	if err := svc2.SaveExplorerTreeState(ExplorerTreeState{
+		ExpandedDirs:      []ExpandedDirEntry{},
+		CollapsedSessions: []string{},
+	}); err != nil {
+		t.Fatalf("SaveExplorerTreeState (empty) failed: %v", err)
+	}
+	// Adding/removing manual roots must not wipe HasTreeState.
+	if err := svc2.RemoveManualRoot(pinnedDir); err != nil {
+		t.Fatalf("RemoveManualRoot failed: %v", err)
+	}
+
+	svc3 := NewFileService(NewRootRegistry(), nil, nil, nil, nil)
+	svc3.statePathOverride = statePath
+	svc3.loadPersistedState()
+
+	reloadedEmpty := svc3.GetExplorerTreeState()
+	if !reloadedEmpty.HasSavedState || len(reloadedEmpty.ExpandedDirs) != 0 || len(reloadedEmpty.CollapsedSessions) != 0 {
+		t.Fatalf("expected HasSavedState=true with empty lists after all-collapsed save, got %+v", reloadedEmpty)
+	}
+
+	// 5. Read-only mode (isolated --session) must not mutate state.json on disk.
+	svc3.setReadOnly(true)
+	if err := svc3.SaveExplorerTreeState(ExplorerTreeState{
+		ExpandedDirs: []ExpandedDirEntry{{Host: "", Path: pinnedDir}},
+	}); err != nil {
+		t.Fatalf("SaveExplorerTreeState in readOnly mode failed: %v", err)
+	}
+	svc4 := NewFileService(NewRootRegistry(), nil, nil, nil, nil)
+	svc4.statePathOverride = statePath
+	svc4.loadPersistedState()
+	if len(svc4.GetExplorerTreeState().ExpandedDirs) != 0 {
+		t.Fatalf("expected readOnly FileService not to write state.json, got %+v", svc4.GetExplorerTreeState())
+	}
+}

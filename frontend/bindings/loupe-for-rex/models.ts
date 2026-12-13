@@ -168,6 +168,24 @@ export interface DirChangedEvent {
     "dirPath": string;
 }
 
+/**
+ * ExpandedDirEntry records an expanded directory in the Explorer sidebar so
+ * Loupe can restore and reload open folders across restarts.
+ */
+export interface ExpandedDirEntry {
+    "host": string;
+    "path": string;
+}
+
+/**
+ * ExplorerTreeState holds persisted Explorer sidebar expansion state.
+ */
+export interface ExplorerTreeState {
+    "hasSavedState": boolean;
+    "expandedDirs": ExpandedDirEntry[] | null;
+    "collapsedSessions": string[] | null;
+}
+
 export interface FileChangedEvent {
     "filePath": string;
     "op": string;

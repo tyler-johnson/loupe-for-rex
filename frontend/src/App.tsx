@@ -15,6 +15,8 @@ import type {
   AppSettings,
   DemoPresetState,
   DirChangedEvent,
+  ExpandedDirEntry,
+  ExplorerTreeState,
   FileChangedEvent,
   FileEntry,
   ManualRoot,
@@ -29,6 +31,7 @@ import {
   DeletePath,
   DownloadRemoteFile,
   FormatPathForRex,
+  GetExplorerTreeState,
   GetManualRoots,
   ListDir,
   ListDirRemote,
@@ -41,6 +44,7 @@ import {
   ResolveRelativePath,
   ResolveRemoteRelativePath,
   RevealInFileManager,
+  SaveExplorerTreeState,
   UnwatchFile,
   WriteFile,
   WriteFileRemote,
@@ -194,9 +198,18 @@ export default function App() {
 
   const [dirCache, setDirCache] = useState<Record<string, FileEntry[]>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [collapsedSessions, setCollapsedSessions] = useState<Record<string, boolean>>({});
+  const [savedTreeStateRaw, setSavedTreeStateRaw] = useState<ExplorerTreeState | null | undefined>(
+    undefined
+  );
+  const [treeStateLoaded, setTreeStateLoaded] = useState(false);
+  const [hasSavedTreeState, setHasSavedTreeState] = useState(false);
   const expandedDirMetaRef = useRef<
     Record<string, { host: string; path: string; sessionId: string; blockId: string }>
   >({});
+  const treeStateHydratedRef = useRef(false);
+  const treeSaveTimerRef = useRef<number | null>(null);
+  const pendingRestoreLoadsRef = useRef<Set<string>>(new Set());
 
   const [tabs, setTabs] = useState<TabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -221,14 +234,20 @@ export default function App() {
   const showIgnoredRef = useRef(showIgnored);
   const osNameRef = useRef(rexState.os);
   const rexStateRef = useRef(rexState);
+  const dirCacheRef = useRef(dirCache);
   const expandedDirsRef = useRef(expandedDirs);
+  const collapsedSessionsRef = useRef(collapsedSessions);
+  const demoPresetRef = useRef(demoPreset);
   const tabsRef = useRef(tabs);
   const settingsRef = useRef(settings);
 
   showIgnoredRef.current = showIgnored;
   osNameRef.current = rexState.os;
   rexStateRef.current = rexState;
+  dirCacheRef.current = dirCache;
   expandedDirsRef.current = expandedDirs;
+  collapsedSessionsRef.current = collapsedSessions;
+  demoPresetRef.current = demoPreset;
   tabsRef.current = tabs;
   settingsRef.current = settings;
 
@@ -549,6 +568,14 @@ export default function App() {
       })
       .catch(() => {});
 
+    GetExplorerTreeState()
+      .then((st) => {
+        setSavedTreeStateRaw(st ?? null);
+      })
+      .catch(() => {
+        setSavedTreeStateRaw(null);
+      });
+
     GetLatestUpdateInfo()
       .then((info) => {
         if (info) setUpdateInfo(info);
@@ -640,6 +667,144 @@ export default function App() {
     };
   }, [loadDirectory, refreshAgentIntegrationStatus]);
 
+  const flushPersistTreeState = useCallback(
+    (nextExpanded: Record<string, boolean>, nextCollapsed: Record<string, boolean>) => {
+      if (windowId || demoPresetRef.current) {
+        return;
+      }
+      const expandedList: ExpandedDirEntry[] = [];
+      for (const [key, isOpen] of Object.entries(nextExpanded)) {
+        if (!isOpen) continue;
+        const meta = expandedDirMetaRef.current[key];
+        if (!meta?.path) continue;
+        expandedList.push({ host: meta.host || "", path: meta.path });
+      }
+      const collapsedList = Object.entries(nextCollapsed)
+        .filter(([, isCollapsed]) => Boolean(isCollapsed))
+        .map(([key]) => key);
+
+      void SaveExplorerTreeState({
+        hasSavedState: true,
+        expandedDirs: expandedList,
+        collapsedSessions: collapsedList,
+      }).catch(() => {});
+    },
+    [windowId]
+  );
+
+  const schedulePersistTreeState = useCallback(
+    (nextExpanded: Record<string, boolean>, nextCollapsed: Record<string, boolean>) => {
+      if (windowId || demoPresetRef.current) {
+        return;
+      }
+      setHasSavedTreeState(true);
+      if (treeSaveTimerRef.current !== null) {
+        window.clearTimeout(treeSaveTimerRef.current);
+      }
+      treeSaveTimerRef.current = window.setTimeout(() => {
+        treeSaveTimerRef.current = null;
+        flushPersistTreeState(nextExpanded, nextCollapsed);
+      }, 150);
+    },
+    [windowId, flushPersistTreeState]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (treeSaveTimerRef.current !== null) {
+        window.clearTimeout(treeSaveTimerRef.current);
+        treeSaveTimerRef.current = null;
+        flushPersistTreeState(expandedDirsRef.current, collapsedSessionsRef.current);
+      }
+    };
+  }, [flushPersistTreeState]);
+
+  // Hydrate persisted Explorer folder/session expand state once OS normalization is known.
+  useEffect(() => {
+    if (treeStateHydratedRef.current) return;
+    if (savedTreeStateRaw === undefined || !rexState.os) return;
+    treeStateHydratedRef.current = true;
+
+    if (!demoPresetRef.current && savedTreeStateRaw?.hasSavedState) {
+      const nextExpanded: Record<string, boolean> = {};
+      for (const entry of savedTreeStateRaw.expandedDirs ?? []) {
+        const host = entry.host || "";
+        const dirPath = entry.path || "";
+        if (!dirPath) continue;
+        const key = scopedPathKey(host, dirPath, rexState.os);
+        expandedDirMetaRef.current[key] = { host, path: dirPath, sessionId: "", blockId: "" };
+        nextExpanded[key] = true;
+      }
+
+      const nextCollapsed: Record<string, boolean> = {};
+      for (const sessionKey of savedTreeStateRaw.collapsedSessions ?? []) {
+        if (sessionKey) {
+          nextCollapsed[sessionKey] = true;
+        }
+      }
+
+      setExpandedDirs((prev) => ({ ...nextExpanded, ...prev }));
+      setCollapsedSessions((prev) => ({ ...nextCollapsed, ...prev }));
+      setHasSavedTreeState(true);
+    }
+
+    setTreeStateLoaded(true);
+  }, [savedTreeStateRaw, rexState.os]);
+
+  // Load directory contents for restored expanded folders as their roots become visible.
+  useEffect(() => {
+    if (!treeStateLoaded || !rexState.os) return;
+
+    const visibleRoots: { host: string; path: string; sessionId: string; blockId: string }[] = [];
+    for (const s of rexState.sessions ?? []) {
+      const sessionHost = s.host || "";
+      if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
+      for (const r of s.roots ?? []) {
+        visibleRoots.push({
+          host: r.host || sessionHost,
+          path: r.path,
+          sessionId: r.sessionId || s.sessionId,
+          blockId: r.blockId || r.blockIds?.[0] || "",
+        });
+      }
+    }
+    for (const m of manualRoots) {
+      visibleRoots.push({ host: "", path: m.path, sessionId: "", blockId: "" });
+    }
+    if (visibleRoots.length === 0) return;
+
+    for (const [key, isOpen] of Object.entries(expandedDirs)) {
+      if (!isOpen) continue;
+      if (dirCacheRef.current[key] !== undefined) continue;
+      if (pendingRestoreLoadsRef.current.has(key)) continue;
+      const meta = expandedDirMetaRef.current[key];
+      if (!meta?.path) continue;
+
+      const matchingRoot = visibleRoots.find(
+        (root) =>
+          root.host === meta.host && pathWithinDir(root.path, meta.path, meta.host, rexState.os)
+      );
+      if (!matchingRoot) continue;
+
+      meta.sessionId = matchingRoot.sessionId;
+      meta.blockId = matchingRoot.blockId;
+      pendingRestoreLoadsRef.current.add(key);
+      void loadDirectory(meta.host, meta.path, undefined, meta.sessionId, meta.blockId).finally(
+        () => {
+          pendingRestoreLoadsRef.current.delete(key);
+        }
+      );
+    }
+  }, [
+    treeStateLoaded,
+    rexState.os,
+    rexState.sessions,
+    manualRoots,
+    collapsedSessions,
+    expandedDirs,
+    loadDirectory,
+  ]);
+
   useEffect(() => {
     reloadExpandedDirs(showIgnored);
   }, [showIgnored, reloadExpandedDirs]);
@@ -649,19 +814,37 @@ export default function App() {
       const key = scopedPathKey(host, dirPath, osNameRef.current);
       expandedDirMetaRef.current[key] = { host, path: dirPath, sessionId, blockId };
       const willOpen = !expandedDirsRef.current[key];
-      setExpandedDirs((prev) => ({ ...prev, [key]: willOpen }));
+      const nextExpanded = { ...expandedDirsRef.current, [key]: willOpen };
+      expandedDirsRef.current = nextExpanded;
+      setExpandedDirs(nextExpanded);
+      schedulePersistTreeState(nextExpanded, collapsedSessionsRef.current);
       if (willOpen) {
         void loadDirectory(host, dirPath, undefined, sessionId, blockId);
       }
     },
-    [loadDirectory]
+    [loadDirectory, schedulePersistTreeState]
+  );
+
+  const handleToggleSession = useCallback(
+    (sessionKey: string) => {
+      const nextCollapsed = {
+        ...collapsedSessionsRef.current,
+        [sessionKey]: !collapsedSessionsRef.current[sessionKey],
+      };
+      collapsedSessionsRef.current = nextCollapsed;
+      setCollapsedSessions(nextCollapsed);
+      schedulePersistTreeState(expandedDirsRef.current, nextCollapsed);
+    },
+    [schedulePersistTreeState]
   );
 
   const expandDir = useCallback(
     (host: string, dirPath: string, sessionId = "", blockId = "", osOverride?: string) => {
       const key = scopedPathKey(host, dirPath, osOverride || osNameRef.current);
       expandedDirMetaRef.current[key] = { host, path: dirPath, sessionId, blockId };
-      setExpandedDirs((prev) => ({ ...prev, [key]: true }));
+      const nextExpanded = { ...expandedDirsRef.current, [key]: true };
+      expandedDirsRef.current = nextExpanded;
+      setExpandedDirs(nextExpanded);
       return loadDirectory(host, dirPath, undefined, sessionId, blockId);
     },
     [loadDirectory]
@@ -669,34 +852,61 @@ export default function App() {
 
   const handleCollapseAllDirs = useCallback(() => {
     const os = osNameRef.current;
-    const rootKeys = new Set<string>();
-    for (const s of rexState.sessions ?? []) {
-      for (const r of s.roots ?? []) {
-        rootKeys.add(scopedPathKey(r.host || s.host || "", r.path, os));
-      }
-    }
-    for (const m of manualRoots) {
-      rootKeys.add(scopedPathKey("", m.path, os));
-    }
-    setExpandedDirs((prev) => {
-      const expandedKeys = Object.entries(prev)
-        .filter(([, isOpen]) => isOpen)
-        .map(([k]) => k);
-      if (expandedKeys.length === 0) return prev;
+    const prev = expandedDirsRef.current;
+    const collapsed = collapsedSessionsRef.current;
 
-      const hasExpandedSubfolder = expandedKeys.some((k) => !rootKeys.has(k));
-      if (hasExpandedSubfolder) {
-        const next: Record<string, boolean> = {};
-        for (const k of expandedKeys) {
-          if (rootKeys.has(k)) {
-            next[k] = true;
-          }
-        }
-        return next;
+    const visibleExpandedRoots: { host: string; path: string; key: string }[] = [];
+    const visibleExpandedRootKeys = new Set<string>();
+    const addVisibleRoot = (host: string, rootPath: string) => {
+      const key = scopedPathKey(host, rootPath, os);
+      if (prev[key] && !visibleExpandedRootKeys.has(key)) {
+        visibleExpandedRootKeys.add(key);
+        visibleExpandedRoots.push({ host, path: rootPath, key });
       }
-      return {};
-    });
-  }, [rexState.sessions, manualRoots]);
+    };
+
+    for (const s of rexState.sessions ?? []) {
+      const sessionHost = s.host || "";
+      if (collapsed[`${sessionHost}::${s.sessionId}`]) continue;
+      for (const r of s.roots ?? []) {
+        addVisibleRoot(r.host || sessionHost, r.path);
+      }
+    }
+    if (!settingsRef.current.pinnedCollapsed) {
+      for (const m of manualRoots) {
+        addVisibleRoot("", m.path);
+      }
+    }
+    if (visibleExpandedRoots.length === 0) return;
+
+    const visibleExpandedSubfolderKeys = new Set<string>();
+    for (const [key, isOpen] of Object.entries(prev)) {
+      if (!isOpen || visibleExpandedRootKeys.has(key)) continue;
+      const meta = expandedDirMetaRef.current[key];
+      if (!meta?.path) continue;
+      if (
+        visibleExpandedRoots.some(
+          (root) => root.host === meta.host && pathWithinDir(root.path, meta.path, meta.host, os)
+        )
+      ) {
+        visibleExpandedSubfolderKeys.add(key);
+      }
+    }
+
+    const next: Record<string, boolean> = { ...prev };
+    if (visibleExpandedSubfolderKeys.size > 0) {
+      for (const k of visibleExpandedSubfolderKeys) {
+        delete next[k];
+      }
+    } else {
+      for (const k of visibleExpandedRootKeys) {
+        delete next[k];
+      }
+    }
+    expandedDirsRef.current = next;
+    setExpandedDirs(next);
+    schedulePersistTreeState(next, collapsed);
+  }, [rexState.sessions, manualRoots, schedulePersistTreeState]);
 
   const openFile = useCallback(
     async (
@@ -1389,12 +1599,15 @@ export default function App() {
       setManualRoots(updated ?? []);
       const key = scopedPathKey("", added.path, osNameRef.current);
       expandedDirMetaRef.current[key] = { host: "", path: added.path, sessionId: "", blockId: "" };
-      setExpandedDirs((prev) => ({ ...prev, [key]: true }));
+      const nextExpanded = { ...expandedDirsRef.current, [key]: true };
+      expandedDirsRef.current = nextExpanded;
+      setExpandedDirs(nextExpanded);
+      schedulePersistTreeState(nextExpanded, collapsedSessionsRef.current);
       void loadDirectory("", added.path);
     } catch (err) {
       pushToast(`Could not add folder: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
-  }, [loadDirectory, pushToast]);
+  }, [loadDirectory, pushToast, schedulePersistTreeState]);
 
   const handleRemoveManualRoot = useCallback(async (dirPath: string) => {
     await RemoveManualRoot(dirPath);
@@ -1900,7 +2113,14 @@ export default function App() {
       activeTabId={activeTabId}
       dirCache={dirCache}
       expandedDirs={expandedDirs}
+      collapsedSessions={collapsedSessions}
+      treeStateLoaded={treeStateLoaded}
+      hasSavedTreeState={hasSavedTreeState}
       onToggleDir={handleToggleDir}
+      onAutoExpandRoot={(host, dirPath, sessionId, blockId) => {
+        void expandDir(host, dirPath, sessionId, blockId);
+      }}
+      onToggleSession={handleToggleSession}
       onSelectFile={(host, fp, rp, persistent) =>
         void openFile(host, fp, rp, false, { preview: !persistent })
       }
@@ -2053,7 +2273,7 @@ export default function App() {
           <div className="flex-1 min-h-0 relative overflow-hidden">
             {!activeTab ? (
               <div className="h-full flex flex-col items-center justify-center p-8 text-center select-none">
-                <div className="w-full max-w-sm space-y-6">
+                <div className="w-full max-w-md space-y-6">
                   <div className="flex flex-col items-center gap-3">
                     <img
                       src="/icon.png"

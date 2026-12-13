@@ -87,8 +87,9 @@ func main() {
 	}
 	if isolatedSession {
 		// Isolated --session windows run cleanly alongside an existing Loupe instance
-		// without mutating persisted settings or running passive update checks.
+		// without mutating persisted settings, state, or running passive update checks.
 		settingsService.setReadOnly(true)
+		fileService.setReadOnly(true)
 		updateService.setDisableAutoChecks(true)
 	}
 

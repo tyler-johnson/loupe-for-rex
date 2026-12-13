@@ -32,7 +32,12 @@ interface SidebarProps {
   activeTabId: string | null;
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
+  collapsedSessions: Record<string, boolean>;
+  treeStateLoaded: boolean;
+  hasSavedTreeState: boolean;
   onToggleDir: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
+  onAutoExpandRoot: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
+  onToggleSession: (sessionKey: string) => void;
   onSelectFile: (host: string, filePath: string, rootPath: string, persistent?: boolean) => void;
   onContextMenu: (
     e: React.MouseEvent,
@@ -230,7 +235,12 @@ export function Sidebar({
   activeTabId,
   dirCache,
   expandedDirs,
+  collapsedSessions,
+  treeStateLoaded,
+  hasSavedTreeState,
   onToggleDir,
+  onAutoExpandRoot,
+  onToggleSession,
   onSelectFile,
   onContextMenu,
   onHideRemoteHost,
@@ -243,11 +253,11 @@ export function Sidebar({
   onTogglePinnedCollapsed,
   onCommitPinnedHeight,
 }: SidebarProps) {
-  const [collapsedSessions, setCollapsedSessions] = useState<Record<string, boolean>>({});
   const [pinnedHeight, setPinnedHeight] = useState(persistedPinnedHeight);
   const [resizingPinned, setResizingPinned] = useState(false);
 
   const asideRef = useRef<HTMLElement | null>(null);
+  const autoExpandedOnceRef = useRef(false);
   const latestPinnedHeightRef = useRef(pinnedHeight);
   latestPinnedHeightRef.current = pinnedHeight;
 
@@ -256,11 +266,16 @@ export function Sidebar({
   }, [persistedPinnedHeight]);
 
   useEffect(() => {
+    if (!treeStateLoaded || hasSavedTreeState || autoExpandedOnceRef.current) {
+      return;
+    }
     const allRoots: { host: string; path: string; sessionId?: string; blockId?: string }[] = [];
     for (const s of sessions) {
+      const sessionHost = s.host || "";
+      if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
       for (const r of s.roots ?? []) {
         allRoots.push({
-          host: r.host || s.host || "",
+          host: r.host || sessionHost,
           path: r.path,
           sessionId: r.sessionId || s.sessionId,
           blockId: r.blockId || r.blockIds?.[0] || "",
@@ -273,12 +288,17 @@ export function Sidebar({
       }
     }
     const anyExpanded = Object.values(expandedDirs).some(Boolean);
-    if (!anyExpanded && allRoots.length > 0) {
+    if (anyExpanded) {
+      autoExpandedOnceRef.current = true;
+      return;
+    }
+    if (allRoots.length > 0) {
+      autoExpandedOnceRef.current = true;
       const first = allRoots[0];
-      onToggleDir(first.host, first.path, first.sessionId, first.blockId);
+      onAutoExpandRoot(first.host, first.path, first.sessionId, first.blockId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions.length, manualRoots.length]);
+  }, [treeStateLoaded, hasSavedTreeState, sessions.length, manualRoots.length]);
 
   // Vertical drag resize for Pinned Folders pane (commits to persisted settings on mouseup).
   useEffect(() => {
@@ -306,7 +326,7 @@ export function Sidebar({
   }, [resizingPinned, onCommitPinnedHeight]);
 
   const toggleSession = (sessionKey: string) => {
-    setCollapsedSessions((prev) => ({ ...prev, [sessionKey]: !prev[sessionKey] }));
+    onToggleSession(sessionKey);
   };
 
   const makeRootEntry = (path: string, name: string): FileEntry => ({
@@ -322,7 +342,29 @@ export function Sidebar({
 
   const mod = modKeyLabel(osName);
   const isConnecting = rexConnecting && !rexConnected;
-  const hasExpandedDirs = Object.values(expandedDirs).some(Boolean);
+
+  // Enable "Collapse Folders" only when at least one currently visible root is expanded.
+  let hasExpandedDirs = false;
+  for (const s of sessions) {
+    const sessionHost = s.host || "";
+    if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
+    for (const r of s.roots ?? []) {
+      const rootKey = scopedPathKey(r.host || sessionHost, r.path, osName);
+      if (expandedDirs[rootKey]) {
+        hasExpandedDirs = true;
+        break;
+      }
+    }
+    if (hasExpandedDirs) break;
+  }
+  if (!hasExpandedDirs && !pinnedCollapsed) {
+    for (const m of manualRoots) {
+      if (expandedDirs[scopedPathKey("", m.path, osName)]) {
+        hasExpandedDirs = true;
+        break;
+      }
+    }
+  }
 
   return (
     <aside
@@ -337,26 +379,6 @@ export function Sidebar({
           <span className="text-xs font-medium tracking-[0.08em] text-[var(--text-secondary)] uppercase">
             Explorer
           </span>
-          <span
-            title={
-              rexConnected
-                ? "Connected to Rex"
-                : isConnecting
-                  ? "Connecting to Rex..."
-                  : rexFound
-                    ? "Rex server not running"
-                    : "Rex CLI not found"
-            }
-            className={`w-2 h-2 rounded-full ${
-              rexConnected
-                ? "bg-[#34d399]"
-                : isConnecting
-                  ? "bg-[var(--accent)] animate-pulse"
-                  : rexFound
-                    ? "bg-[#f59e0b]"
-                    : "bg-[var(--text-muted)]"
-            }`}
-          />
         </div>
 
         <div className="flex items-center gap-0.5">
@@ -440,7 +462,7 @@ export function Sidebar({
                     ) : (
                       <Terminal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                     )}
-                    <span className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate">
+                    <span className="text-xs font-medium text-[var(--text-secondary)] truncate">
                       {session.label || session.sessionId.slice(0, 12)}
                     </span>
                     {sessionHost && (

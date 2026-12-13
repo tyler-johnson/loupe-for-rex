@@ -31,6 +31,8 @@ export type {
     DemoTabSpec,
     DetachTabRequest,
     DirChangedEvent,
+    ExpandedDirEntry,
+    ExplorerTreeState,
     FileChangedEvent,
     FileContent,
     FileEntry,

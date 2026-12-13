@@ -33,6 +33,10 @@ export function FormatPathForRex(filePath: string, rootPath: string, mode: strin
     return $Call.ByID(1608778073, filePath, rootPath, mode);
 }
 
+export function GetExplorerTreeState(): $CancellablePromise<$models.ExplorerTreeState> {
+    return $Call.ByID(3458030939);
+}
+
 export function GetManualRoots(): $CancellablePromise<$models.ManualRoot[] | null> {
     return $Call.ByID(2067087044);
 }
@@ -96,6 +100,10 @@ export function ResolveRemoteRelativePath(baseRemotePath: string, href: string):
 
 export function RevealInFileManager(targetPath: string): $CancellablePromise<void> {
     return $Call.ByID(876063454, targetPath);
+}
+
+export function SaveExplorerTreeState(state: $models.ExplorerTreeState): $CancellablePromise<void> {
+    return $Call.ByID(175632154, state);
 }
 
 export function SearchFiles(rootPaths: string[] | null, query: string, showIgnored: boolean, limit: number): $CancellablePromise<$models.QuickOpenItem[] | null> {

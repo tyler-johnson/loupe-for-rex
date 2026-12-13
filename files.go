@@ -100,9 +100,31 @@ type AppCommandEvent struct {
 	Command string `json:"command"`
 }
 
-type persistedState struct {
-	ManualRoots []string `json:"manualRoots"`
+// ExpandedDirEntry records an expanded directory in the Explorer sidebar so
+// Loupe can restore and reload open folders across restarts.
+type ExpandedDirEntry struct {
+	Host string `json:"host"`
+	Path string `json:"path"`
 }
+
+// ExplorerTreeState holds persisted Explorer sidebar expansion state.
+type ExplorerTreeState struct {
+	HasSavedState     bool               `json:"hasSavedState"`
+	ExpandedDirs      []ExpandedDirEntry `json:"expandedDirs"`
+	CollapsedSessions []string           `json:"collapsedSessions"`
+}
+
+type persistedState struct {
+	ManualRoots       []string           `json:"manualRoots"`
+	HasTreeState      bool               `json:"hasTreeState,omitempty"`
+	ExpandedDirs      []ExpandedDirEntry `json:"expandedDirs,omitempty"`
+	CollapsedSessions []string           `json:"collapsedSessions,omitempty"`
+}
+
+const (
+	maxPersistedExpandedDirs      = 300
+	maxPersistedCollapsedSessions = 100
+)
 
 type FileService struct {
 	app         *application.App
@@ -113,8 +135,11 @@ type FileService struct {
 	settings    *SettingsService
 	demo        *DemoBackend
 
-	mu          sync.RWMutex
-	manualRoots []ManualRoot
+	mu                sync.RWMutex
+	readOnly          bool
+	statePathOverride string
+	manualRoots       []ManualRoot
+	treeState         ExplorerTreeState
 }
 
 func NewFileService(registry *RootRegistry, watcher *WatcherService, rex *RexService, remoteCache *RemoteCache, settings *SettingsService) *FileService {
@@ -125,6 +150,10 @@ func NewFileService(registry *RootRegistry, watcher *WatcherService, rex *RexSer
 		remoteCache: remoteCache,
 		settings:    settings,
 		manualRoots: []ManualRoot{},
+		treeState: ExplorerTreeState{
+			ExpandedDirs:      []ExpandedDirEntry{},
+			CollapsedSessions: []string{},
+		},
 	}
 }
 
@@ -150,12 +179,49 @@ func (fsSvc *FileService) setDemo(demo *DemoBackend) {
 	fsSvc.demo = demo
 }
 
+func (fsSvc *FileService) setReadOnly(readOnly bool) {
+	fsSvc.mu.Lock()
+	fsSvc.readOnly = readOnly
+	fsSvc.mu.Unlock()
+}
+
 func (fsSvc *FileService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	if fsSvc.demo != nil {
 		return nil
 	}
-	fsSvc.loadPersistedManualRoots()
+	fsSvc.loadPersistedState()
 	return nil
+}
+
+func (fsSvc *FileService) GetExplorerTreeState() ExplorerTreeState {
+	if fsSvc.demo != nil {
+		return ExplorerTreeState{
+			HasSavedState:     false,
+			ExpandedDirs:      []ExpandedDirEntry{},
+			CollapsedSessions: []string{},
+		}
+	}
+	fsSvc.mu.RLock()
+	defer fsSvc.mu.RUnlock()
+	return cloneExplorerTreeState(fsSvc.treeState)
+}
+
+func (fsSvc *FileService) SaveExplorerTreeState(state ExplorerTreeState) error {
+	if fsSvc.demo != nil {
+		return nil
+	}
+	sanitized := sanitizeExplorerTreeState(state)
+	sanitized.HasSavedState = true
+
+	fsSvc.mu.Lock()
+	readOnly := fsSvc.readOnly
+	fsSvc.treeState = sanitized
+	fsSvc.mu.Unlock()
+
+	if readOnly {
+		return nil
+	}
+	return fsSvc.savePersistedState()
 }
 
 func (fsSvc *FileService) GetManualRoots() []ManualRoot {
@@ -1637,8 +1703,86 @@ func stateFilePath() string {
 	return filepath.Join(cfgDir, "loupe", "state.json")
 }
 
-func (fsSvc *FileService) loadPersistedManualRoots() {
-	p := stateFilePath()
+func (fsSvc *FileService) resolvedStateFilePath() string {
+	fsSvc.mu.RLock()
+	override := strings.TrimSpace(fsSvc.statePathOverride)
+	fsSvc.mu.RUnlock()
+	if override != "" {
+		return override
+	}
+	return stateFilePath()
+}
+
+func cloneExplorerTreeState(st ExplorerTreeState) ExplorerTreeState {
+	dirs := make([]ExpandedDirEntry, len(st.ExpandedDirs))
+	copy(dirs, st.ExpandedDirs)
+	sessions := make([]string, len(st.CollapsedSessions))
+	copy(sessions, st.CollapsedSessions)
+	return ExplorerTreeState{
+		HasSavedState:     st.HasSavedState,
+		ExpandedDirs:      dirs,
+		CollapsedSessions: sessions,
+	}
+}
+
+func sanitizeExplorerTreeState(st ExplorerTreeState) ExplorerTreeState {
+	dirs := make([]ExpandedDirEntry, 0, len(st.ExpandedDirs))
+	seenDirs := make(map[string]struct{}, len(st.ExpandedDirs))
+	for _, entry := range st.ExpandedDirs {
+		host := strings.TrimSpace(entry.Host)
+		rawPath := strings.TrimSpace(entry.Path)
+		if rawPath == "" {
+			continue
+		}
+		var normPath string
+		if host == "" {
+			normPath = normalizePathForCompare(rawPath)
+		} else {
+			normPath = strings.TrimRight(rawPath, `/\`)
+			if normPath == "" {
+				normPath = rawPath
+			}
+			if isWindowsDrivePath(normPath) {
+				normPath = strings.ToLower(normPath)
+			}
+		}
+		dedupeKey := host + "::" + normPath
+		if _, dup := seenDirs[dedupeKey]; dup {
+			continue
+		}
+		seenDirs[dedupeKey] = struct{}{}
+		dirs = append(dirs, ExpandedDirEntry{Host: host, Path: rawPath})
+		if len(dirs) >= maxPersistedExpandedDirs {
+			break
+		}
+	}
+
+	sessions := make([]string, 0, len(st.CollapsedSessions))
+	seenSessions := make(map[string]struct{}, len(st.CollapsedSessions))
+	for _, rawKey := range st.CollapsedSessions {
+		k := strings.TrimSpace(rawKey)
+		if k == "" {
+			continue
+		}
+		if _, dup := seenSessions[k]; dup {
+			continue
+		}
+		seenSessions[k] = struct{}{}
+		sessions = append(sessions, k)
+		if len(sessions) >= maxPersistedCollapsedSessions {
+			break
+		}
+	}
+
+	return ExplorerTreeState{
+		HasSavedState:     st.HasSavedState,
+		ExpandedDirs:      dirs,
+		CollapsedSessions: sessions,
+	}
+}
+
+func (fsSvc *FileService) loadPersistedState() {
+	p := fsSvc.resolvedStateFilePath()
 	if p == "" {
 		return
 	}
@@ -1650,32 +1794,66 @@ func (fsSvc *FileService) loadPersistedManualRoots() {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return
 	}
+
+	hasTree := st.HasTreeState || len(st.ExpandedDirs) > 0 || len(st.CollapsedSessions) > 0
+	loadedTree := sanitizeExplorerTreeState(ExplorerTreeState{
+		HasSavedState:     hasTree,
+		ExpandedDirs:      st.ExpandedDirs,
+		CollapsedSessions: st.CollapsedSessions,
+	})
+
+	fsSvc.mu.Lock()
+	fsSvc.treeState = loadedTree
+	prevReadOnly := fsSvc.readOnly
+	// Avoid rewriting state.json on every AddManualRoot call while hydrating startup state.
+	fsSvc.readOnly = true
+	fsSvc.mu.Unlock()
+
 	for _, dirPath := range st.ManualRoots {
 		_, _ = fsSvc.AddManualRoot(dirPath)
 	}
+
+	fsSvc.mu.Lock()
+	fsSvc.readOnly = prevReadOnly
+	fsSvc.mu.Unlock()
 }
 
 func (fsSvc *FileService) savePersistedManualRoots() {
+	_ = fsSvc.savePersistedState()
+}
+
+func (fsSvc *FileService) savePersistedState() error {
 	if fsSvc.demo != nil {
-		return
+		return nil
 	}
-	p := stateFilePath()
+	p := fsSvc.resolvedStateFilePath()
 	if p == "" {
-		return
+		return nil
 	}
 	fsSvc.mu.RLock()
+	if fsSvc.readOnly {
+		fsSvc.mu.RUnlock()
+		return nil
+	}
 	paths := make([]string, 0, len(fsSvc.manualRoots))
 	for _, r := range fsSvc.manualRoots {
 		paths = append(paths, r.Path)
 	}
+	tree := cloneExplorerTreeState(fsSvc.treeState)
 	fsSvc.mu.RUnlock()
 
 	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-		return
+		return err
 	}
-	data, err := json.MarshalIndent(persistedState{ManualRoots: paths}, "", "  ")
+	payload := persistedState{
+		ManualRoots:       paths,
+		HasTreeState:      tree.HasSavedState,
+		ExpandedDirs:      tree.ExpandedDirs,
+		CollapsedSessions: tree.CollapsedSessions,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(p, data, 0644)
+	return atomicWriteFile(p, data, 0644)
 }
