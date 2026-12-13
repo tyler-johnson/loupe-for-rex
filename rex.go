@@ -530,9 +530,13 @@ func (rs *RexService) ServiceStartup(ctx context.Context, _ application.ServiceO
 	}
 	rs.mu.Unlock()
 
-	// Do initial query in background so window opens instantaneously.
+	// Do initial query in background so window opens instantaneously. The query must be
+	// bounded: if any rex call wedges, the UI would otherwise sit on "Connecting to Rex..."
+	// forever because Connecting is only cleared when refreshInternal returns.
 	go func() {
-		rs.refreshInternal(runCtx)
+		initCtx, initCancel := context.WithTimeout(runCtx, 10*time.Second)
+		rs.refreshInternal(initCtx)
+		initCancel()
 		rs.initialRefreshOnce.Do(func() {
 			close(rs.initialRefreshDone)
 		})
@@ -1103,10 +1107,17 @@ func (rs *RexService) refreshInternal(ctx context.Context) RexState {
 
 	go func() {
 		defer topWg.Done()
-		lsOut, err := runRexCmd(ctx, rexBin, rexArgs("", "ls", "--json")...)
+		lsCtx, lsCancel := context.WithTimeout(ctx, 5*time.Second)
+		lsOut, err := runRexCmd(lsCtx, rexBin, rexArgs("", "ls", "--json")...)
+		timedOut := errors.Is(lsCtx.Err(), context.DeadlineExceeded)
+		lsCancel()
 		if err != nil {
 			localConn = false
-			localErr = "Rex server not running"
+			if timedOut {
+				localErr = "Rex CLI timed out"
+			} else {
+				localErr = "Rex server not running"
+			}
 			return
 		}
 		var listResp rexListResponse
@@ -1361,7 +1372,9 @@ func (rs *RexService) inspectSession(ctx context.Context, rexBin, host, sessionI
 		Roots:     []RexRoot{},
 	}
 
-	out, err := runRexCmd(ctx, rexBin, rexArgs(host, "window", "ls", "-s", sessionID, "--json")...)
+	winCtx, winCancel := context.WithTimeout(ctx, 4*time.Second)
+	out, err := runRexCmd(winCtx, rexBin, rexArgs(host, "window", "ls", "-s", sessionID, "--json")...)
+	winCancel()
 	if err != nil {
 		return sess
 	}
@@ -2099,14 +2112,20 @@ func rexArgs(host string, args ...string) []string {
 	return out
 }
 
+// rexCmdWaitDelay bounds how long Wait blocks after the context kills rex if a
+// grandchild still holds its stdout/stderr pipes open.
+const rexCmdWaitDelay = 2 * time.Second
+
 func runRexCmd(ctx context.Context, rexBin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, rexBin, args...)
+	cmd.WaitDelay = rexCmdWaitDelay
 	hideCmdWindow(cmd)
 	return cmd.Output()
 }
 
 func runRexCmdWithStderr(ctx context.Context, rexBin string, args ...string) ([]byte, string, error) {
 	cmd := exec.CommandContext(ctx, rexBin, args...)
+	cmd.WaitDelay = rexCmdWaitDelay
 	hideCmdWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

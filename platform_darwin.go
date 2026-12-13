@@ -41,7 +41,7 @@ func openWithDefaultApp(targetPath string) error {
 }
 
 func findRexBinaryOS() string {
-	if p, err := exec.LookPath("rex"); err == nil && p != "" {
+	if p, err := exec.LookPath("rex"); err == nil && p != "" && isRexCLIBinary(p) {
 		return p
 	}
 
@@ -51,6 +51,16 @@ func findRexBinaryOS() string {
 		"/usr/local/bin/rex",
 		filepath.Join(homeDir, ".local", "bin", "rex"),
 		filepath.Join(homeDir, ".cargo", "bin", "rex"),
+		// Rex.app installs and auto-updates its CLI/server here; this is what Rex's own
+		// terminals put on PATH, but Finder-launched apps never see that PATH entry.
+		filepath.Join(homeDir, "Library", "Application Support", "com.superlogical.rex",
+			"RexServer", "Versions", "Current", "Rex Server.app", "Contents", "MacOS", "rex"),
+		// CLI bundled inside Rex.app (used to seed the location above).
+		"/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
+		filepath.Join(homeDir, "Applications", "Rex.app", "Contents", "Helpers", "Rex Server.rex", "Contents", "MacOS", "rex"),
+		// Legacy location. On the default case-insensitive APFS volume a plain os.Stat of
+		// this path matches the Rex GUI executable "Rex", which never exits when invoked as
+		// `rex ls --json`; isRexCLIBinary rejects that case-only match.
 		"/Applications/Rex.app/Contents/MacOS/rex",
 	}
 
@@ -58,7 +68,7 @@ func findRexBinaryOS() string {
 		if c == "" {
 			continue
 		}
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+		if isRexCLIBinary(c) {
 			return c
 		}
 	}
@@ -74,15 +84,34 @@ func findRexBinaryOS() string {
 		cancel()
 		if err == nil {
 			found := strings.TrimSpace(string(out))
-			if found != "" {
-				if info, statErr := os.Stat(found); statErr == nil && !info.IsDir() {
-					return found
-				}
+			if found != "" && isRexCLIBinary(found) {
+				return found
 			}
 		}
 	}
 
 	return ""
+}
+
+// isRexCLIBinary reports whether path is a regular file whose on-disk name is exactly
+// "rex". os.Stat alone is not enough on case-insensitive volumes: ".../MacOS/rex" would
+// also match the Rex GUI app binary ".../MacOS/Rex".
+func isRexCLIBinary(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	base := filepath.Base(path)
+	for _, e := range entries {
+		if e.Name() == base {
+			return true
+		}
+	}
+	return false
 }
 
 func osName() string {
