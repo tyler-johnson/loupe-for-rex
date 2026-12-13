@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import type { Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Events } from "@wailsio/runtime";
 import {
   Check,
@@ -40,6 +43,7 @@ import {
   GetLatestUpdateInfo,
   OpenReleasePage,
 } from "../../bindings/loupe-for-rex/updateservice";
+import { OpenWithDefaultApp } from "../../bindings/loupe-for-rex/fileservice";
 import { writeClipboardText } from "../lib/clipboard";
 import { formatBytes } from "../lib/platform";
 import { THEMES } from "../lib/themes";
@@ -138,6 +142,8 @@ function Segmented<T extends string | number>({
   );
 }
 
+const RELEASE_NOTES_REMARK_PLUGINS = [remarkGfm];
+
 export function SettingsModal({
   open,
   initialTab,
@@ -153,6 +159,30 @@ export function SettingsModal({
   onReset,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<Category>(initialTab ?? "editor");
+  const releaseNotesComponents = useMemo<Components>(
+    () => ({
+      a: ({ href, children, ...props }) => (
+        <a
+          {...props}
+          href={href}
+          onClick={(e) => {
+            e.preventDefault();
+            if (href && /^https?:\/\//i.test(href)) {
+              void OpenWithDefaultApp(href);
+            }
+          }}
+        >
+          {children}
+        </a>
+      ),
+      table: ({ children, ...props }) => (
+        <div className="overflow-x-auto">
+          <table {...props}>{children}</table>
+        </div>
+      ),
+    }),
+    []
+  );
   const [excludedInput, setExcludedInput] = useState("");
   const [agentStatus, setAgentStatus] = useState<AgentIntegrationStatus | null>(null);
   const [agentSnippets, setAgentSnippets] = useState<AgentSnippets | null>(null);
@@ -1253,8 +1283,15 @@ export function SettingsModal({
                           <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
                             Release Notes
                           </div>
-                          <div className="max-h-40 overflow-y-auto rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3 text-[12px] text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed font-mono">
-                            {updateInfo.releaseNotes}
+                          <div className="max-h-64 overflow-y-auto rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-3.5 select-text">
+                            <div className="loupe-markdown loupe-markdown-compact">
+                              <ReactMarkdown
+                                remarkPlugins={RELEASE_NOTES_REMARK_PLUGINS}
+                                components={releaseNotesComponents}
+                              >
+                                {updateInfo.releaseNotes}
+                              </ReactMarkdown>
+                            </div>
                           </div>
                         </div>
                       )}
