@@ -431,6 +431,7 @@ jobs:
             build-essential \
             pkg-config \
             libgtk-4-dev \
+            libgtk-4-media-gstreamer \
             libwebkitgtk-6.0-dev \
             libx11-dev \
             dpkg-dev \
@@ -444,6 +445,7 @@ jobs:
             wget \
             curl \
             imagemagick
+          sudo mkdir -p /usr/lib/x86_64-linux-gnu/gtk-4.0
 
       - uses: actions/setup-go@v5
         with:
