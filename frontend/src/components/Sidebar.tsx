@@ -9,8 +9,6 @@ import {
   Pin,
   RefreshCw,
   Search,
-  Server,
-  Terminal,
   X,
 } from "lucide-react";
 import type { FileEntry, ManualRoot, RexSession } from "../../bindings/loupe-for-rex/models";
@@ -450,17 +448,12 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => toggleSession(sessionKey)}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
                   >
                     {isSessionCollapsed ? (
                       <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     ) : (
                       <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    )}
-                    {sessionHost ? (
-                      <Server className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                    ) : (
-                      <Terminal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                     )}
                     <span className="text-xs font-medium text-[var(--text-secondary)] truncate">
                       {session.label || session.sessionId.slice(0, 12)}
