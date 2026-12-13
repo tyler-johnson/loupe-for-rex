@@ -234,6 +234,8 @@ jobs:
     name: Build macOS (Universal arm64 + amd64)
     needs: prepare
     runs-on: macos-latest
+    outputs:
+      notarized: ${{ steps.package.outputs.notarized }}
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       NUMERIC_VERSION: ${{ needs.prepare.outputs.numeric_version }}
@@ -340,6 +342,7 @@ jobs:
           fi
 
       - name: Package macOS Universal ZIP and DMG (with optional notarization)
+        id: package
         env:
           SIGN_MODE: ${{ steps.sign.outputs.signed }}
           SIGN_IDENTITY: ${{ steps.sign.outputs.identity }}
@@ -400,6 +403,8 @@ jobs:
               xcrun stapler staple "$DMG_PATH"
             fi
           fi
+
+          echo "notarized=${CAN_NOTARIZE}" >> "$GITHUB_OUTPUT"
 
       - name: Clean up temporary signing keychain
         if: always() && steps.sign.outputs.keychain != ''
@@ -547,6 +552,8 @@ jobs:
       SHOULD_PUBLISH: ${{ needs.prepare.outputs.publish }}
       IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
@@ -569,6 +576,53 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+      - name: Build release notes body
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          MACOS_NOTARIZED: ${{ needs.build-macos.outputs.notarized }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["RELEASE_VERSION"]
+          notarized = os.environ.get("MACOS_NOTARIZED", "") == "true"
+
+          changelog_section = ""
+          cl = pathlib.Path("CHANGELOG.md")
+          if cl.exists():
+              text = cl.read_text(encoding="utf-8")
+              pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]:|\Z)"
+              m = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+              if m:
+                  changelog_section = m.group(1).strip()
+
+          parts = []
+          if changelog_section:
+              parts.append("## What's New\n\n" + changelog_section)
+
+          parts.append(f"""## Downloads
+
+          | Platform | Architecture | File | Notes |
+          | --- | --- | --- | --- |
+          | **Windows** | x64 (`amd64`) | `Loupe-for-Rex-{version}-windows-amd64-setup.exe` | NSIS installer (Start Menu, Desktop shortcut, `loupe://` protocol handler) |
+          | **Windows** | x64 (`amd64`) | `Loupe-for-Rex-{version}-windows-amd64-portable.zip` | Portable executable archive |
+          | **Windows** | ARM64 (`arm64`) | `Loupe-for-Rex-{version}-windows-arm64-portable.zip` | Portable ARM64 executable archive |
+          | **macOS** | Universal (`arm64` + `x86_64`) | `Loupe-for-Rex-{version}-macos-universal.dmg` | Drag **Loupe for Rex.app** to Applications |
+          | **macOS** | Universal (`arm64` + `x86_64`) | `Loupe-for-Rex-{version}-macos-universal.zip` | Zipped `Loupe for Rex.app` bundle |
+          | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-{version}-linux-amd64.deb` | Debian / Ubuntu 24.04+ package (GTK4 + WebKitGTK 6.0) |
+          | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-{version}-linux-amd64.AppImage` | Portable AppImage (`chmod +x` and run) |
+          | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-{version}-linux-amd64.tar.gz` | Portable tarball with binary, icon, and `.desktop` entry |
+          | **Checksums** | All | `SHA256SUMS.txt` | SHA-256 verification checksums for every artifact |""".replace("\n          ", "\n"))
+
+          if notarized:
+              parts.append("> **macOS:** Signed with an Apple Developer ID Application certificate and notarized by Apple.")
+          else:
+              parts.append('> **macOS Gatekeeper note:** If this release is ad-hoc signed (without an Apple Developer ID notarization certificate), macOS may warn that the app cannot be verified on first launch. Right-click **Loupe for Rex.app** → **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Loupe for Rex.app"`.')
+
+          pathlib.Path("release-body.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+          PY
+
       - name: Publish GitHub Release
         if: needs.prepare.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
@@ -579,22 +633,7 @@ jobs:
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: release-assets/*
-          body: |
-            ## Downloads
-
-            | Platform | Architecture | File | Notes |
-            | --- | --- | --- | --- |
-            | **Windows** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-windows-amd64-setup.exe` | NSIS installer (Start Menu, Desktop shortcut, `loupe://` protocol handler) |
-            | **Windows** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-windows-amd64-portable.zip` | Portable executable archive |
-            | **Windows** | ARM64 (`arm64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-windows-arm64-portable.zip` | Portable ARM64 executable archive |
-            | **macOS** | Universal (`arm64` + `x86_64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-macos-universal.dmg` | Drag **Loupe for Rex.app** to Applications |
-            | **macOS** | Universal (`arm64` + `x86_64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-macos-universal.zip` | Zipped `Loupe for Rex.app` bundle |
-            | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-linux-amd64.deb` | Debian / Ubuntu 24.04+ package (GTK4 + WebKitGTK 6.0) |
-            | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-linux-amd64.AppImage` | Portable AppImage (`chmod +x` and run) |
-            | **Linux** | x64 (`amd64`) | `Loupe-for-Rex-${{ needs.prepare.outputs.version }}-linux-amd64.tar.gz` | Portable tarball with binary, icon, and `.desktop` entry |
-            | **Checksums** | All | `SHA256SUMS.txt` | SHA-256 verification checksums for every artifact |
-
-            > **macOS Gatekeeper note:** If this release is ad-hoc signed (without an Apple Developer ID notarization certificate), macOS may warn that the app cannot be verified on first launch. Right-click **Loupe for Rex.app** → **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Loupe for Rex.app"`.
+          body_path: release-body.md
 
       - name: Dry-run notice
         if: needs.prepare.outputs.publish != 'true'
