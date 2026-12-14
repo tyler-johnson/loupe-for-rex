@@ -69,6 +69,7 @@ func main() {
 	fileService := NewFileService(registry, watcherService, rexService, remoteCache, settingsService)
 	deepLinkService := NewDeepLinkService(rexService)
 	agentIntegrationService := NewAgentIntegrationService()
+	agentIntegrationService.setSettings(settingsService)
 	updateService := NewUpdateService(settingsService)
 	windowService := NewWindowService()
 
@@ -77,6 +78,7 @@ func main() {
 		rexService.setDemo(demoBackend)
 		fileService.setDemo(demoBackend)
 		agentIntegrationService = newAgentIntegrationServiceWithHome(demoBackend.homeDir)
+		agentIntegrationService.setSettings(settingsService)
 		updateService.setDemo(demoBackend)
 	}
 

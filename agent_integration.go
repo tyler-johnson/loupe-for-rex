@@ -19,6 +19,7 @@ var embeddedLoupeSkillMD string
 const (
 	loupeSessionHookMarker       = "loupe://open?block="
 	loupeSessionHookScriptMarker = "loupe-session-start."
+	loupeWebRedirectBaseURL      = "https://tyler-johnson.github.io/loupe-for-rex/open/"
 )
 
 type AgentIntegrationStatus struct {
@@ -43,6 +44,7 @@ type AgentSnippets struct {
 type AgentIntegrationService struct {
 	homeDirFn         func() (string, error)
 	claudeConfigDirFn func() string
+	settings          *SettingsService
 }
 
 func NewAgentIntegrationService() *AgentIntegrationService {
@@ -52,6 +54,17 @@ func NewAgentIntegrationService() *AgentIntegrationService {
 			return os.Getenv("CLAUDE_CONFIG_DIR")
 		},
 	}
+}
+
+func (s *AgentIntegrationService) setSettings(settings *SettingsService) {
+	s.settings = settings
+}
+
+func (s *AgentIntegrationService) useWebLinkRedirect() bool {
+	if s == nil || s.settings == nil {
+		return false
+	}
+	return s.settings.GetSettings().UseWebLinkRedirect
 }
 
 func newAgentIntegrationServiceWithHome(homeDir string) *AgentIntegrationService {
@@ -101,7 +114,7 @@ func (s *AgentIntegrationService) GetStatus() AgentIntegrationStatus {
 	if err != nil {
 		return AgentIntegrationStatus{}
 	}
-	return getAgentIntegrationStatusInDirs(home, claudeDir)
+	return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, s.useWebLinkRedirect())
 }
 
 func (s *AgentIntegrationService) InstallSkill(target string) (AgentIntegrationStatus, error) {
@@ -109,10 +122,11 @@ func (s *AgentIntegrationService) InstallSkill(target string) (AgentIntegrationS
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
-	if err := installAgentSkillInDirs(home, claudeDir, target); err != nil {
-		return getAgentIntegrationStatusInDirs(home, claudeDir), err
+	useWeb := s.useWebLinkRedirect()
+	if err := installAgentSkillInDirsWithOptions(home, claudeDir, target, useWeb); err != nil {
+		return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
 	}
-	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
+	return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), nil
 }
 
 func (s *AgentIntegrationService) RemoveSkill(target string) (AgentIntegrationStatus, error) {
@@ -120,10 +134,11 @@ func (s *AgentIntegrationService) RemoveSkill(target string) (AgentIntegrationSt
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
+	useWeb := s.useWebLinkRedirect()
 	if err := removeAgentSkillInDirs(home, claudeDir, target); err != nil {
-		return getAgentIntegrationStatusInDirs(home, claudeDir), err
+		return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
 	}
-	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
+	return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), nil
 }
 
 func (s *AgentIntegrationService) InstallClaudeSessionHook() (AgentIntegrationStatus, error) {
@@ -131,10 +146,11 @@ func (s *AgentIntegrationService) InstallClaudeSessionHook() (AgentIntegrationSt
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
-	if err := installClaudeSessionHookInDir(claudeDir); err != nil {
-		return getAgentIntegrationStatusInDirs(home, claudeDir), err
+	useWeb := s.useWebLinkRedirect()
+	if err := installClaudeSessionHookInDirWithOptions(claudeDir, useWeb); err != nil {
+		return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
 	}
-	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
+	return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), nil
 }
 
 func (s *AgentIntegrationService) RemoveClaudeSessionHook() (AgentIntegrationStatus, error) {
@@ -142,18 +158,47 @@ func (s *AgentIntegrationService) RemoveClaudeSessionHook() (AgentIntegrationSta
 	if err != nil {
 		return AgentIntegrationStatus{}, err
 	}
+	useWeb := s.useWebLinkRedirect()
 	if err := removeClaudeSessionHookInDir(claudeDir); err != nil {
-		return getAgentIntegrationStatusInDirs(home, claudeDir), err
+		return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
 	}
-	return getAgentIntegrationStatusInDirs(home, claudeDir), nil
+	return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), nil
+}
+
+// SyncInstalled updates any already-installed skills and Claude SessionStart hook
+// to match the current settings (e.g. after toggling UseWebLinkRedirect).
+func (s *AgentIntegrationService) SyncInstalled() (AgentIntegrationStatus, error) {
+	home, claudeDir, err := s.resolveDirs()
+	if err != nil {
+		return AgentIntegrationStatus{}, err
+	}
+	useWeb := s.useWebLinkRedirect()
+	st := getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb)
+	if st.AgentsSkillInstalled {
+		if err := installAgentSkillInDirsWithOptions(home, claudeDir, "agents", useWeb); err != nil {
+			return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
+		}
+	}
+	if st.ClaudeSkillInstalled {
+		if err := installAgentSkillInDirsWithOptions(home, claudeDir, "claude", useWeb); err != nil {
+			return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
+		}
+	}
+	if st.ClaudeHookInstalled {
+		if err := installClaudeSessionHookInDirWithOptions(claudeDir, useWeb); err != nil {
+			return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), err
+		}
+	}
+	return getAgentIntegrationStatusInDirsWithOptions(home, claudeDir, useWeb), nil
 }
 
 func (s *AgentIntegrationService) GetSnippets() AgentSnippets {
 	_, claudeDir, err := s.resolveDirs()
+	useWeb := s.useWebLinkRedirect()
 	if err != nil {
-		return buildAgentSnippetsInDir("")
+		return buildAgentSnippetsInDirWithOptions("", useWeb)
 	}
-	return buildAgentSnippetsInDir(claudeDir)
+	return buildAgentSnippetsInDirWithOptions(claudeDir, useWeb)
 }
 
 func resolveClaudeConfigDir(homeDir, envOverride string) string {
@@ -232,13 +277,38 @@ func loupeSessionHookCommandForHome(homeDir string) string {
 }
 
 func loupeSessionHookScriptContentForOS(goos string) string {
+	return loupeSessionHookScriptContentForOSWithOptions(goos, false)
+}
+
+func loupeSessionHookScriptContentForOSWithOptions(goos string, useWebRedirect bool) string {
 	if goos == "windows" {
+		if useWebRedirect {
+			return strings.Join([]string{
+				"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
+				"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
+				"$b = $env:REX_BLOCK",
+				`$msg = "Loupe for Rex is active (Rex block $b). When opening a file on this desktop machine, prefer the direct OS handler: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source). When opening from a remote Rex host onto the user's client desktop, use: rex open ` + "`" + `"` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path>` + "`" + `". Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path> URLs (add &line=N, forward slashes, %20 for spaces; # fragment params stay local to the browser)."`,
+				"Write-Output $msg",
+			}, "\n") + "\n"
+		}
 		return strings.Join([]string{
 			"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
 			"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
 			"$b = $env:REX_BLOCK",
 			`$msg = "Loupe for Rex is active (Rex block $b). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=$b&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly in Loupe for Rex using: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source; do NOT use rex open for loupe:// URLs)."`,
 			"Write-Output $msg",
+		}, "\n") + "\n"
+	}
+	if useWebRedirect {
+		return strings.Join([]string{
+			"#!/bin/sh",
+			"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
+			`[ -n "$REX_BLOCK" ] || exit 0`,
+			`if [ "$(uname -s)" = "Darwin" ]; then`,
+			`  printf 'Loupe for Rex is active (Rex block %s). When opening a file on this desktop machine, prefer the direct OS handler: open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source). When opening from a remote Rex host onto the client desktop, use: rex open "` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path>". Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path> URLs (add &line=N, forward slashes, %%20 for spaces; # fragment params stay local to the browser).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+			`else`,
+			`  printf 'Loupe for Rex is active (Rex block %s). When opening a file on a local Linux desktop, prefer: xdg-open "loupe://open?block=%s&path=<rel-path>". When running on a remote/headless Rex host and opening on the user'\''s client desktop, use: rex open "` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path> URLs (add &line=N, forward slashes, %%20 for spaces; # fragment params stay local to the browser).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+			`fi`,
 		}, "\n") + "\n"
 	}
 	return strings.Join([]string{
@@ -254,7 +324,11 @@ func loupeSessionHookScriptContentForOS(goos string) string {
 }
 
 func loupeSessionHookScriptContent() string {
-	return loupeSessionHookScriptContentForOS(runtime.GOOS)
+	return loupeSessionHookScriptContentForOSWithOptions(runtime.GOOS, false)
+}
+
+func loupeSessionHookScriptContentWithOptions(useWebRedirect bool) string {
+	return loupeSessionHookScriptContentForOSWithOptions(runtime.GOOS, useWebRedirect)
 }
 
 func loupeSessionHookScriptPerm() os.FileMode {
@@ -265,9 +339,33 @@ func loupeSessionHookScriptPerm() os.FileMode {
 }
 
 func skillMarkdownContent() string {
+	return skillMarkdownContentWithOptions(false)
+}
+
+func skillMarkdownContentWithOptions(useWebRedirect bool) string {
 	lf := strings.ReplaceAll(embeddedLoupeSkillMD, "\r\n", "\n")
 	lf = strings.ReplaceAll(lf, "\r", "\n")
-	return strings.TrimRight(lf, "\n") + "\n"
+	base := strings.TrimRight(lf, "\n")
+	if !useWebRedirect {
+		return base + "\n"
+	}
+	webSection := strings.Join([]string{
+		"",
+		"## Cross-Machine Open (`rex open`) & Universal HTTPS Links",
+		"",
+		"The user has enabled Loupe's static HTTPS link redirector (`" + loupeWebRedirectBaseURL + "`), which hands off `#` fragment parameters locally in the browser to `loupe://` without sending paths or block IDs over the network:",
+		"",
+		"- **Local desktop machine:** Still prefer opening files directly with the OS `loupe://` URL handler above (`open` / `Start-Process` / `xdg-open`) for an instant, native open without a browser tab.",
+		"- **Remote / cross-machine Rex host (e.g. headless Linux → client desktop):** Open on the user's client machine via `rex open`:",
+		"  ```bash",
+		`  rex open "` + loupeWebRedirectBaseURL + `#block=$REX_BLOCK&path=<rel-path>"`,
+		"  ```",
+		"- **Clickable links in replies (works in every terminal, even outside Rex):** Prefer printing HTTPS redirect links:",
+		"  ```text",
+		"  " + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=src/app.ts&line=42",
+		"  ```",
+	}, "\n")
+	return base + "\n" + webSection + "\n"
 }
 
 func normalizeSkillContent(s string) string {
@@ -277,11 +375,15 @@ func normalizeSkillContent(s string) string {
 }
 
 func isSkillFileOutdated(path string) bool {
+	return isSkillFileOutdatedWithOptions(path, false)
+}
+
+func isSkillFileOutdatedWithOptions(path string, useWebRedirect bool) bool {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
-	return normalizeSkillContent(string(raw)) != normalizeSkillContent(embeddedLoupeSkillMD)
+	return normalizeSkillContent(string(raw)) != normalizeSkillContent(skillMarkdownContentWithOptions(useWebRedirect))
 }
 
 func fileExists(path string) bool {
@@ -299,20 +401,24 @@ func getAgentIntegrationStatusInHome(homeDir string) AgentIntegrationStatus {
 }
 
 func getAgentIntegrationStatusInDirs(homeDir, claudeDir string) AgentIntegrationStatus {
+	return getAgentIntegrationStatusInDirsWithOptions(homeDir, claudeDir, false)
+}
+
+func getAgentIntegrationStatusInDirsWithOptions(homeDir, claudeDir string, useWebRedirect bool) AgentIntegrationStatus {
 	agentsPath := agentsSkillPath(homeDir)
 	claudePath := claudeSkillPathInDir(claudeDir)
 	settingsPath := claudeSettingsPathInDir(claudeDir)
 
 	agentsInstalled := fileExists(agentsPath)
 	claudeInstalled := fileExists(claudePath)
-	hookInstalled, hookOutdated := inspectLoupeSessionHookInDir(claudeDir)
+	hookInstalled, hookOutdated := inspectLoupeSessionHookInDirWithOptions(claudeDir, useWebRedirect)
 
 	return AgentIntegrationStatus{
 		AgentsSkillInstalled: agentsInstalled,
-		AgentsSkillOutdated:  agentsInstalled && isSkillFileOutdated(agentsPath),
+		AgentsSkillOutdated:  agentsInstalled && isSkillFileOutdatedWithOptions(agentsPath, useWebRedirect),
 		AgentsSkillPath:      agentsPath,
 		ClaudeSkillInstalled: claudeInstalled,
-		ClaudeSkillOutdated:  claudeInstalled && isSkillFileOutdated(claudePath),
+		ClaudeSkillOutdated:  claudeInstalled && isSkillFileOutdatedWithOptions(claudePath, useWebRedirect),
 		ClaudeSkillPath:      claudePath,
 		ClaudeHookInstalled:  hookInstalled,
 		ClaudeHookOutdated:   hookInstalled && hookOutdated,
@@ -348,11 +454,15 @@ func installAgentSkillInHome(homeDir, target string) error {
 }
 
 func installAgentSkillInDirs(homeDir, claudeDir, target string) error {
+	return installAgentSkillInDirsWithOptions(homeDir, claudeDir, target, false)
+}
+
+func installAgentSkillInDirsWithOptions(homeDir, claudeDir, target string, useWebRedirect bool) error {
 	paths, err := resolveSkillTargetPathsInDirs(homeDir, claudeDir, target)
 	if err != nil {
 		return err
 	}
-	content := []byte(skillMarkdownContent())
+	content := []byte(skillMarkdownContentWithOptions(useWebRedirect))
 	for _, p := range paths {
 		if err := atomicWriteFile(p, content, 0644); err != nil {
 			return err
@@ -481,11 +591,15 @@ func hasLoupeSessionHook(root map[string]any) bool {
 }
 
 func isHookScriptOutdatedInDir(claudeDir string) bool {
+	return isHookScriptOutdatedInDirWithOptions(claudeDir, false)
+}
+
+func isHookScriptOutdatedInDirWithOptions(claudeDir string, useWebRedirect bool) bool {
 	raw, err := os.ReadFile(claudeHookScriptPathInDir(claudeDir))
 	if err != nil {
 		return true
 	}
-	return normalizeSkillContent(string(raw)) != normalizeSkillContent(loupeSessionHookScriptContent())
+	return normalizeSkillContent(string(raw)) != normalizeSkillContent(loupeSessionHookScriptContentWithOptions(useWebRedirect))
 }
 
 func isHookScriptOutdatedInHome(homeDir string) bool {
@@ -493,6 +607,10 @@ func isHookScriptOutdatedInHome(homeDir string) bool {
 }
 
 func inspectLoupeSessionHookInDir(claudeDir string) (installed bool, outdated bool) {
+	return inspectLoupeSessionHookInDirWithOptions(claudeDir, false)
+}
+
+func inspectLoupeSessionHookInDirWithOptions(claudeDir string, useWebRedirect bool) (installed bool, outdated bool) {
 	settingsPath := claudeSettingsPathInDir(claudeDir)
 	raw, err := os.ReadFile(settingsPath)
 	if err != nil {
@@ -510,7 +628,7 @@ func inspectLoupeSessionHookInDir(claudeDir string) (installed bool, outdated bo
 	if !installed {
 		return false, false
 	}
-	if !outdated && isHookScriptOutdatedInDir(claudeDir) {
+	if !outdated && isHookScriptOutdatedInDirWithOptions(claudeDir, useWebRedirect) {
 		outdated = true
 	}
 	return installed, outdated
@@ -558,8 +676,12 @@ func installClaudeSessionHookInHome(homeDir string) error {
 }
 
 func installClaudeSessionHookInDir(claudeDir string) error {
+	return installClaudeSessionHookInDirWithOptions(claudeDir, false)
+}
+
+func installClaudeSessionHookInDirWithOptions(claudeDir string, useWebRedirect bool) error {
 	scriptPath := claudeHookScriptPathInDir(claudeDir)
-	if err := atomicWriteFile(scriptPath, []byte(loupeSessionHookScriptContent()), loupeSessionHookScriptPerm()); err != nil {
+	if err := atomicWriteFile(scriptPath, []byte(loupeSessionHookScriptContentWithOptions(useWebRedirect)), loupeSessionHookScriptPerm()); err != nil {
 		return err
 	}
 
@@ -748,6 +870,10 @@ func loupeOpenExampleForOS(goos string) string {
 }
 
 func buildAgentSnippetsInDir(claudeDir string) AgentSnippets {
+	return buildAgentSnippetsInDirWithOptions(claudeDir, false)
+}
+
+func buildAgentSnippetsInDirWithOptions(claudeDir string, useWebRedirect bool) AgentSnippets {
 	hookObj := map[string]any{
 		"hooks": map[string]any{
 			"SessionStart": []any{
@@ -757,15 +883,47 @@ func buildAgentSnippetsInDir(claudeDir string) AgentSnippets {
 	}
 	hookJSON, _ := marshalIndentedJSON(hookObj)
 
-	return AgentSnippets{
-		SkillMarkdown: skillMarkdownContent(),
-		SessionContextPrompt: strings.Join([]string{
+	var promptLines []string
+	if useWebRedirect {
+		promptLines = []string{
+			`When working inside Rex ($REX_BLOCK set) on a local desktop, prefer opening generated visual artifacts directly via the OS handler (` + "`open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on macOS, ` + "`powershell -NoProfile -Command \"Start-Process 'loupe://open?block=$REX_BLOCK&path=<path>'\"`" + ` on Windows, or ` + "`xdg-open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on Linux).`,
+			`When running on a remote/headless Rex host and opening a file on the user's client desktop, run ` + "`rex open \"" + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=<path>\"`" + `.`,
+			`When listing files or referencing code inline, print clickable ` + "`" + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=<path>&line=N`" + ` URLs (forward slashes, ` + "`%20`" + ` for spaces; ` + "`#`" + ` fragment parameters stay local to the browser).`,
+		}
+	} else {
+		promptLines = []string{
 			`When working inside Rex ($REX_BLOCK set), open generated visual artifacts (HTML, Markdown, PDF, images, media) directly in Loupe for Rex via the OS URL handler (` + "`open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on macOS, ` + "`powershell -NoProfile -Command \"Start-Process 'loupe://open?block=$REX_BLOCK&path=<path>'\"`" + ` on Windows, or ` + "`xdg-open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on Linux; optional ` + "`&line=N&mode=preview|split|source`" + `; do not use ` + "`rex open`" + ` for ` + "`loupe://`" + ` URLs).`,
 			`When listing multiple files or referencing code inline, print clickable ` + "`loupe://open?block=$REX_BLOCK&path=<path>&line=N`" + ` URLs (forward slashes, ` + "`%20`" + ` for spaces).`,
-		}, "\n"),
-		ClaudeHookJson: strings.TrimRight(string(hookJSON), "\r\n"),
-		RexOpenExample: loupeOpenExampleForOS(runtime.GOOS),
+		}
 	}
+
+	openExample := loupeOpenExampleForOS(runtime.GOOS)
+	if useWebRedirect {
+		openExample = openExample + "\n# From a remote Rex host (cross-machine):\nrex open \"" + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=report.html&line=42\""
+	}
+
+	return AgentSnippets{
+		SkillMarkdown:        skillMarkdownContentWithOptions(useWebRedirect),
+		SessionContextPrompt: strings.Join(promptLines, "\n"),
+		ClaudeHookJson:       strings.TrimRight(string(hookJSON), "\r\n"),
+		RexOpenExample:       openExample,
+	}
+}
+
+func loadSavedUseWebLinkRedirect() bool {
+	p := settingsFilePath()
+	if p == "" {
+		return false
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	loaded, err := unmarshalSettingsJSON(raw)
+	if err != nil {
+		return false
+	}
+	return loaded.UseWebLinkRedirect
 }
 
 func handleSkillCLI(args []string) int {
@@ -774,11 +932,15 @@ func handleSkillCLI(args []string) int {
 		fmt.Fprintf(os.Stderr, "loupe skill: failed to resolve home directory: %v\n", err)
 		return 1
 	}
-	return runSkillCLICommandWithClaudeDir(args, home, os.Getenv("CLAUDE_CONFIG_DIR"), os.Stdout, os.Stderr)
+	return runSkillCLICommandWithOptions(args, home, os.Getenv("CLAUDE_CONFIG_DIR"), loadSavedUseWebLinkRedirect(), os.Stdout, os.Stderr)
 }
 
 func runSkillCLICommand(args []string, homeDir string, stdout, stderr io.Writer) int {
-	return runSkillCLICommandWithClaudeDir(args, homeDir, "", stdout, stderr)
+	return runSkillCLICommandWithOptions(args, homeDir, "", false, stdout, stderr)
+}
+
+func runSkillCLICommandWithClaudeDir(args []string, homeDir, claudeConfigDirEnv string, stdout, stderr io.Writer) int {
+	return runSkillCLICommandWithOptions(args, homeDir, claudeConfigDirEnv, false, stdout, stderr)
 }
 
 func parseSkillTargetFlags(args []string) (target string, showHelp bool, err error) {
@@ -815,7 +977,7 @@ func parseSkillTargetFlags(args []string) (target string, showHelp bool, err err
 	return target, false, nil
 }
 
-func runSkillCLICommandWithClaudeDir(args []string, homeDir, claudeConfigDirEnv string, stdout, stderr io.Writer) int {
+func runSkillCLICommandWithOptions(args []string, homeDir, claudeConfigDirEnv string, useWebRedirect bool, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printSkillCLIUsage(stdout)
 		return 0
@@ -843,19 +1005,19 @@ func runSkillCLICommandWithClaudeDir(args []string, homeDir, claudeConfigDirEnv 
 				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
 				return 1
 			}
-			if err := installAgentSkillInDirs(homeDir, claudeDir, target); err != nil {
+			if err := installAgentSkillInDirsWithOptions(homeDir, claudeDir, target, useWebRedirect); err != nil {
 				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
 				return 1
 			}
 			installed = paths
 		} else {
-			if err := installAgentSkillInDirs(homeDir, claudeDir, "agents"); err != nil {
+			if err := installAgentSkillInDirsWithOptions(homeDir, claudeDir, "agents", useWebRedirect); err != nil {
 				fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
 				return 1
 			}
 			installed = append(installed, agentsSkillPath(homeDir))
 			if dirExists(claudeDir) {
-				if err := installAgentSkillInDirs(homeDir, claudeDir, "claude"); err != nil {
+				if err := installAgentSkillInDirsWithOptions(homeDir, claudeDir, "claude", useWebRedirect); err != nil {
 					fmt.Fprintf(stderr, "loupe skill setup: %v\n", err)
 					return 1
 				}
@@ -868,7 +1030,7 @@ func runSkillCLICommandWithClaudeDir(args []string, homeDir, claudeConfigDirEnv 
 		return 0
 
 	case "status":
-		st := getAgentIntegrationStatusInDirs(homeDir, claudeDir)
+		st := getAgentIntegrationStatusInDirsWithOptions(homeDir, claudeDir, useWebRedirect)
 		fmt.Fprintf(stdout, "Agent Skill (%s): %s\n", st.AgentsSkillPath, formatSkillStatusLabel(st.AgentsSkillInstalled, st.AgentsSkillOutdated))
 		fmt.Fprintf(stdout, "Claude Code Skill (%s): %s\n", st.ClaudeSkillPath, formatSkillStatusLabel(st.ClaudeSkillInstalled, st.ClaudeSkillOutdated))
 		fmt.Fprintf(stdout, "Claude Code SessionStart Hook (%s): %s\n", st.ClaudeSettingsPath, formatSkillStatusLabel(st.ClaudeHookInstalled, st.ClaudeHookOutdated))
@@ -914,7 +1076,7 @@ func runSkillCLICommandWithClaudeDir(args []string, homeDir, claudeConfigDirEnv 
 		return 0
 
 	case "print":
-		fmt.Fprint(stdout, skillMarkdownContent())
+		fmt.Fprint(stdout, skillMarkdownContentWithOptions(useWebRedirect))
 		return 0
 
 	case "-h", "--help", "help":

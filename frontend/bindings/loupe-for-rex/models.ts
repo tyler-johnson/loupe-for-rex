@@ -90,6 +90,7 @@ export interface AppSettings {
     "defaultRexPathFormat": string;
     "appendTrailingSpaceOnSend": boolean;
     "hiddenRemoteHosts": string[] | null;
+    "useWebLinkRedirect": boolean;
 
     /**
      * Updates

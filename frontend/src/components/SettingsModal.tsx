@@ -58,6 +58,7 @@ interface SettingsModalProps {
   updateInfo: UpdateInfo | null;
   onUpdateInfoChange: (next: UpdateInfo | null) => void;
   hasAgentIntegrationUpdate?: boolean;
+  agentSyncNonce?: number;
   onAgentStatusChanged?: (status: AgentIntegrationStatus) => void;
   onClose: () => void;
   onUpdate: (patch: Partial<AppSettings>) => void;
@@ -152,6 +153,7 @@ export function SettingsModal({
   updateInfo,
   onUpdateInfoChange,
   hasAgentIntegrationUpdate,
+  agentSyncNonce = 0,
   onAgentStatusChanged,
   onClose,
   onUpdate,
@@ -248,7 +250,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open, category, onAgentStatusChanged]);
+  }, [open, category, agentSyncNonce, onAgentStatusChanged]);
 
   useEffect(() => {
     if (!open || category !== "updates") return;
@@ -912,6 +914,15 @@ export function SettingsModal({
                       {agentError}
                     </div>
                   )}
+
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 py-1">
+                    <Toggle
+                      checked={Boolean(settings.useWebLinkRedirect)}
+                      onChange={(v) => onUpdate({ useWebLinkRedirect: v })}
+                      label="Use HTTPS Link Redirector (Cross-Machine & Universal Links)"
+                      description="Print clickable https://tyler-johnson.github.io/loupe-for-rex/open/#... links and use rex open from remote hosts (local opens still use the direct OS loupe:// handler). Parameters stay in the # fragment and are never sent to GitHub. Automatically updates installed skills and hooks."
+                    />
+                  </div>
 
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] divide-y divide-[var(--border-subtle)]">
                     {[

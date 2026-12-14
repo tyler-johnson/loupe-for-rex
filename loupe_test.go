@@ -3761,3 +3761,77 @@ func TestExplorerTreeStatePersistence(t *testing.T) {
 		t.Fatalf("expected readOnly FileService not to write state.json, got %+v", svc4.GetExplorerTreeState())
 	}
 }
+
+func TestAgentIntegrationWebLinkRedirectSync(t *testing.T) {
+	homeDir := t.TempDir()
+	settingsSvc := NewSettingsService()
+	settingsSvc.setReadOnly(true)
+
+	agentSvc := newAgentIntegrationServiceWithHome(homeDir)
+	agentSvc.setSettings(settingsSvc)
+
+	// Default (UseWebLinkRedirect = false): installs local loupe:// skill & hook without GitHub Pages URL.
+	st, err := agentSvc.InstallSkill("all")
+	if err != nil {
+		t.Fatalf("InstallSkill(all) failed: %v", err)
+	}
+	if !st.AgentsSkillInstalled || !st.ClaudeSkillInstalled || st.AgentsSkillOutdated || st.ClaudeSkillOutdated {
+		t.Fatalf("unexpected initial skill status: %+v", st)
+	}
+	st, err = agentSvc.InstallClaudeSessionHook()
+	if err != nil {
+		t.Fatalf("InstallClaudeSessionHook failed: %v", err)
+	}
+	if !st.ClaudeHookInstalled || st.ClaudeHookOutdated {
+		t.Fatalf("unexpected initial hook status: %+v", st)
+	}
+
+	rawSkill, err := os.ReadFile(st.AgentsSkillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawSkill), loupeWebRedirectBaseURL) {
+		t.Fatal("default skill must not include web redirect URL when UseWebLinkRedirect is false")
+	}
+
+	// Enable UseWebLinkRedirect -> status reports outdated until SyncInstalled() updates files.
+	next := settingsSvc.GetSettings()
+	next.UseWebLinkRedirect = true
+	if _, err := settingsSvc.SaveSettings(next); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	stAfterToggle := agentSvc.GetStatus()
+	if !stAfterToggle.AgentsSkillOutdated || !stAfterToggle.ClaudeSkillOutdated || !stAfterToggle.ClaudeHookOutdated {
+		t.Fatalf("expected installed skills & hook to be marked outdated after toggling UseWebLinkRedirect, got %+v", stAfterToggle)
+	}
+
+	stSynced, err := agentSvc.SyncInstalled()
+	if err != nil {
+		t.Fatalf("SyncInstalled failed: %v", err)
+	}
+	if stSynced.AgentsSkillOutdated || stSynced.ClaudeSkillOutdated || stSynced.ClaudeHookOutdated {
+		t.Fatalf("expected SyncInstalled to bring all installed integrations up to date, got %+v", stSynced)
+	}
+
+	rawSkillWeb, err := os.ReadFile(stSynced.AgentsSkillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawSkillWeb), loupeWebRedirectBaseURL) || !strings.Contains(string(rawSkillWeb), "rex open") {
+		t.Fatalf("expected synced skill to include web redirect URL and rex open guidance, got:\n%s", string(rawSkillWeb))
+	}
+
+	rawHookWeb, err := os.ReadFile(claudeHookScriptPath(homeDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawHookWeb), loupeWebRedirectBaseURL) || !strings.Contains(string(rawHookWeb), "rex open") {
+		t.Fatalf("expected synced hook script to include web redirect URL and rex open guidance, got:\n%s", string(rawHookWeb))
+	}
+
+	snips := agentSvc.GetSnippets()
+	if !strings.Contains(snips.SkillMarkdown, loupeWebRedirectBaseURL) || !strings.Contains(snips.RexOpenExample, "rex open") {
+		t.Fatalf("expected snippets to include web redirect URL and rex open example, got %+v", snips)
+	}
+}

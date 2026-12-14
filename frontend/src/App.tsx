@@ -61,7 +61,10 @@ import {
   ResetSettings,
   SaveSettings,
 } from "../bindings/loupe-for-rex/settingsservice";
-import { GetStatus as GetAgentIntegrationStatus } from "../bindings/loupe-for-rex/agentintegrationservice";
+import {
+  GetStatus as GetAgentIntegrationStatus,
+  SyncInstalled as SyncAgentIntegration,
+} from "../bindings/loupe-for-rex/agentintegrationservice";
 import { GetLatestUpdateInfo } from "../bindings/loupe-for-rex/updateservice";
 import {
   ConsumeWindowInitTab,
@@ -150,6 +153,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultRexPathFormat: "at",
   appendTrailingSpaceOnSend: true,
   hiddenRemoteHosts: [],
+  useWebLinkRedirect: false,
   checkForUpdates: true,
 };
 
@@ -223,6 +227,7 @@ export default function App() {
   );
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [hasAgentIntegrationUpdate, setHasAgentIntegrationUpdate] = useState(false);
+  const [agentSyncNonce, setAgentSyncNonce] = useState(0);
   const [demoPreset, setDemoPreset] = useState<DemoPresetState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
@@ -325,6 +330,7 @@ export default function App() {
     (patch: Partial<AppSettings>) => {
       const treeFilterChanged =
         patch.excludedFiles !== undefined || patch.hideDotfiles !== undefined;
+      const webRedirectChanged = patch.useWebLinkRedirect !== undefined;
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         void SaveSettings(next)
@@ -332,6 +338,20 @@ export default function App() {
             if (saved) setSettings(saved);
             if (treeFilterChanged) {
               reloadExpandedDirs();
+            }
+            if (webRedirectChanged) {
+              void SyncAgentIntegration()
+                .then((st) => {
+                  setHasAgentIntegrationUpdate(
+                    Boolean(
+                      st && (st.agentsSkillOutdated || st.claudeSkillOutdated || st.claudeHookOutdated)
+                    )
+                  );
+                  setAgentSyncNonce((n) => n + 1);
+                })
+                .catch(() => {
+                  setAgentSyncNonce((n) => n + 1);
+                });
             }
           })
           .catch(() => {});
@@ -2625,6 +2645,7 @@ export default function App() {
         updateInfo={updateInfo}
         onUpdateInfoChange={setUpdateInfo}
         hasAgentIntegrationUpdate={!demoPreset?.active && hasAgentIntegrationUpdate}
+        agentSyncNonce={agentSyncNonce}
         onAgentStatusChanged={applyAgentIntegrationStatus}
         onClose={() => {
           setSettingsOpen(false);

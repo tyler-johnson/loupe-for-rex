@@ -32,3 +32,11 @@ export function RemoveClaudeSessionHook(): $CancellablePromise<$models.AgentInte
 export function RemoveSkill(target: string): $CancellablePromise<$models.AgentIntegrationStatus> {
     return $Call.ByID(1749621697, target);
 }
+
+/**
+ * SyncInstalled updates any already-installed skills and Claude SessionStart hook
+ * to match the current settings (e.g. after toggling UseWebLinkRedirect).
+ */
+export function SyncInstalled(): $CancellablePromise<$models.AgentIntegrationStatus> {
+    return $Call.ByID(2233790375);
+}

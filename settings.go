@@ -47,6 +47,7 @@ type AppSettings struct {
 	DefaultRexPathFormat      string   `json:"defaultRexPathFormat"` // at | relative | absolute
 	AppendTrailingSpaceOnSend bool     `json:"appendTrailingSpaceOnSend"`
 	HiddenRemoteHosts         []string `json:"hiddenRemoteHosts"`
+	UseWebLinkRedirect        bool     `json:"useWebLinkRedirect"`
 
 	// Updates
 	CheckForUpdates bool `json:"checkForUpdates"`
@@ -86,6 +87,7 @@ func defaultAppSettings() AppSettings {
 		DefaultRexPathFormat:      "at",
 		AppendTrailingSpaceOnSend: true,
 		HiddenRemoteHosts:         []string{},
+		UseWebLinkRedirect:        false,
 		CheckForUpdates:           true,
 	}
 }
