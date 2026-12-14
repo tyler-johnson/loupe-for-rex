@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#080a0f" />
+  <title>Opening in Loupe for Rex…</title>
+  <link rel="icon" type="image/png" href="../assets/favicon.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080a0f;
+      --surface: #11141c;
+      --surface-elevated: #171b26;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #e6eaf2;
+      --heading: #f8fafc;
+      --muted: #8b95a7;
+      --accent: #5b8af5;
+      --accent-hover: #6e98f7;
+      --accent-soft: rgba(91, 138, 245, 0.14);
+      --danger: #f87171;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 480px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 26px 24px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .header img {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--heading);
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 3px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .target {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--heading);
+      word-break: break-all;
+    }
+
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--accent-soft);
+      color: #a9c4ff;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 9px 15px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: var(--surface-elevated);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover { background: #1f2534; }
+
+    .footer {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.55;
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+
+    .footer a {
+      color: #8ab4ff;
+      text-decoration: none;
+    }
+
+    .footer a:hover { text-decoration: underline; }
+
+    .error {
+      color: var(--danger);
+      font-size: 13px;
+      line-height: 1.5;
+      margin: 0 0 16px;
+    }
+
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="header">
+      <img src="../assets/icon.png" alt="Loupe for Rex" />
+      <div>
+        <h1 id="title">Opening in Loupe for Rex…</h1>
+        <p id="subtitle" class="subtitle">Handing off to the desktop app.</p>
+      </div>
+    </div>
+
+    <div id="target-box" class="target hidden">
+      <div id="target-path"></div>
+      <div id="target-meta" class="meta"></div>
+    </div>
+
+    <p id="error-msg" class="error hidden"></p>
+
+    <div id="actions" class="actions hidden">
+      <a id="open-btn" class="btn btn-primary" href="#">Open in Loupe for Rex</a>
+      <button id="copy-btn" class="btn btn-secondary" type="button">Copy loupe:// link</button>
+    </div>
+
+    <div class="footer">
+      <span id="hint">You can close this tab once Loupe opens. Tip: pass parameters in the <code>#</code> fragment so paths stay local to your browser.</span>
+      <br />
+      Don't have Loupe installed? <a href="https://github.com/tyler-johnson/loupe-for-rex/releases/latest">Download Loupe for Rex</a> · <a href="../">Project homepage</a>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const ALLOWED_KEYS = ["block", "session", "host", "path", "line", "mode", "base"];
+
+      function parseParams() {
+        const hashRaw = (window.location.hash || "").replace(/^#/, "").replace(/^\?/, "");
+        const searchRaw = (window.location.search || "").replace(/^\?/, "");
+        const raw = hashRaw || searchRaw;
+        if (!raw) return null;
+
+        const incoming = new URLSearchParams(raw);
+        const filtered = new URLSearchParams();
+        for (const key of ALLOWED_KEYS) {
+          const val = (incoming.get(key) || "").trim();
+          if (val) filtered.set(key, val);
+        }
+        if (!filtered.get("path")) return null;
+        return filtered;
+      }
+
+      const titleEl = document.getElementById("title");
+      const subtitleEl = document.getElementById("subtitle");
+      const targetBox = document.getElementById("target-box");
+      const targetPathEl = document.getElementById("target-path");
+      const targetMetaEl = document.getElementById("target-meta");
+      const errorEl = document.getElementById("error-msg");
+      const actionsEl = document.getElementById("actions");
+      const openBtn = document.getElementById("open-btn");
+      const copyBtn = document.getElementById("copy-btn");
+
+      const params = parseParams();
+      if (!params) {
+        titleEl.textContent = "Loupe for Rex Link Opener";
+        subtitleEl.textContent = "Redirects terminal-friendly HTTPS links to loupe://";
+        errorEl.textContent = "Missing required path parameter. Example: #block=$REX_BLOCK&path=README.md&line=12";
+        errorEl.classList.remove("hidden");
+        return;
+      }
+
+      const loupeUrl = "loupe://open?" + params.toString();
+      const pathVal = params.get("path");
+      const lineVal = params.get("line");
+      targetPathEl.textContent = lineVal ? pathVal + ":" + lineVal : pathVal;
+
+      const pills = [];
+      if (params.get("host")) pills.push("host: " + params.get("host"));
+      if (params.get("mode")) pills.push("mode: " + params.get("mode"));
+      if (params.get("base")) pills.push("base: " + params.get("base"));
+      if (params.get("block")) pills.push(params.get("block"));
+      for (const text of pills) {
+        const span = document.createElement("span");
+        span.className = "pill";
+        span.textContent = text;
+        targetMetaEl.appendChild(span);
+      }
+
+      targetBox.classList.remove("hidden");
+      actionsEl.classList.remove("hidden");
+      openBtn.setAttribute("href", loupeUrl);
+
+      copyBtn.addEventListener("click", function () {
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(loupeUrl).then(function () {
+          copyBtn.textContent = "Copied";
+          window.setTimeout(function () {
+            copyBtn.textContent = "Copy loupe:// link";
+          }, 1500);
+        }).catch(function () {});
+      });
+
+      // Attempt automatic handoff to the registered loupe:// OS protocol handler.
+      window.location.href = loupeUrl;
+
+      // Best-effort close once focus leaves the browser for Loupe (browsers may block
+      // window.close() on externally opened tabs, in which case the card stays helpful).
+      let triedClose = false;
+      function tryAutoClose() {
+        if (triedClose) return;
+        triedClose = true;
+        titleEl.textContent = "Sent to Loupe for Rex";
+        subtitleEl.textContent = "You can close this tab or click below to open again.";
+        window.setTimeout(function () {
+          try { window.close(); } catch (_) {}
+        }, 400);
+      }
+      window.addEventListener("blur", tryAutoClose, { once: true });
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) tryAutoClose();
+      });
+    })();
+  </script>
+</body>
+</html>
