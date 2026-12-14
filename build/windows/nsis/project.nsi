@@ -63,6 +63,7 @@ ManifestDPIAware true
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
+!insertmacro MUI_PAGE_COMPONENTS # Optional components (shortcuts) page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${INFO_PRODUCTNAME}"
@@ -96,7 +97,8 @@ Function LaunchApplication
    Exec '"$WINDIR\explorer.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}"'
 FunctionEnd
 
-Section
+Section "${INFO_PRODUCTNAME} (required)" SecApp
+    SectionIn RO
     !insertmacro wails.setShellContext
 
     !insertmacro wails.webview2runtime
@@ -105,14 +107,29 @@ Section
     
     !insertmacro wails.files
 
-    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
-    CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
-
     !insertmacro wails.associateFiles
     !insertmacro wails.associateCustomProtocols
     
     !insertmacro wails.writeUninstaller
 SectionEnd
+
+Section "Start Menu shortcut" SecStartMenu
+    !insertmacro wails.setShellContext
+    SetOutPath $INSTDIR
+    CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+SectionEnd
+
+Section /o "Desktop shortcut" SecDesktop
+    !insertmacro wails.setShellContext
+    SetOutPath $INSTDIR
+    CreateShortcut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "Install ${INFO_PRODUCTNAME} application files and register the loupe:// protocol handler."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecStartMenu} "Add a shortcut to ${INFO_PRODUCTNAME} in the Start Menu."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Add a shortcut to ${INFO_PRODUCTNAME} on your Desktop."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "uninstall" 
     !insertmacro wails.setShellContext
