@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Zoomed Image Left/Top Clipping:** Moved flex centering off the image scroll container onto an inner wrapper so zoomed-in images never clip unreachable left or top edges.
 - **Windows Fullscreen Snap Placement Loss:** Intercepted Win32 fullscreen style/position transitions so exiting HTML5 video fullscreen returns snapped windows (Aero Snap / Windows 11 Snap Layouts / FancyZones) to their exact snapped bounds instead of reverting to their original pre-snap rect, while leaving maximized restoration untouched.
 - **Independent Per-Tree Folder Expand/Collapse:** Scoped folder expand/collapse state per tree/session (while keeping directory cache shared) so collapsing a shared folder in one session no longer collapses it in another.
+- **HTML Preview Background & Scrollbar Matching:** Matched the HTML preview iframe background and scrollbar track to the rendered page or active app theme instead of defaulting to a light canvas.
 
 ## [0.2.1] - 2026-12-13
 
