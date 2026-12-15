@@ -25,6 +25,7 @@ import type { AppSettings } from "../../../bindings/loupe-for-rex/models";
 import type { ViewMode } from "../../types";
 import { isMacOS } from "../../lib/platform";
 import { writeClipboardText } from "../../lib/clipboard";
+import { resetPreviewCanvas, syncPreviewCanvas } from "../../lib/previewCanvas";
 import {
   dismissAllLoupeMenus,
   hasInputSelection,
@@ -410,20 +411,41 @@ export function HtmlPreview({
         });
       };
 
+      // Re-sync the canvas whenever the page toggles its own theme or the app theme changes.
+      const syncCanvas = () => {
+        if (doc) syncPreviewCanvas(iframe, win, doc);
+      };
+      const onTransitionEnd = (e: TransitionEvent) => {
+        if (
+          e.propertyName === "background-color" &&
+          (e.target === doc?.documentElement || e.target === doc?.body)
+        ) {
+          syncCanvas();
+        }
+      };
+      const themeObserver = new MutationObserver(syncCanvas);
+
       win.addEventListener("hashchange", onHashChange);
       if (doc) {
+        syncCanvas();
+        themeObserver.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+        themeObserver.observe(doc.documentElement, { attributes: true });
+        if (doc.body) themeObserver.observe(doc.body, { attributes: true });
+        doc.addEventListener("transitionend", onTransitionEnd);
         doc.addEventListener("click", onDocClick);
         doc.addEventListener("mousedown", onDocMouseDown);
         doc.addEventListener("contextmenu", onDocContextMenu);
       }
 
       detachIframeListenersRef.current = () => {
+        themeObserver.disconnect();
         try {
           win.removeEventListener("hashchange", onHashChange);
         } catch {
           // ignore
         }
         try {
+          doc?.removeEventListener("transitionend", onTransitionEnd);
           doc?.removeEventListener("click", onDocClick);
           doc?.removeEventListener("mousedown", onDocMouseDown);
           doc?.removeEventListener("contextmenu", onDocContextMenu);
@@ -452,6 +474,7 @@ export function HtmlPreview({
     } catch {
       // Cross-origin page loaded inside iframe; keep the URL we navigated to and fall back to browser menu.
       pendingNavUrlRef.current = null;
+      resetPreviewCanvas(iframe);
     }
   };
 
@@ -866,7 +889,7 @@ export function HtmlPreview({
 
       <div
         className={`flex-1 relative overflow-hidden ${
-          kind === "svg" && checkerboard ? "checkerboard-bg" : "bg-white"
+          kind !== "svg" ? "bg-[var(--bg-base)]" : checkerboard ? "checkerboard-bg" : "bg-white"
         }`}
       >
         {kind === "svg" ? (
@@ -892,7 +915,7 @@ export function HtmlPreview({
             onLoad={handleIframeLoad}
             title="HTML Preview"
             sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
-            className="w-full h-full border-0 bg-white"
+            className="html-preview-frame w-full h-full border-0 bg-[var(--bg-base)]"
           />
         )}
       </div>

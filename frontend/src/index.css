@@ -308,6 +308,12 @@
   background: var(--scrollbar-hover);
 }
 
+/* An iframe's styles also apply to its page's scrollbars. WebKit paints white behind a transparent
+   track, so fill it with the canvas color (set in lib/previewCanvas.ts). */
+.html-preview-frame::-webkit-scrollbar-track {
+  background: var(--page-background, var(--bg-base));
+}
+
 /* Transparency checkerboard for images/SVGs */
 .checkerboard-bg {
   background-color: var(--checker-a);
