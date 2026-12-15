@@ -4,15 +4,20 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -304,7 +309,7 @@ func fileManagerLabel() string {
 	return "Reveal in Explorer"
 }
 
-func configurePlatformMenu(_ *application.App) {
+func configurePlatformMenu(_ *application.App, _ func() *application.WebviewWindow) {
 	// Keep Windows window chrome clean without a classic Win32 menu bar.
 }
 
@@ -355,6 +360,270 @@ func registerURLScheme() error {
 	}
 	defer cmdKey.Close()
 	return cmdKey.SetStringValue("", fmt.Sprintf(`"%s" "%%1"`, exePath))
+}
+
+const interactiveLauncherTaskName = `\LoupeForRexLauncher`
+
+func resolvedCurrentExePath() string {
+	exePath, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(exePath); evalErr == nil && resolved != "" {
+		exePath = resolved
+	}
+	if abs, absErr := filepath.Abs(filepath.Clean(exePath)); absErr == nil {
+		exePath = abs
+	}
+	return exePath
+}
+
+func xmlEscapeString(s string) string {
+	var buf bytes.Buffer
+	_ = xml.EscapeText(&buf, []byte(s))
+	return buf.String()
+}
+
+func formatTaskCommandXMLText(exePath string) string {
+	clean := filepath.Clean(strings.TrimSpace(exePath))
+	escaped := xmlEscapeString(clean)
+	if strings.ContainsAny(clean, " \t") {
+		return `"` + escaped + `"`
+	}
+	return escaped
+}
+
+func buildInteractiveLauncherTaskXML(userSID, exePath string) (string, error) {
+	sid := strings.TrimSpace(userSID)
+	cleanExe := filepath.Clean(strings.TrimSpace(exePath))
+	if sid == "" || cleanExe == "" {
+		return "", fmt.Errorf("missing user SID or executable path")
+	}
+	cmdValue := formatTaskCommandXMLText(cleanExe)
+	workDir := filepath.Dir(cleanExe)
+
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Launches Loupe for Rex in the active desktop session when triggered from a background service session.</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>%s</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>%s</Command>
+      <WorkingDirectory>%s</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+`, xmlEscapeString(sid), cmdValue, xmlEscapeString(workDir)), nil
+}
+
+func encodeUTF16LEWithBOM(s string) []byte {
+	runes := utf16.Encode([]rune(s))
+	out := make([]byte, 2+len(runes)*2)
+	out[0] = 0xFF
+	out[1] = 0xFE
+	for i, r := range runes {
+		out[2+i*2] = byte(r)
+		out[2+i*2+1] = byte(r >> 8)
+	}
+	return out
+}
+
+func decodeSchtasksXMLOutput(raw []byte) string {
+	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+		n := (len(raw) - 2) / 2
+		u16 := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u16[i] = uint16(raw[2+i*2]) | uint16(raw[2+i*2+1])<<8
+		}
+		return string(utf16.Decode(u16))
+	}
+	return string(raw)
+}
+
+func taskXMLMatchesExecutable(xmlText, exePath string) bool {
+	// Strip UTF-16 declaration if present so Go's UTF-8 xml.Unmarshal parses decoded text cleanly.
+	normalized := strings.Replace(xmlText, `encoding="UTF-16"`, `encoding="UTF-8"`, 1)
+	normalized = strings.Replace(normalized, `encoding='UTF-16'`, `encoding='UTF-8'`, 1)
+	var doc struct {
+		Principals struct {
+			Principal []struct {
+				LogonType string `xml:"LogonType"`
+			} `xml:"Principal"`
+		} `xml:"Principals"`
+		Settings struct {
+			ExecutionTimeLimit string `xml:"ExecutionTimeLimit"`
+		} `xml:"Settings"`
+		Actions struct {
+			Exec []struct {
+				Command string `xml:"Command"`
+			} `xml:"Exec"`
+		} `xml:"Actions"`
+	}
+	if err := xml.Unmarshal([]byte(normalized), &doc); err != nil {
+		return false
+	}
+	hasInteractive := false
+	for _, p := range doc.Principals.Principal {
+		if strings.EqualFold(strings.TrimSpace(p.LogonType), "InteractiveToken") {
+			hasInteractive = true
+			break
+		}
+	}
+	if !hasInteractive || !strings.EqualFold(strings.TrimSpace(doc.Settings.ExecutionTimeLimit), "PT0S") {
+		return false
+	}
+	for _, e := range doc.Actions.Exec {
+		cmdRaw := strings.Trim(strings.TrimSpace(e.Command), `"`)
+		if normalizePathForCompare(cmdRaw) == normalizePathForCompare(exePath) {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureInteractiveLauncherTask(exePath string) error {
+	if !shouldRegisterURLSchemeForExe(exePath) {
+		return nil
+	}
+
+	// Fast check: skip re-creating the task if it already points to this exact binary.
+	qCtx, qCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	qCmd := exec.CommandContext(qCtx, "schtasks.exe", "/Query", "/TN", interactiveLauncherTaskName, "/XML")
+	hideCmdWindow(qCmd)
+	qOut, qErr := qCmd.Output()
+	qCancel()
+	if qErr == nil && taskXMLMatchesExecutable(decodeSchtasksXMLOutput(qOut), exePath) {
+		return nil
+	}
+
+	curUser, err := user.Current()
+	if err != nil || strings.TrimSpace(curUser.Uid) == "" {
+		return fmt.Errorf("resolve current user SID: %w", err)
+	}
+	xmlContent, err := buildInteractiveLauncherTaskXML(curUser.Uid, exePath)
+	if err != nil {
+		return err
+	}
+
+	tmpFile, err := os.CreateTemp("", "loupe-task-*.xml")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmpFile.Write(encodeUTF16LEWithBOM(xmlContent)); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cCancel()
+	cCmd := exec.CommandContext(cCtx, "schtasks.exe", "/Create", "/TN", interactiveLauncherTaskName, "/XML", tmpPath, "/F")
+	hideCmdWindow(cCmd)
+	if out, err := cCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("schtasks /Create failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func ensureInteractiveLauncherTaskForCurrentExe() {
+	exePath := resolvedCurrentExePath()
+	if exePath == "" {
+		return
+	}
+	_ = ensureInteractiveLauncherTask(exePath)
+}
+
+func runInteractiveLauncherTask(exePath string) error {
+	runOnce := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "schtasks.exe", "/Run", "/TN", interactiveLauncherTaskName)
+		hideCmdWindow(cmd)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("schtasks /Run failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+
+	// Ensure the task exists and points to this binary (or fall back to running any existing task).
+	if shouldRegisterURLSchemeForExe(exePath) {
+		_ = ensureInteractiveLauncherTask(exePath)
+	}
+	if err := runOnce(); err != nil {
+		if shouldRegisterURLSchemeForExe(exePath) {
+			if regErr := ensureInteractiveLauncherTask(exePath); regErr == nil {
+				return runOnce()
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// tryLaunchMainInstanceFromSession0 launches Loupe in the active desktop session (Session 1)
+// when a deep link or CLI call arrives from Windows Session 0 while Loupe is not running.
+// Prefers the per-user Interactive Scheduled Task (no browser tab); falls back to routing
+// via the local Rex desktop client (`rex open --client <local-id> <https-redirect-url>`).
+func tryLaunchMainInstanceFromSession0(args []string, workingDir string) bool {
+	exePath := resolvedCurrentExePath()
+
+	var queuedID string
+	if len(args) > 1 {
+		if id, err := enqueuePendingLaunch(args, workingDir); err == nil {
+			queuedID = id
+		}
+	}
+
+	// Close the race window if Session 1 Loupe finished binding its IPC server right before we queued.
+	if tryForwardToMainInstance(args, workingDir) {
+		if queuedID != "" {
+			removePendingLaunch(queuedID)
+		}
+		return true
+	}
+
+	// Primary path (#1): trigger per-user Interactive Scheduled Task to start Loupe in Session 1.
+	if err := runInteractiveLauncherTask(exePath); err == nil {
+		return true
+	}
+
+	// Task failed — remove our pending entry before trying fallback so it cannot double-open later.
+	if queuedID != "" {
+		removePendingLaunch(queuedID)
+	}
+
+	// Fallback (#2): ask the connected local Rex desktop app (Session 1) to open the HTTPS redirector.
+	if len(args) > 1 && tryRouteCLIArgsToLocalRexClient(args[1:]) {
+		return true
+	}
+	return false
 }
 
 func psSingleQuote(s string) string {

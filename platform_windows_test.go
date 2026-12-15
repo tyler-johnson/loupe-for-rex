@@ -177,3 +177,29 @@ func TestWindowsFullscreenPlacementTrackerStalePostAndDestroy(t *testing.T) {
 		t.Fatalf("expected WM_NCDESTROY to remove state, got %d entries", len(tracker.states))
 	}
 }
+
+
+func TestInteractiveLauncherTaskXML(t *testing.T) {
+	exeWithSpaces := `C:\Program Files\Loupe\Loupe for Rex\loupe.exe`
+	xmlStr, err := buildInteractiveLauncherTaskXML("S-1-5-21-12345-67890-1001", exeWithSpaces)
+	if err != nil {
+		t.Fatalf("buildInteractiveLauncherTaskXML failed: %v", err)
+	}
+
+	// Encode to UTF-16LE with BOM and decode back cleanly.
+	encoded := encodeUTF16LEWithBOM(xmlStr)
+	if len(encoded) < 2 || encoded[0] != 0xFF || encoded[1] != 0xFE {
+		t.Fatalf("expected UTF-16LE BOM")
+	}
+	decoded := decodeSchtasksXMLOutput(encoded)
+	if decoded != xmlStr {
+		t.Fatalf("UTF-16 round-trip mismatch")
+	}
+
+	if !taskXMLMatchesExecutable(decoded, exeWithSpaces) {
+		t.Fatalf("expected taskXMLMatchesExecutable to match %q in:\n%s", exeWithSpaces, decoded)
+	}
+	if taskXMLMatchesExecutable(decoded, `C:\Users\Tyler\Documents\loupe-for-rex\bin\loupe.exe`) {
+		t.Fatal("expected different exe path NOT to match")
+	}
+}

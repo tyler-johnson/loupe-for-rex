@@ -344,3 +344,88 @@ func tryRouteCLIArgsToRemoteRexClient(args []string) bool {
 	}
 	return routedAll
 }
+
+// resolveLocalRexRouteClient finds a connected local Rex desktop app client
+// (used as a Windows Session 0 -> Session 1 fallback when Loupe is not running
+// and the interactive launcher task is unavailable).
+func resolveLocalRexRouteClient(req OpenTargetRequest, clients []rexClientEntry, blockOwnerID string) (string, bool) {
+	if req.Routed {
+		return "", false
+	}
+
+	if strings.TrimSpace(req.Client) != "" {
+		matched, ok := matchRexAppClient(clients, req.Client)
+		if ok && isLocalRexClient(matched) {
+			return matched.ClientID, true
+		}
+	}
+
+	owner := strings.TrimSpace(blockOwnerID)
+	if owner != "" {
+		for _, c := range clients {
+			if isConnectedRexAppClient(c) && isLocalRexClient(c) && strings.EqualFold(strings.TrimSpace(c.ClientID), owner) {
+				return c.ClientID, true
+			}
+		}
+	}
+
+	for _, c := range clients {
+		if isConnectedRexAppClient(c) && isLocalRexClient(c) {
+			return c.ClientID, true
+		}
+	}
+	return "", false
+}
+
+func tryRouteURLToLocalRexClient(rawURL string, useWebRedirect bool) bool {
+	if !useWebRedirect {
+		return false
+	}
+	req, err := ParseLoupeURL(rawURL)
+	if err != nil || req.Routed {
+		return false
+	}
+
+	rexBin := findRexBinaryOS()
+	if rexBin == "" {
+		return false
+	}
+
+	clients, err := queryLocalRexClients(rexBin)
+	if err != nil || len(clients) == 0 {
+		return false
+	}
+
+	var blockOwner string
+	if req.BlockID != "" {
+		blockOwner = queryLocalRexBlockOwner(rexBin, req.BlockID)
+	}
+
+	targetClientID, ok := resolveLocalRexRouteClient(req, clients, blockOwner)
+	if !ok || targetClientID == "" {
+		return false
+	}
+
+	webURL, ok := buildWebRedirectURLFromLoupeURL(rawURL)
+	if !ok {
+		return false
+	}
+	return runRexOpenForClient(rexBin, targetClientID, webURL) == nil
+}
+
+func tryRouteCLIArgsToLocalRexClient(args []string) bool {
+	urls, hasOther := extractLoupeURLArgs(args)
+	if len(urls) == 0 || hasOther {
+		return false
+	}
+	if !loadSavedUseWebLinkRedirect() {
+		return false
+	}
+	routedAll := true
+	for _, u := range urls {
+		if !tryRouteURLToLocalRexClient(u, true) {
+			routedAll = false
+		}
+	}
+	return routedAll
+}

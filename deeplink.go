@@ -503,9 +503,10 @@ func shouldRegisterURLSchemeForExe(exePath string) bool {
 // DeepLinkService manages deep-link parsing, cold-start queuing, second-instance forwarding,
 // and Wails event emission (`ui:open-target`).
 type DeepLinkService struct {
-	app        *application.App
-	mainWindow *application.WebviewWindow
-	rex        *RexService
+	app          *application.App
+	mainWindow   *application.WebviewWindow
+	ensureWindow func() *application.WebviewWindow
+	rex          *RexService
 
 	mu                sync.Mutex
 	pending           []OpenTargetRequest
@@ -530,6 +531,21 @@ func (d *DeepLinkService) setApp(app *application.App) {
 func (d *DeepLinkService) setMainWindow(win *application.WebviewWindow) {
 	d.mu.Lock()
 	d.mainWindow = win
+	d.mu.Unlock()
+}
+
+func (d *DeepLinkService) clearMainWindow(win *application.WebviewWindow) {
+	d.mu.Lock()
+	if d.mainWindow == win {
+		d.mainWindow = nil
+		d.frontendReady = false
+	}
+	d.mu.Unlock()
+}
+
+func (d *DeepLinkService) setWindowFactory(fn func() *application.WebviewWindow) {
+	d.mu.Lock()
+	d.ensureWindow = fn
 	d.mu.Unlock()
 }
 
@@ -586,8 +602,6 @@ func (d *DeepLinkService) enqueueColdStartArgs(args []string, workingDir string)
 
 // handleSecondInstance handles Wails v3 SingleInstanceOptions.OnSecondInstanceLaunch.
 func (d *DeepLinkService) handleSecondInstance(data application.SecondInstanceData) {
-	d.focusMainWindow()
-
 	var cliArgs []string
 	if len(data.Args) > 1 {
 		cliArgs = data.Args[1:]
@@ -596,6 +610,7 @@ func (d *DeepLinkService) handleSecondInstance(data application.SecondInstanceDa
 	for _, req := range reqs {
 		d.deliverTarget(req, false)
 	}
+	d.focusMainWindow()
 }
 
 // HandleURL parses and delivers a raw `loupe://` URL, focusing the main window.
@@ -698,10 +713,6 @@ func (d *DeepLinkService) resolveAndEmitDeferred(reqs []OpenTargetRequest) {
 }
 
 func (d *DeepLinkService) deliverTarget(req OpenTargetRequest, focus bool) {
-	if focus {
-		d.focusMainWindow()
-	}
-
 	d.mu.Lock()
 	ready := d.frontendReady
 	if !ready {
@@ -709,9 +720,16 @@ func (d *DeepLinkService) deliverTarget(req OpenTargetRequest, focus bool) {
 			d.pending = append(d.pending, req)
 		}
 		d.mu.Unlock()
+		if focus {
+			d.focusMainWindow()
+		}
 		return
 	}
 	d.mu.Unlock()
+
+	if focus {
+		d.focusMainWindow()
+	}
 
 	if d.needsAsyncRexWait(req) {
 		go d.resolveAndEmitDeferred([]OpenTargetRequest{req})
@@ -738,8 +756,12 @@ func (d *DeepLinkService) focusMainWindow() {
 	d.mu.Lock()
 	app := d.app
 	win := d.mainWindow
+	ensureWindow := d.ensureWindow
 	d.mu.Unlock()
 
+	if win == nil && ensureWindow != nil {
+		win = ensureWindow()
+	}
 	if win != nil {
 		if win.IsMinimised() {
 			win.UnMinimise()

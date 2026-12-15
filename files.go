@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -141,6 +140,7 @@ type FileService struct {
 	statePathOverride string
 	manualRoots       []ManualRoot
 	treeState         ExplorerTreeState
+	quickOpen         quickOpenCache
 }
 
 func NewFileService(registry *RootRegistry, watcher *WatcherService, rex *RexService, remoteCache *RemoteCache, settings *SettingsService) *FileService {
@@ -749,6 +749,7 @@ func (fsSvc *FileService) CreateFile(parentDir string, name string) (*FileEntry,
 		return nil, err
 	}
 	_ = f.Close()
+	fsSvc.quickOpen.invalidateAll()
 
 	info, _ := os.Stat(fullPath)
 	var modTime int64
@@ -784,6 +785,7 @@ func (fsSvc *FileService) CreateFolder(parentDir string, name string) (*FileEntr
 	if err := os.Mkdir(fullPath, 0755); err != nil {
 		return nil, err
 	}
+	fsSvc.quickOpen.invalidateAll()
 
 	info, _ := os.Stat(fullPath)
 	var modTime int64
@@ -819,6 +821,7 @@ func (fsSvc *FileService) RenamePath(oldPath string, newName string) (string, er
 	if err := os.Rename(absOld, newPath); err != nil {
 		return "", err
 	}
+	fsSvc.quickOpen.invalidateAll()
 	return newPath, nil
 }
 
@@ -831,7 +834,11 @@ func (fsSvc *FileService) DeletePath(targetPath string) error {
 	if absTarget == filepath.Dir(absTarget) {
 		return errors.New("refusing to delete filesystem root")
 	}
-	return os.RemoveAll(absTarget)
+	if err := os.RemoveAll(absTarget); err != nil {
+		return err
+	}
+	fsSvc.quickOpen.invalidateAll()
+	return nil
 }
 
 func (fsSvc *FileService) RevealInFileManager(targetPath string) error {
@@ -1130,7 +1137,7 @@ func (fsSvc *FileService) ShowTopBarMenu(req TopBarMenuRequest) error {
 	cm := fsSvc.app.ContextMenu.New()
 	mod := "Ctrl+"
 	if osName() == "darwin" {
-		mod = "⌘"
+		mod = "âŒ˜"
 	}
 
 	switch req.MenuID {
@@ -1277,220 +1284,6 @@ func (fsSvc *FileService) FormatPathForRex(filePath string, rootPath string, mod
 	}
 }
 
-func (fsSvc *FileService) SearchFiles(rootPaths []string, query string, showIgnored bool, limit int) ([]QuickOpenItem, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 60
-	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	excluded := fsSvc.excludedFiles()
-	hideDotfiles := fsSvc.hideDotfilesSetting()
-
-	// Deduplicate roots first.
-	seenRoots := make(map[string]struct{})
-	uniqueRoots := make([]string, 0, len(rootPaths))
-	for _, rp := range rootPaths {
-		if rp == "" {
-			continue
-		}
-		abs, err := filepath.Abs(filepath.Clean(rp))
-		if err != nil {
-			continue
-		}
-		norm := normalizePathForCompare(abs)
-		if _, dup := seenRoots[norm]; dup {
-			continue
-		}
-		seenRoots[norm] = struct{}{}
-		uniqueRoots = append(uniqueRoots, abs)
-	}
-
-	const maxVisitedPerRoot = 12000
-	type scoredCandidate struct {
-		item     QuickOpenItem
-		fromGit  bool
-	}
-	var candidates []scoredCandidate
-
-	appendCandidate := func(rootPath, rootName, fullPath, relSlash string, fromGit bool) {
-		name := path.Base(relSlash)
-		score := scoreQuickOpen(q, name, relSlash)
-		if score < 0 {
-			return
-		}
-		candidates = append(candidates, scoredCandidate{
-			item: QuickOpenItem{
-				Name:     name,
-				Path:     fullPath,
-				RelPath:  relSlash,
-				RootPath: rootPath,
-				RootName: rootName,
-				Ext:      strings.ToLower(filepath.Ext(name)),
-				Score:    score,
-			},
-			fromGit: fromGit,
-		})
-	}
-
-	for _, rootPath := range uniqueRoots {
-		rootName := filepath.Base(rootPath)
-		visited := 0
-
-		// Fast path: when git-ignored files are hidden and rootPath is inside a git repository,
-		// `git ls-files --cached --others --exclude-standard -z` returns every non-ignored file
-		// in a single native call while pruning large ignored directories automatically.
-		if !showIgnored && (os.Getenv("GIT_DIR") != "" || findGitRoot(rootPath) != "") {
-			if relFiles, ok := gitListNonIgnoredFiles(rootPath); ok {
-				for _, relSlash := range relFiles {
-					if relSlash == "" || hasExcludedPathSegment(relSlash, excluded) || hasDotfilePathSegment(relSlash, hideDotfiles) {
-						continue
-					}
-					visited++
-					if visited > maxVisitedPerRoot {
-						break
-					}
-					fullPath := filepath.Join(rootPath, filepath.FromSlash(relSlash))
-					appendCandidate(rootPath, rootName, fullPath, relSlash, true)
-				}
-				continue
-			}
-		}
-
-		_ = filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if p == rootPath {
-				return nil
-			}
-			name := d.Name()
-			if isExcludedFileName(name, excluded) {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if shouldHideDotfile(name, hideDotfiles) {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				// If rootPath itself wasn't a git repo (e.g. parent workspace containing repos),
-				// use git ls-files for any nested git repo when hiding git-ignored files.
-				if !showIgnored {
-					if _, err := os.Stat(filepath.Join(p, ".git")); err == nil {
-						if relFiles, ok := gitListNonIgnoredFiles(p); ok {
-							subRelPrefix, relErr := filepath.Rel(rootPath, p)
-							if relErr == nil {
-								subSlash := filepath.ToSlash(subRelPrefix)
-								for _, subFile := range relFiles {
-									if subFile == "" || hasExcludedPathSegment(subFile, excluded) || hasDotfilePathSegment(subFile, hideDotfiles) {
-										continue
-									}
-									visited++
-									if visited > maxVisitedPerRoot {
-										return filepath.SkipAll
-									}
-									combinedRel := subSlash + "/" + subFile
-									fullPath := filepath.Join(p, filepath.FromSlash(subFile))
-									appendCandidate(rootPath, rootName, fullPath, combinedRel, true)
-								}
-								return filepath.SkipDir
-							}
-						}
-					}
-				}
-				return nil
-			}
-
-			visited++
-			if visited > maxVisitedPerRoot {
-				return filepath.SkipAll
-			}
-
-			rel, err := filepath.Rel(rootPath, p)
-			if err != nil {
-				return nil
-			}
-			relSlash := filepath.ToSlash(rel)
-			appendCandidate(rootPath, rootName, p, relSlash, false)
-			return nil
-		})
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].item.Score != candidates[j].item.Score {
-			return candidates[i].item.Score > candidates[j].item.Score
-		}
-		if len(candidates[i].item.RelPath) != len(candidates[j].item.RelPath) {
-			return len(candidates[i].item.RelPath) < len(candidates[j].item.RelPath)
-		}
-		return strings.ToLower(candidates[i].item.RelPath) < strings.ToLower(candidates[j].item.RelPath)
-	})
-
-	results := make([]QuickOpenItem, 0, limit)
-	for _, c := range candidates {
-		if len(results) >= limit {
-			break
-		}
-		if c.fromGit {
-			// Skip deleted-but-still-indexed files or gitlink submodule directories.
-			info, statErr := os.Stat(c.item.Path)
-			if statErr != nil || info.IsDir() {
-				continue
-			}
-		}
-		results = append(results, c.item)
-	}
-	return results, nil
-}
-
-func scoreQuickOpen(query, name, relPath string) int {
-	if query == "" {
-		// Prioritize top-level files when query is empty.
-		depth := strings.Count(relPath, "/")
-		return 100 - depth*10
-	}
-
-	lowerName := strings.ToLower(name)
-	lowerRel := strings.ToLower(relPath)
-
-	if lowerName == query {
-		return 1000
-	}
-	if strings.HasPrefix(lowerName, query) {
-		return 850 - len(lowerName)
-	}
-	if idx := strings.Index(lowerName, query); idx >= 0 {
-		return 700 - idx*2 - len(lowerName)
-	}
-	if idx := strings.Index(lowerRel, query); idx >= 0 {
-		return 550 - idx - len(lowerRel)
-	}
-
-	// Fuzzy subsequence match on relative path.
-	qi := 0
-	consecutive := 0
-	score := 200
-	for i := 0; i < len(lowerRel) && qi < len(query); i++ {
-		if lowerRel[i] == query[qi] {
-			qi++
-			consecutive++
-			score += 10 + consecutive*4
-			if i == 0 || lowerRel[i-1] == '/' || lowerRel[i-1] == '-' || lowerRel[i-1] == '_' || lowerRel[i-1] == '.' {
-				score += 18
-			}
-		} else {
-			consecutive = 0
-		}
-	}
-	if qi < len(query) {
-		return -1
-	}
-	return score - len(lowerRel)
-}
-
 func shouldHideDotfile(name string, hideDotfiles bool) bool {
 	return hideDotfiles && strings.HasPrefix(name, ".")
 }
@@ -1601,7 +1394,7 @@ func gitCheckIgnored(dirPath string, names []string) map[string]bool {
 }
 
 func gitListNonIgnoredFiles(dirPath string) ([]string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "git", "-C", dirPath, "ls-files", "--cached", "--others", "--exclude-standard", "-z")

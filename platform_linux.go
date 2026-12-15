@@ -23,6 +23,14 @@ func isRunningInSession0() bool {
 	return false
 }
 
+func ensureInteractiveLauncherTaskForCurrentExe() {
+	// Windows Session 0 -> Session 1 launcher only.
+}
+
+func tryLaunchMainInstanceFromSession0(_ []string, _ string) bool {
+	return false
+}
+
 func revealInFileManager(targetPath string) error {
 	cleanPath, err := filepath.Abs(filepath.Clean(targetPath))
 	if err != nil {
@@ -103,7 +111,7 @@ func platformWindowsOptions() application.WindowsOptions {
 	return application.WindowsOptions{}
 }
 
-func configurePlatformMenu(_ *application.App) {
+func configurePlatformMenu(_ *application.App, _ func() *application.WebviewWindow) {
 	// No macOS menu needed on Linux.
 }
 

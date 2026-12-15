@@ -18,6 +18,10 @@ export function QuickOpenModal({ open, rootPaths, showIgnored, onClose, onSelect
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const rootPathsKey = rootPaths.join("\0");
+  const rootPathsRef = useRef(rootPaths);
+  rootPathsRef.current = rootPaths;
 
   useEffect(() => {
     if (!open) return;
@@ -31,8 +35,9 @@ export function QuickOpenModal({ open, rootPaths, showIgnored, onClose, onSelect
     let cancelled = false;
     setLoading(true);
 
+    const delay = query === "" ? 0 : 20;
     const timer = setTimeout(() => {
-      SearchFiles(rootPaths, query, showIgnored, 60)
+      SearchFiles(rootPathsRef.current, query, showIgnored, 60)
         .then((res) => {
           if (cancelled) return;
           setItems(res ?? []);
@@ -44,13 +49,18 @@ export function QuickOpenModal({ open, rootPaths, showIgnored, onClose, onSelect
           setItems([]);
           setLoading(false);
         });
-    }, 40);
+    }, delay);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, rootPaths, showIgnored]);
+  }, [open, query, rootPathsKey, showIgnored]);
+
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[selectedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIndex]);
 
   if (!open) return null;
 
@@ -115,6 +125,9 @@ export function QuickOpenModal({ open, rootPaths, showIgnored, onClose, onSelect
               return (
                 <button
                   key={`${item.rootPath}:${item.path}`}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => {

@@ -508,3 +508,140 @@ func tryForwardCLIArgsToIsolatedSession(args []string) bool {
 	}
 	return forwardedAll
 }
+
+const pendingLaunchMaxAge = 60 * time.Second
+
+type pendingLaunchEntry struct {
+	ID         string   `json:"id"`
+	Args       []string `json:"args"`
+	WorkingDir string   `json:"workingDir"`
+	CreatedAt  int64    `json:"createdAt"`
+}
+
+func pendingLaunchPath() string {
+	dir := appConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "pending-launch.json")
+}
+
+func enqueuePendingLaunch(args []string, workingDir string) (string, error) {
+	return enqueuePendingLaunchAt(pendingLaunchPath(), args, workingDir, time.Now())
+}
+
+func enqueuePendingLaunchAt(queuePath string, args []string, workingDir string, now time.Time) (string, error) {
+	if strings.TrimSpace(queuePath) == "" {
+		return "", errors.New("empty pending launch path")
+	}
+	if err := os.MkdirAll(filepath.Dir(queuePath), 0o700); err != nil {
+		return "", err
+	}
+
+	idBytes := make([]byte, 12)
+	if _, err := rand.Read(idBytes); err != nil {
+		return "", err
+	}
+	id := hex.EncodeToString(idBytes)
+
+	entries := readUnexpiredPendingLaunches(queuePath, now)
+	argsCopy := make([]string, len(args))
+	copy(argsCopy, args)
+	entries = append(entries, pendingLaunchEntry{
+		ID:         id,
+		Args:       argsCopy,
+		WorkingDir: workingDir,
+		CreatedAt:  now.Unix(),
+	})
+
+	if err := writePendingLaunchEntriesAtomic(queuePath, entries); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func removePendingLaunch(id string) {
+	removePendingLaunchAt(pendingLaunchPath(), id, time.Now())
+}
+
+func removePendingLaunchAt(queuePath, id string, now time.Time) {
+	if strings.TrimSpace(queuePath) == "" || strings.TrimSpace(id) == "" {
+		return
+	}
+	entries := readUnexpiredPendingLaunches(queuePath, now)
+	if len(entries) == 0 {
+		_ = os.Remove(queuePath)
+		return
+	}
+	filtered := make([]pendingLaunchEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.ID != id {
+			filtered = append(filtered, e)
+		}
+	}
+	if len(filtered) == 0 {
+		_ = os.Remove(queuePath)
+		return
+	}
+	_ = writePendingLaunchEntriesAtomic(queuePath, filtered)
+}
+
+func drainPendingLaunchQueue() []pendingLaunchEntry {
+	return drainPendingLaunchQueueAt(pendingLaunchPath(), time.Now())
+}
+
+func drainPendingLaunchQueueAt(queuePath string, now time.Time) []pendingLaunchEntry {
+	if strings.TrimSpace(queuePath) == "" {
+		return nil
+	}
+	// Atomically claim the queue file via rename so concurrent writers start a fresh file
+	// instead of having their entries lost during drain.
+	claimPath := fmt.Sprintf("%s.drain.%d.%d", queuePath, os.Getpid(), now.UnixNano())
+	if err := os.Rename(queuePath, claimPath); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		// Fallback to direct read + remove if rename failed.
+		entries := readUnexpiredPendingLaunches(queuePath, now)
+		_ = os.Remove(queuePath)
+		return entries
+	}
+	entries := readUnexpiredPendingLaunches(claimPath, now)
+	_ = os.Remove(claimPath)
+	return entries
+}
+
+func readUnexpiredPendingLaunches(queuePath string, now time.Time) []pendingLaunchEntry {
+	raw, err := os.ReadFile(queuePath)
+	if err != nil {
+		return nil
+	}
+	var entries []pendingLaunchEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil
+	}
+	cutoff := now.Add(-pendingLaunchMaxAge).Unix()
+	out := make([]pendingLaunchEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.CreatedAt >= cutoff {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func writePendingLaunchEntriesAtomic(queuePath string, entries []pendingLaunchEntry) error {
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	tmpPath := fmt.Sprintf("%s.tmp.%d.%d", queuePath, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, queuePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}

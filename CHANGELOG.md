@@ -4,6 +4,16 @@ All notable changes to **Loupe for Rex** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-15
+
+### Added
+- **VS Code-Style Parallel, Cached Quick Open (`Ctrl/Cmd+P`):** Rewrote workspace file search with optimal fuzzy alignment (camelCase, path/word separator, consecutive-run, and filename-start bonuses), space-separated multi-term queries, full/root-prefixed path matching, direct exact-path resolution (including pasted `\`, `@`, `./`, quoted, and `:line:col` paths), concurrent multi-threaded directory scanning with no file-count cap, and a lean in-memory session cache with 60s idle eviction.
+- **Auto-Launch Loupe from Windows Session 0 Deep Links:** When a `loupe://` deep link or CLI call runs from a Windows Rex terminal (Session 0) while Loupe isn't running, Loupe now automatically launches in your active desktop session (Session 1) via a per-user interactive Scheduled Task (no browser tab) with a local Rex desktop client fallback.
+
+### Fixed
+- **Windows PowerShell 5.1 Claude `SessionStart` Hook Parse Error:** Replaced UTF-8 em-dashes in generated Windows `.ps1` hook templates with pure 7-bit ASCII so PowerShell 5.1 (which decodes BOM-less UTF-8 as Windows-1252) never misparses em-dash bytes as a closing quote.
+- **macOS Window Close Lifecycle:** Closing the Loupe window on macOS now keeps the app running in the Dock (`Cmd+Q` quits as expected) and cleanly recreates/focuses the window on Dock icon click, **File → New Window (`Cmd+N`)**, or incoming `loupe://` deep links.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
@@ -52,6 +62,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `loupe://` URL scheme registration, single-instance forwarding, isolated `--session` mode, and built-in AI agent skill & Claude Code `SessionStart` hook installer (`loupe skill setup`).
 - Built-in GitHub Releases update checker and in-app updater.
 
+[0.3.1]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.1.0...v0.2.0

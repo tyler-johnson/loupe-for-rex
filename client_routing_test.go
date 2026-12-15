@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRemoteRexClientRoutingAndMatching(t *testing.T) {
@@ -146,5 +147,67 @@ func TestSettingsUseWebLinkRedirectDefaultVsExplicitFalse(t *testing.T) {
 	}
 	if explicitFalse.UseWebLinkRedirect {
 		t.Fatal("expected explicit useWebLinkRedirect:false to be preserved")
+	}
+}
+
+
+func TestResolveLocalRexRouteClientAndPendingLaunchQueue(t *testing.T) {
+	clients := []rexClientEntry{
+		{
+			ClientID:        "client:remote-mac",
+			ConnectionState: "connected",
+			Info:            rexClientInfo{Kind: "app", Label: "MacBook-Pro", Platform: "macos"},
+			Principal:       rexClientPrincipal{Kind: "tailscale", Transport: "tcp", Node: "macbook"},
+		},
+		{
+			ClientID:        "client:local-win",
+			ConnectionState: "connected",
+			Info:            rexClientInfo{Kind: "app", Label: "Desktop-PC", Platform: "windows"},
+			Principal:       rexClientPrincipal{Kind: "windows_peer", Transport: "named_pipe"},
+		},
+	}
+
+	// 1. Matches local owner or falls back to connected local app client, never remote.
+	if cid, ok := resolveLocalRexRouteClient(OpenTargetRequest{BlockID: "b1", Path: "a.md"}, clients, "client:local-win"); !ok || cid != "client:local-win" {
+		t.Fatalf("expected local owner client:local-win, got cid=%q ok=%v", cid, ok)
+	}
+	if cid, ok := resolveLocalRexRouteClient(OpenTargetRequest{BlockID: "b1", Path: "a.md"}, clients, ""); !ok || cid != "client:local-win" {
+		t.Fatalf("expected fallback to connected local client, got cid=%q ok=%v", cid, ok)
+	}
+	if cid, ok := resolveLocalRexRouteClient(OpenTargetRequest{BlockID: "b1", Path: "a.md", Routed: true}, clients, "client:local-win"); ok || cid != "" {
+		t.Fatalf("expected routed=true not to re-route locally, got cid=%q ok=%v", cid, ok)
+	}
+	if cid, ok := resolveLocalRexRouteClient(OpenTargetRequest{Path: "a.md"}, clients[:1], ""); ok || cid != "" {
+		t.Fatalf("expected no match when only remote clients connected, got cid=%q ok=%v", cid, ok)
+	}
+
+	// 2. Pending launch queue enqueue, remove, expiry, and atomic drain.
+	qPath := t.TempDir() + "/pending-launch.json"
+	t0 := time.Unix(1_700_000_000, 0)
+	id1, err := enqueuePendingLaunchAt(qPath, []string{"loupe.exe", "loupe://open?path=a.md"}, `C:\repo`, t0)
+	if err != nil || id1 == "" {
+		t.Fatalf("enqueue 1 failed: id=%q err=%v", id1, err)
+	}
+	id2, err := enqueuePendingLaunchAt(qPath, []string{"loupe.exe", "loupe://open?path=b.md"}, `C:\repo`, t0.Add(10*time.Second))
+	if err != nil || id2 == "" {
+		t.Fatalf("enqueue 2 failed: id=%q err=%v", id2, err)
+	}
+	id3, err := enqueuePendingLaunchAt(qPath, []string{"loupe.exe", "loupe://open?path=c.md"}, `C:\repo`, t0.Add(20*time.Second))
+	if err != nil || id3 == "" {
+		t.Fatalf("enqueue 3 failed: id=%q err=%v", id3, err)
+	}
+
+	// Remove middle entry.
+	removePendingLaunchAt(qPath, id2, t0.Add(25*time.Second))
+
+	// Drain at t0 + 70s: id1 (age 70s > 60s) should expire, id3 (age 50s <= 60s) should remain.
+	drained := drainPendingLaunchQueueAt(qPath, t0.Add(70*time.Second))
+	if len(drained) != 1 || drained[0].ID != id3 || len(drained[0].Args) != 2 || drained[0].Args[1] != "loupe://open?path=c.md" {
+		t.Fatalf("unexpected drained entries: %+v", drained)
+	}
+
+	// Second drain must be empty.
+	if again := drainPendingLaunchQueueAt(qPath, t0.Add(71*time.Second)); len(again) != 0 {
+		t.Fatalf("expected empty second drain, got %+v", again)
 	}
 }

@@ -282,17 +282,20 @@ func loupeSessionHookScriptContentForOS(goos string) string {
 
 func loupeSessionHookScriptContentForOSWithOptions(goos string, useWebRedirect bool) string {
 	if goos == "windows" {
+		// Keep .ps1 scripts strictly 7-bit ASCII: Windows PowerShell 5.1 decodes
+		// BOM-less UTF-8 files as Windows-1252, where an em-dash (E2 80 94) turns
+		// into a right double quote (0x94 -> U+201D) and prematurely terminates strings.
 		if useWebRedirect {
 			return strings.Join([]string{
-				"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
+				"# Managed by Loupe for Rex - reinstalling or updating overwrites this file.",
 				"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
 				"$b = $env:REX_BLOCK",
-				`$msg = "Loupe for Rex is active (Rex block $b). When asked to open a file or after creating a visual artifact, use the OS handler: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source; add &client=<device-or-platform> such as &client=macos to target a specific machine — otherwise Loupe automatically opens on whichever device owns this Rex block). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path> URLs (add &line=N, forward slashes, %20 for spaces; # fragment params stay local to the browser)."`,
+				`$msg = "Loupe for Rex is active (Rex block $b). When asked to open a file or after creating a visual artifact, use the OS handler: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source; add &client=<device-or-platform> such as &client=macos to target a specific machine; otherwise Loupe automatically opens on whichever device owns this Rex block). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path> URLs (add &line=N, forward slashes, %20 for spaces; # fragment params stay local to the browser)."`,
 				"Write-Output $msg",
 			}, "\n") + "\n"
 		}
 		return strings.Join([]string{
-			"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
+			"# Managed by Loupe for Rex - reinstalling or updating overwrites this file.",
 			"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
 			"$b = $env:REX_BLOCK",
 			`$msg = "Loupe for Rex is active (Rex block $b). Whenever you mention or list workspace files or line numbers in your replies, format them as clickable loupe://open?block=$b&path=<rel-path> URLs (add &line=N for lines, use forward slashes, %20 for spaces). When asked to open a file or after creating a visual artifact (HTML/Markdown/PDF/media), open it directly in Loupe for Rex using: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source; do NOT use rex open for loupe:// URLs)."`,

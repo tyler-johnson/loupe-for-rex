@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 func hideCmdWindow(_ *exec.Cmd) {
@@ -20,6 +21,14 @@ func hideCmdWindow(_ *exec.Cmd) {
 }
 
 func isRunningInSession0() bool {
+	return false
+}
+
+func ensureInteractiveLauncherTaskForCurrentExe() {
+	// Windows Session 0 -> Session 1 launcher only.
+}
+
+func tryLaunchMainInstanceFromSession0(_ []string, _ string) bool {
 	return false
 }
 
@@ -130,17 +139,34 @@ func platformWindowsOptions() application.WindowsOptions {
 	return application.WindowsOptions{}
 }
 
-func configurePlatformMenu(app *application.App) {
+func configurePlatformMenu(app *application.App, ensureMainWindow func() *application.WebviewWindow) {
 	menu := app.Menu.New()
 	menu.AddRole(application.AppMenu)
 
 	emitCmd := func(cmd string) func(*application.Context) {
 		return func(_ *application.Context) {
+			if len(app.Window.GetAll()) == 0 && ensureMainWindow != nil {
+				if win := ensureMainWindow(); win != nil {
+					win.Show()
+					win.Focus()
+				}
+			}
 			app.Event.Emit("ui:app-command", AppCommandEvent{Command: cmd})
 		}
 	}
 
 	fileMenu := menu.AddSubmenu("File")
+	fileMenu.Add("New Window").SetAccelerator("CmdOrCtrl+N").OnClick(func(_ *application.Context) {
+		if ensureMainWindow != nil {
+			if win := ensureMainWindow(); win != nil {
+				if win.IsMinimised() {
+					win.UnMinimise()
+				}
+				win.Show()
+				win.Focus()
+			}
+		}
+	})
 	fileMenu.Add("Open Folder...").SetAccelerator("CmdOrCtrl+O").OnClick(emitCmd("file.open-folder"))
 	fileMenu.Add("Quick Open...").SetAccelerator("CmdOrCtrl+P").OnClick(emitCmd("file.quick-open"))
 	fileMenu.AddSeparator()
@@ -180,6 +206,30 @@ func configurePlatformMenu(app *application.App) {
 
 	menu.AddRole(application.WindowMenu)
 	app.Menu.SetApplicationMenu(menu)
+
+	// Reopen/recreate the main window when clicking the macOS Dock icon after closing all windows.
+	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(event *application.ApplicationEvent) {
+		if event != nil && event.Context() != nil && event.Context().HasVisibleWindows() {
+			return
+		}
+		windows := app.Window.GetAll()
+		if len(windows) == 0 {
+			if ensureMainWindow != nil {
+				if win := ensureMainWindow(); win != nil {
+					win.Show()
+					win.Focus()
+				}
+			}
+			return
+		}
+		for _, win := range windows {
+			if win.IsMinimised() {
+				win.UnMinimise()
+			}
+			win.Show()
+			win.Focus()
+		}
+	})
 }
 
 func normalizePathForCompare(p string) string {

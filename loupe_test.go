@@ -786,6 +786,24 @@ func TestDeepLinkColdStartQueueAndDedup(t *testing.T) {
 	if again := dl.ConsumePendingOpenTargets(); len(again) != 0 {
 		t.Fatalf("expected empty queue after consume, got %+v", again)
 	}
+
+	// Simulate closing the main window on macOS (app stays alive without windows):
+	// clearing the window resets frontendReady so incoming deep links queue cleanly
+	// and trigger window recreation via the window factory.
+	recreated := 0
+	dl.setWindowFactory(func() *application.WebviewWindow {
+		recreated++
+		return nil
+	})
+	dl.clearMainWindow(nil)
+	dl.handleURL("loupe://open?host=workstation&path=/home/dev/reopened.md&mode=split", "", "", "")
+	if recreated != 1 {
+		t.Fatalf("expected window factory to be invoked once when reopening after close, got %d", recreated)
+	}
+	reopened := dl.ConsumePendingOpenTargets()
+	if len(reopened) != 1 || reopened[0].Path != "/home/dev/reopened.md" || reopened[0].Mode != "split" {
+		t.Fatalf("expected queued target after window close/reopen, got %+v", reopened)
+	}
 }
 
 func TestExtractLoupeURLClickedEvent(t *testing.T) {
@@ -1884,11 +1902,22 @@ func TestClaudeSessionHookScriptLifecycleAndExecution(t *testing.T) {
 		t.Fatalf("unexpected Linux hook script:\n%s", linuxScript)
 	}
 
-	// 5. Execute the generated .ps1 script on Windows with powershell.exe and verify stdout.
+	// Windows PowerShell 5.1 decodes BOM-less UTF-8 .ps1 files as Windows-1252,
+	// so every Windows hook template MUST stay strictly 7-bit ASCII.
+	for _, useWebRedirect := range []bool{false, true} {
+		psScript := loupeSessionHookScriptContentForOSWithOptions("windows", useWebRedirect)
+		for i := 0; i < len(psScript); i++ {
+			if psScript[i] >= 0x80 {
+				t.Fatalf("Windows hook script (useWebRedirect=%v) contains non-ASCII byte 0x%02x at offset %d:\n%s", useWebRedirect, psScript[i], i, psScript)
+			}
+		}
+	}
+
+	// 5. Execute the generated .ps1 scripts on Windows with powershell.exe and verify stdout.
 	if runtime.GOOS == "windows" {
-		runPSHook := func(rexBlockVal string) string {
+		runPSHookFile := func(pathToScript, rexBlockVal string) string {
 			t.Helper()
-			cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+			cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", pathToScript)
 			env := make([]string, 0, len(os.Environ())+1)
 			for _, kv := range os.Environ() {
 				if strings.HasPrefix(strings.ToUpper(kv), "REX_BLOCK=") {
@@ -1900,12 +1929,12 @@ func TestClaudeSessionHookScriptLifecycleAndExecution(t *testing.T) {
 			cmd.Env = env
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				t.Fatalf("powershell hook script failed (REX_BLOCK=%q): %v\noutput:\n%s", rexBlockVal, err, string(out))
+				t.Fatalf("powershell hook script failed (%s, REX_BLOCK=%q): %v\noutput:\n%s", pathToScript, rexBlockVal, err, string(out))
 			}
 			return string(out)
 		}
 
-		withBlock := runPSHook("block:test-123")
+		withBlock := runPSHookFile(scriptPath, "block:test-123")
 		if !strings.Contains(withBlock, "loupe://open?block=block:test-123&path=") {
 			t.Fatalf("expected stdout to contain loupe://open?block=block:test-123&path=, got:\n%s", withBlock)
 		}
@@ -1916,9 +1945,22 @@ func TestClaudeSessionHookScriptLifecycleAndExecution(t *testing.T) {
 			t.Fatalf("expected stdout NOT to mention rex open \"loupe://, got:\n%s", withBlock)
 		}
 
-		withoutBlock := runPSHook("")
+		withoutBlock := runPSHookFile(scriptPath, "")
 		if withoutBlock != "" {
 			t.Fatalf("expected completely empty stdout when REX_BLOCK is empty, got: %q", withoutBlock)
+		}
+
+		// Also execute the default HTTPS-redirector variant (useWebRedirect=true).
+		webRedirectScriptPath := filepath.Join(t.TempDir(), "loupe-session-start-web.ps1")
+		if err := os.WriteFile(webRedirectScriptPath, []byte(loupeSessionHookScriptContentForOSWithOptions("windows", true)), 0o644); err != nil {
+			t.Fatalf("write web-redirect ps1: %v", err)
+		}
+		withWebRedirect := runPSHookFile(webRedirectScriptPath, "block:test-123")
+		if !strings.Contains(withWebRedirect, loupeWebRedirectBaseURL+"#block=block:test-123&path=") {
+			t.Fatalf("expected web-redirect stdout to contain redirect URL, got:\n%s", withWebRedirect)
+		}
+		if !strings.Contains(withWebRedirect, `powershell -NoProfile -Command "Start-Process 'loupe://open?block=block:test-123&path=<rel-path>'"`) {
+			t.Fatalf("expected web-redirect stdout to contain Start-Process launch command, got:\n%s", withWebRedirect)
 		}
 	}
 }

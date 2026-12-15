@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -53,6 +54,9 @@ func main() {
 			return
 		}
 		if isRunningInSession0() {
+			if tryLaunchMainInstanceFromSession0(os.Args, wd) {
+				return
+			}
 			log.Printf("loupe: cannot launch desktop GUI from Windows Session 0 and no running Loupe instance answered; open Loupe for Rex on your desktop first")
 			os.Exit(1)
 		}
@@ -132,7 +136,9 @@ func main() {
 		},
 		Windows: platformWindowsOptions(),
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
+			// Keep the main macOS app alive in the Dock after closing the window (Cmd+Q quits),
+			// while still exiting isolated `--session` and `--demo` runs when their window closes.
+			ApplicationShouldTerminateAfterLastWindowClosed: isolatedSession || demoBackend != nil,
 		},
 	})
 
@@ -150,8 +156,10 @@ func main() {
 
 	if demoBackend == nil {
 		if !isolatedSession {
-			// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux).
+			// Register user-level `loupe://` protocol handler (HKCU on Windows, no-op on macOS/Linux)
+			// and interactive desktop launcher task (Windows Session 0 -> Session 1 auto-launch).
 			_ = registerURLScheme()
+			go ensureInteractiveLauncherTaskForCurrentExe()
 		}
 
 		// Queue any cold-start CLI arguments (`loupe path/to/file.md`, `loupe "loupe://..."`).
@@ -205,17 +213,40 @@ func main() {
 		}
 	})
 
-	configurePlatformMenu(app)
-
 	winWidth, winHeight := 1280, 820
 	if cliFlags.Width > 0 && cliFlags.Height > 0 {
 		winWidth, winHeight = cliFlags.Width, cliFlags.Height
 	}
 
-	mainWindow := app.Window.NewWithOptions(
-		defaultWindowOptions("main", "Loupe for Rex", "/", winWidth, winHeight),
-	)
-	deepLinkService.setMainWindow(mainWindow)
+	var mainWinMu sync.Mutex
+	var mainWin *application.WebviewWindow
+	ensureMainWindow := func() *application.WebviewWindow {
+		mainWinMu.Lock()
+		if mainWin != nil {
+			win := mainWin
+			mainWinMu.Unlock()
+			return win
+		}
+		win := app.Window.NewWithOptions(
+			defaultWindowOptions("main", "Loupe for Rex", "/", winWidth, winHeight),
+		)
+		mainWin = win
+		deepLinkService.setMainWindow(win)
+		win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+			mainWinMu.Lock()
+			if mainWin == win {
+				mainWin = nil
+				deepLinkService.clearMainWindow(win)
+			}
+			mainWinMu.Unlock()
+		})
+		mainWinMu.Unlock()
+		return win
+	}
+
+	deepLinkService.setWindowFactory(ensureMainWindow)
+	configurePlatformMenu(app, ensureMainWindow)
+	ensureMainWindow()
 
 	var ipcServer *sessionIPCServer
 	if isolatedSession && demoBackend == nil {
@@ -249,6 +280,12 @@ func main() {
 			log.Printf("loupe: warning: failed to start main loopback IPC server: %v", err)
 		} else {
 			defer ipcServer.Close()
+		}
+		// Drain any Session 0 cold-start launch requests queued while Loupe was starting.
+		for _, entry := range drainPendingLaunchQueue() {
+			if len(entry.Args) > 1 {
+				deepLinkService.enqueueColdStartArgs(entry.Args[1:], entry.WorkingDir)
+			}
 		}
 	}
 
