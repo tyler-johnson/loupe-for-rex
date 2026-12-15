@@ -4,6 +4,21 @@ All notable changes to **Loupe for Rex** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Unified Explorer & First-Class Pinned Folders:** Active Rex workspaces are now deduplicated into a single clean tree by default, with an opt-in **Settings → Appearance → Group Folders by Rex Session** toggle when you prefer separate session sections. Pinned folders now live directly in the main Explorer tree (with a Pin icon in unified mode, or as a collapsible **Pinned Folders** group when grouped by session), deduplicate with matching active Rex roots, and stay accessible even after sessions close.
+- **Pin / Unpin Any Folder & Open in Rex:** Right-click any local folder (top-level or nested subfolder) to **Pin Folder** / **Unpin Folder**, and right-click any local or remote folder → **Open in Rex** to split a new terminal pane inside any open session or launch a **New Session** with that folder as its working directory.
+- **Session-Targeted Send to Rex & Copy Path Submenu:** **Send to Rex** in file and tab context menus now lists all open Rex sessions (highlighting the target selected in the bottom-right status bar) and injects paths using the format configured in Settings. Copy actions are consolidated into a **Copy Path** submenu with `@relative/path`, `relative/path`, and OS-aware `C:\absolute\path` / `/absolute/path`.
+- **Magnifier & Panning Image Viewer:** Default magnifier cursor (`zoom-in`) clicks to zoom in around the cursor, `Ctrl`+click zooms out around the cursor (`Ctrl`+wheel / trackpad pinch also zoom around the cursor), `Space`+drag (or middle-mouse drag) pans smoothly with rAF-coalesced scrolling and compositor layer isolation, and `+`/`-` step to the next discrete zoom level relative to the current fit scale.
+- **Multi-Device `loupe://` Routing & HTTPS Redirector:** Enabled the GitHub Pages HTTPS link redirector (`https://tyler-johnson.github.io/loupe-for-rex/open?...`) by default and added automatic routing of `loupe://` deep links to the active or targeted Rex client (`&client=...` / `$REX_BLOCK` owner), with synced agent skills and hooks.
+- **Optional Windows Installer Shortcuts:** Added optional components to the Windows NSIS installer for Start Menu shortcuts (enabled by default) and Desktop shortcuts (disabled by default).
+
+### Fixed
+- **Zoomed Image Left/Top Clipping:** Moved flex centering off the image scroll container onto an inner wrapper so zoomed-in images never clip unreachable left or top edges.
+- **Windows Fullscreen Snap Placement Loss:** Intercepted Win32 fullscreen style/position transitions so exiting HTML5 video fullscreen returns snapped windows (Aero Snap / Windows 11 Snap Layouts / FancyZones) to their exact snapped bounds instead of reverting to their original pre-snap rect, while leaving maximized restoration untouched.
+- **Independent Per-Tree Folder Expand/Collapse:** Scoped folder expand/collapse state per tree/session (while keeping directory cache shared) so collapsing a shared folder in one session no longer collapses it in another.
+
 ## [0.2.1] - 2026-12-13
 
 ### Added
@@ -36,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `loupe://` URL scheme registration, single-instance forwarding, isolated `--session` mode, and built-in AI agent skill & Claude Code `SessionStart` hook installer (`loupe skill setup`).
 - Built-in GitHub Releases update checker and in-app updater.
 
+[0.3.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tyler-johnson/loupe-for-rex/releases/tag/v0.1.0

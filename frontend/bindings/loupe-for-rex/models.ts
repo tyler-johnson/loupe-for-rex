@@ -59,6 +59,7 @@ export interface AppSettings {
     "uiScale": number;
     "showHiddenByDefault": boolean;
     "hideDotfiles": boolean;
+    "groupBySession": boolean;
     "excludedFiles": string[] | null;
 
     /**
@@ -174,6 +175,7 @@ export interface DirChangedEvent {
  * Loupe can restore and reload open folders across restarts.
  */
 export interface ExpandedDirEntry {
+    "scope"?: string;
     "host": string;
     "path": string;
 }
@@ -242,6 +244,8 @@ export interface OpenTargetRequest {
     "line": number;
     "blockId": string;
     "sessionId": string;
+    "client"?: string;
+    "routed"?: boolean;
 }
 
 export interface QuickOpenItem {

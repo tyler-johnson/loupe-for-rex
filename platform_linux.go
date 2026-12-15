@@ -99,6 +99,10 @@ func fileManagerLabel() string {
 	return "Reveal in File Manager"
 }
 
+func platformWindowsOptions() application.WindowsOptions {
+	return application.WindowsOptions{}
+}
+
 func configurePlatformMenu(_ *application.App) {
 	// No macOS menu needed on Linux.
 }

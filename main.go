@@ -130,6 +130,7 @@ func main() {
 			Middleware:     LocalAssetMiddleware(registry, rexService, remoteCache),
 			DisableLogging: true,
 		},
+		Windows: platformWindowsOptions(),
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  Check,
   ChevronRight,
   Code2,
   Copy,
@@ -9,9 +10,14 @@ import {
   FolderOpen,
   FolderPlus,
   Pencil,
+  Pin,
+  PinOff,
+  Plus,
   Send,
+  Terminal,
   Trash2,
 } from "lucide-react";
+import type { RexSession } from "../../bindings/loupe-for-rex/models";
 import type { ContextMenuState, TargetRexBlock } from "../types";
 import { DISMISS_MENUS_EVENT } from "../lib/editActions";
 import { AgentIcon } from "./AgentIcon";
@@ -19,14 +25,22 @@ import { computeCornerMenuPosition } from "./MenuPopup";
 
 interface ContextMenuProps {
   menu: ContextMenuState | null;
+  osName: string;
   fileManagerLabel: string;
   hasTargetRexBlock: boolean;
   targetRexBlock?: TargetRexBlock | null;
+  availableBlocks?: TargetRexBlock[];
+  sessions?: RexSession[];
+  canOpenInRex?: boolean;
+  isPinnedFolder?: boolean;
   defaultRexSubOpen?: boolean;
   onClose: () => void;
   onOpen: (host: string, path: string, rootPath: string, forceSource: boolean) => void;
-  onSendToRex: (host: string, path: string, rootPath: string, mode: "at" | "relative" | "absolute") => void;
-  onCopyPath: (path: string, rootPath: string, mode: "relative" | "absolute") => void;
+  onSendToRex: (host: string, path: string, rootPath: string, targetBlock: TargetRexBlock) => void;
+  onOpenInRex: (host: string, sessionId: string, cwd: string) => void;
+  onPinFolder: (path: string) => void;
+  onUnpinFolder: (path: string) => void;
+  onCopyPath: (path: string, rootPath: string, mode: "at" | "relative" | "absolute") => void;
   onReveal: (path: string) => void;
   onOpenDefault: (path: string) => void;
   onDownloadRemote: (host: string, path: string) => void;
@@ -38,13 +52,21 @@ interface ContextMenuProps {
 
 export function ContextMenu({
   menu,
+  osName,
   fileManagerLabel,
   hasTargetRexBlock,
   targetRexBlock = null,
+  availableBlocks = [],
+  sessions = [],
+  canOpenInRex = false,
+  isPinnedFolder = false,
   defaultRexSubOpen = false,
   onClose,
   onOpen,
   onSendToRex,
+  onOpenInRex,
+  onPinFolder,
+  onUnpinFolder,
   onCopyPath,
   onReveal,
   onOpenDefault,
@@ -54,7 +76,9 @@ export function ContextMenu({
   onRename,
   onDelete,
 }: ContextMenuProps) {
-  const [rexSubOpen, setRexSubOpen] = useState(Boolean(defaultRexSubOpen));
+  const [activeSubmenu, setActiveSubmenu] = useState<"send" | "open-rex" | "copy" | null>(
+    defaultRexSubOpen ? "send" : null
+  );
   const closeTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{
@@ -77,21 +101,21 @@ export function ContextMenu({
     }
   };
 
-  const openSubmenu = () => {
+  const openSubmenu = (which: "send" | "open-rex" | "copy") => {
     clearCloseTimer();
-    setRexSubOpen(true);
+    setActiveSubmenu(which);
   };
 
   const scheduleCloseSubmenu = () => {
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
-      setRexSubOpen(false);
+      setActiveSubmenu(null);
     }, 150);
   };
 
   useEffect(() => {
     clearCloseTimer();
-    setRexSubOpen(Boolean(menu && (defaultRexSubOpen || menu.defaultRexSubOpen)));
+    setActiveSubmenu(menu && (defaultRexSubOpen || menu.defaultRexSubOpen) ? "send" : null);
     return clearCloseTimer;
   }, [menu, defaultRexSubOpen]);
 
@@ -135,18 +159,45 @@ export function ContextMenu({
 
   const { entry, rootPath, host } = menu;
   const isRemote = !!host;
+  const isWindowsPath =
+    /^[a-zA-Z]:[\\/]/.test(entry.path) || (!isRemote && osName === "windows");
+  const absolutePathLabel = isWindowsPath ? "C:\\absolute\\path" : "/absolute/path";
+  const hostSessions = sessions.filter((s) => (s.host || "") === host);
+  const sendSessionOptions = sessions.flatMap((s) => {
+    const sessHost = s.host || "";
+    const sessionBlocks = availableBlocks.filter(
+      (b) => b.host === sessHost && b.sessionId === s.sessionId
+    );
+    if (sessionBlocks.length === 0) return [];
+    const isSelected = Boolean(
+      targetRexBlock &&
+        targetRexBlock.host === sessHost &&
+        targetRexBlock.sessionId === s.sessionId
+    );
+    const chosenBlock =
+      isSelected && targetRexBlock
+        ? targetRexBlock
+        : (sessionBlocks.find((b) => b.focused) ?? sessionBlocks[0]);
+    return [
+      {
+        key: `${sessHost}::${s.sessionId}`,
+        host: sessHost,
+        sessionLabel: s.label || s.sessionId.slice(0, 12),
+        block: chosenBlock,
+        isSelected,
+      },
+    ];
+  });
+  const canSendToRex = hasTargetRexBlock && sendSessionOptions.length > 0;
+  const openRexSubOpen = activeSubmenu === "open-rex";
+  const rexSubOpen = activeSubmenu === "send";
+  const copySubOpen = activeSubmenu === "copy";
   const parentDirForNew = entry.isDir
     ? entry.path
     : entry.path.replace(/[\\/][^\\/]+$/, "");
 
   const menuWidth = 240;
-  const subMenuLeft = pos.left + menuWidth + 228 > window.innerWidth;
-  const targetTitle = targetRexBlock ? targetRexBlock.title || targetRexBlock.blockLabel : "";
-  const targetSessionDisplay = targetRexBlock
-    ? targetRexBlock.host
-      ? `${targetRexBlock.host} / ${targetRexBlock.sessionLabel}`
-      : targetRexBlock.sessionLabel
-    : "";
+  const subMenuLeft = pos.left + menuWidth + 236 > window.innerWidth;
 
   const itemCls =
     "w-full flex items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded transition-colors cursor-pointer";
@@ -207,18 +258,125 @@ export function ContextMenu({
           </>
         )}
 
-        {/* Send to Rex submenu */}
+        {entry.isDir && (
+          <>
+            {!isRemote && (
+              <>
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    if (isPinnedFolder) {
+                      onUnpinFolder(entry.path);
+                    } else {
+                      onPinFolder(entry.path);
+                    }
+                    onClose();
+                  }}
+                >
+                  {isPinnedFolder ? (
+                    <PinOff className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                  ) : (
+                    <Pin className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  )}
+                  <span>{isPinnedFolder ? "Unpin Folder" : "Pin Folder"}</span>
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+              </>
+            )}
+
+            {/* Open in Rex submenu (new pane in existing session or new session) */}
+            <div
+              className="relative"
+              onMouseEnter={() => canOpenInRex && openSubmenu("open-rex")}
+              onMouseLeave={scheduleCloseSubmenu}
+            >
+              <button
+                type="button"
+                disabled={!canOpenInRex}
+                onClick={() =>
+                  canOpenInRex && (openRexSubOpen ? setActiveSubmenu(null) : openSubmenu("open-rex"))
+                }
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 text-left text-[13px] rounded transition-colors ${
+                  canOpenInRex
+                    ? `text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer${
+                        openRexSubOpen ? " bg-[var(--bg-hover)]" : ""
+                      }`
+                    : "text-[var(--text-muted)] opacity-55 cursor-not-allowed"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Terminal className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <span>Open in Rex</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              </button>
+
+              {openRexSubOpen && canOpenInRex && (
+                <div
+                  onMouseEnter={() => openSubmenu("open-rex")}
+                  onMouseLeave={scheduleCloseSubmenu}
+                  className={`absolute -top-1.5 z-50 ${
+                    subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
+                  }`}
+                >
+                  <div className="w-[224px] max-h-[280px] overflow-y-auto rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                    {hostSessions.length > 0 && (
+                      <>
+                        <div className="px-2.5 py-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] select-none">
+                          New Pane in Session
+                        </div>
+                        {hostSessions.map((s) => {
+                          const label = s.label || s.sessionId.slice(0, 12);
+                          return (
+                            <button
+                              key={`${s.host || ""}::${s.sessionId}`}
+                              type="button"
+                              title={label}
+                              className={itemCls}
+                              onClick={() => {
+                                onOpenInRex(host, s.sessionId, entry.path);
+                                onClose();
+                              }}
+                            >
+                              <Terminal className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                              <span className="truncate">{label}</span>
+                            </button>
+                          );
+                        })}
+                        <div className="my-1 border-t border-[var(--border-subtle)]" />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className={itemCls}
+                      onClick={() => {
+                        onOpenInRex(host, "", entry.path);
+                        onClose();
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span className="font-medium">New Session</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Send to Rex submenu (lists open sessions, highlights bottom-right target) */}
         <div
           className="relative"
-          onMouseEnter={openSubmenu}
+          onMouseEnter={() => canSendToRex && openSubmenu("send")}
           onMouseLeave={scheduleCloseSubmenu}
         >
           <button
             type="button"
-            disabled={!hasTargetRexBlock}
-            onClick={() => (rexSubOpen ? setRexSubOpen(false) : openSubmenu())}
+            disabled={!canSendToRex}
+            onClick={() => canSendToRex && (rexSubOpen ? setActiveSubmenu(null) : openSubmenu("send"))}
             className={`w-full flex items-center justify-between px-2.5 py-1.5 text-left text-[13px] rounded transition-colors ${
-              hasTargetRexBlock
+              canSendToRex
                 ? `text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer${
                     rexSubOpen ? " bg-[var(--bg-hover)]" : ""
                   }`
@@ -232,39 +390,91 @@ export function ContextMenu({
             <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           </button>
 
-          {rexSubOpen && hasTargetRexBlock && (
+          {rexSubOpen && canSendToRex && (
             <div
-              onMouseEnter={openSubmenu}
+              onMouseEnter={() => openSubmenu("send")}
               onMouseLeave={scheduleCloseSubmenu}
               className={`absolute -top-1.5 z-50 ${
                 subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
               }`}
             >
-              <div className="w-[224px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
-                {targetRexBlock && (
-                  <>
-                    <div
-                      title={`${targetTitle} · ${targetSessionDisplay}`}
-                      className="flex items-start gap-2 px-2.5 py-1.5 text-left select-none"
+              <div className="w-[232px] max-h-[280px] overflow-y-auto rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+                {sendSessionOptions.map((opt) => {
+                  const paneTitle = opt.block.title || opt.block.blockLabel;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      title={`${opt.sessionLabel} · ${paneTitle}${opt.host ? ` [${opt.host}]` : ""}`}
+                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 text-left rounded transition-colors cursor-pointer ${
+                        opt.isSelected
+                          ? "bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium"
+                          : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                      onClick={() => {
+                        onSendToRex(host, entry.path, rootPath, opt.block);
+                        onClose();
+                      }}
                     >
-                      <AgentIcon app={targetRexBlock.app} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <AgentIcon app={opt.block.app} className="w-3.5 h-3.5 shrink-0" />
                       <div className="min-w-0 flex-1">
-                        <div className="text-[11.5px] font-medium text-[var(--text-primary)] truncate leading-tight">
-                          {targetTitle}
+                        <div className="text-[13px] truncate leading-tight flex items-center gap-1.5">
+                          <span className="truncate">{opt.sessionLabel}</span>
+                          {opt.host && (
+                            <span className="text-[10px] font-mono px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] shrink-0">
+                              {opt.host}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5">
-                          {targetSessionDisplay}
-                        </div>
+                        {paneTitle && paneTitle !== opt.sessionLabel && (
+                          <div className="text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5 font-normal">
+                            {paneTitle}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                    <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  </>
-                )}
+                      {opt.isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Copy Path submenu */}
+        <div
+          className="relative"
+          onMouseEnter={() => openSubmenu("copy")}
+          onMouseLeave={scheduleCloseSubmenu}
+        >
+          <button
+            type="button"
+            onClick={() => (copySubOpen ? setActiveSubmenu(null) : openSubmenu("copy"))}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 text-left text-[13px] rounded transition-colors text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer${
+              copySubOpen ? " bg-[var(--bg-hover)]" : ""
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>Copy Path</span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+          </button>
+
+          {copySubOpen && (
+            <div
+              onMouseEnter={() => openSubmenu("copy")}
+              onMouseLeave={scheduleCloseSubmenu}
+              className={`absolute -top-1.5 z-50 ${
+                subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
+              }`}
+            >
+              <div className="w-[200px] rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5">
                 <button
                   type="button"
                   className={itemCls}
                   onClick={() => {
-                    onSendToRex(host, entry.path, rootPath, "at");
+                    onCopyPath(entry.path, rootPath, "at");
                     onClose();
                   }}
                 >
@@ -274,7 +484,7 @@ export function ContextMenu({
                   type="button"
                   className={itemCls}
                   onClick={() => {
-                    onSendToRex(host, entry.path, rootPath, "relative");
+                    onCopyPath(entry.path, rootPath, "relative");
                     onClose();
                   }}
                 >
@@ -284,41 +494,16 @@ export function ContextMenu({
                   type="button"
                   className={itemCls}
                   onClick={() => {
-                    onSendToRex(host, entry.path, rootPath, "absolute");
+                    onCopyPath(entry.path, rootPath, "absolute");
                     onClose();
                   }}
                 >
-                  <span className="font-mono text-xs">absolute/path</span>
+                  <span className="font-mono text-xs">{absolutePathLabel}</span>
                 </button>
               </div>
             </div>
           )}
         </div>
-
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
-
-        <button
-          type="button"
-          className={itemCls}
-          onClick={() => {
-            onCopyPath(entry.path, rootPath, "relative");
-            onClose();
-          }}
-        >
-          <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-          <span>Copy Relative Path</span>
-        </button>
-        <button
-          type="button"
-          className={itemCls}
-          onClick={() => {
-            onCopyPath(entry.path, rootPath, "absolute");
-            onClose();
-          }}
-        >
-          <Copy className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-          <span>Copy Absolute Path</span>
-        </button>
 
         {isRemote ? (
           !entry.isDir && (

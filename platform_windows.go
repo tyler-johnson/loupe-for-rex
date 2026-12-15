@@ -10,13 +10,217 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+const (
+	wmWindowPosChanging    = 0x0046
+	wmStyleChanging        = 0x007C
+	wmNcDestroy            = 0x0082
+	wmEndFullscreenRestore = 0x8000 + 0x2100 // WM_APP + 0x2100
+
+	gwlStyle int32 = -16
+
+	wsPopup    uint32 = 0x80000000
+	wsMaximize uint32 = 0x01000000
+	wsMinimize uint32 = 0x20000000
+
+	swpNoSize       uint32 = 0x0001
+	swpNoMove       uint32 = 0x0002
+	swpNoZOrder     uint32 = 0x0004
+	swpNoActivate   uint32 = 0x0010
+	swpFrameChanged uint32 = 0x0020
+)
+
+var (
+	user32DLL         = windows.NewLazySystemDLL("user32.dll")
+	procGetWindowRect = user32DLL.NewProc("GetWindowRect")
+	procIsZoomed      = user32DLL.NewProc("IsZoomed")
+	procSetWindowPos  = user32DLL.NewProc("SetWindowPos")
+	procPostMessageW  = user32DLL.NewProc("PostMessageW")
+)
+
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type winStyleStruct struct {
+	StyleOld uint32
+	StyleNew uint32
+}
+
+// winWindowPos matches Win32's tagWINDOWPOS layout (including the leading HWND field).
+type winWindowPos struct {
+	HWND            uintptr
+	HWNDInsertAfter uintptr
+	X               int32
+	Y               int32
+	CX              int32
+	CY              int32
+	Flags           uint32
+}
+
+type fullscreenWindowState struct {
+	rect      winRect
+	restoring bool
+}
+
+// fullscreenPlacementTracker preserves Windows Snap / Snap Layout window bounds across
+// HTML5/WebView2 fullscreen transitions. Wails v3 saves and restores GetWindowPlacement /
+// SetWindowPlacement on fullscreen, whose RcNormalPosition still holds the pre-snap rect
+// for snapped (non-maximized) windows. Capturing GetWindowRect right before WS_POPUP is
+// applied and rewriting the unfullscreen WINDOWPOS restores the exact snapped layout.
+type fullscreenPlacementTracker struct {
+	mu       sync.Mutex
+	states   map[uintptr]*fullscreenWindowState
+	getRect  func(hwnd uintptr) (winRect, bool)
+	isZoomed func(hwnd uintptr) bool
+	setRect  func(hwnd uintptr, r winRect)
+	postMsg  func(hwnd uintptr, msg uint32)
+}
+
+func newFullscreenPlacementTracker() *fullscreenPlacementTracker {
+	return &fullscreenPlacementTracker{
+		states:   make(map[uintptr]*fullscreenWindowState),
+		getRect:  win32GetWindowRect,
+		isZoomed: win32IsZoomed,
+		setRect:  win32SetWindowPosRect,
+		postMsg:  win32PostMessage,
+	}
+}
+
+func win32GetWindowRect(hwnd uintptr) (winRect, bool) {
+	var rc winRect
+	r1, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	return rc, r1 != 0
+}
+
+func win32IsZoomed(hwnd uintptr) bool {
+	r1, _, _ := procIsZoomed.Call(hwnd)
+	return r1 != 0
+}
+
+func win32SetWindowPosRect(hwnd uintptr, rc winRect) {
+	procSetWindowPos.Call(
+		hwnd,
+		0,
+		uintptr(int(rc.Left)),
+		uintptr(int(rc.Top)),
+		uintptr(int(rc.Right-rc.Left)),
+		uintptr(int(rc.Bottom-rc.Top)),
+		uintptr(swpNoZOrder|swpNoActivate|swpFrameChanged),
+	)
+}
+
+func win32PostMessage(hwnd uintptr, msg uint32) {
+	procPostMessageW.Call(hwnd, uintptr(msg), 0, 0)
+}
+
+func ptrFromLParam[T any](lParam uintptr) *T {
+	return *(**T)(unsafe.Pointer(&lParam))
+}
+
+func (t *fullscreenPlacementTracker) intercept(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
+	switch msg {
+	case wmStyleChanging:
+		if int32(wParam) != gwlStyle || lParam == 0 {
+			return 0, false
+		}
+		ss := ptrFromLParam[winStyleStruct](lParam)
+		enteringFullscreen := (ss.StyleOld&wsPopup) == 0 && (ss.StyleNew&wsPopup) != 0
+		leavingFullscreen := (ss.StyleOld&wsPopup) != 0 && (ss.StyleNew&wsPopup) == 0
+
+		if enteringFullscreen {
+			if (ss.StyleOld&(wsMaximize|wsMinimize)) != 0 || t.isZoomed(hwnd) {
+				t.mu.Lock()
+				delete(t.states, hwnd)
+				t.mu.Unlock()
+				return 0, false
+			}
+			if rc, ok := t.getRect(hwnd); ok && rc.Right > rc.Left && rc.Bottom > rc.Top {
+				t.mu.Lock()
+				t.states[hwnd] = &fullscreenWindowState{rect: rc}
+				t.mu.Unlock()
+			}
+		} else if leavingFullscreen {
+			t.mu.Lock()
+			state, ok := t.states[hwnd]
+			if ok {
+				state.restoring = true
+			}
+			t.mu.Unlock()
+			if ok {
+				t.postMsg(hwnd, wmEndFullscreenRestore)
+			}
+		}
+
+	case wmWindowPosChanging:
+		if lParam == 0 {
+			return 0, false
+		}
+		t.mu.Lock()
+		state, ok := t.states[hwnd]
+		restoring := ok && state.restoring
+		var target winRect
+		if restoring {
+			target = state.rect
+		}
+		t.mu.Unlock()
+
+		if restoring {
+			wp := ptrFromLParam[winWindowPos](lParam)
+			if wp.HWND == hwnd {
+				wp.X = target.Left
+				wp.Y = target.Top
+				wp.CX = target.Right - target.Left
+				wp.CY = target.Bottom - target.Top
+				wp.Flags &^= swpNoMove | swpNoSize
+			}
+		}
+
+	case wmEndFullscreenRestore:
+		t.mu.Lock()
+		state, ok := t.states[hwnd]
+		var target winRect
+		shouldApply := ok && state.restoring
+		if shouldApply {
+			target = state.rect
+			delete(t.states, hwnd)
+		}
+		t.mu.Unlock()
+
+		if shouldApply {
+			if cur, rectOK := t.getRect(hwnd); !rectOK || cur != target {
+				t.setRect(hwnd, target)
+			}
+		}
+		return 0, true
+
+	case wmNcDestroy:
+		t.mu.Lock()
+		delete(t.states, hwnd)
+		t.mu.Unlock()
+	}
+
+	return 0, false
+}
+
+func platformWindowsOptions() application.WindowsOptions {
+	tracker := newFullscreenPlacementTracker()
+	return application.WindowsOptions{
+		WndProcInterceptor: tracker.intercept,
+	}
+}
 
 func hideCmdWindow(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {

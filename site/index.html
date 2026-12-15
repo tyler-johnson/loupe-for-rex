@@ -450,11 +450,11 @@
               </div>
               <span class="bento-pill">Live Rex Sync</span>
             </div>
-            <h3>Live Rex Session &amp; Remote Host Sync</h3>
+            <h3>Live Rex Sync, First-Class Pins &amp; Open in Rex</h3>
             <p>
-              Automatically tracks every active local and remote Rex session via <code>rex hosts</code>,
-              deduplicates shared working directories across panes, streams instant updates with
-              <code>rex events</code>, and lets you hide noisy hosts in one click.
+              Automatically tracks every active local and remote Rex workspace via <code>rex hosts</code>,
+              merges shared folders cleanly (with an optional Group by Session mode), lets you pin any folder so it
+              stays even after sessions close, and right-click any folder → <strong>Open in Rex</strong> to spin up a new pane or session in that directory.
             </p>
             <div class="mini-rex-panel" aria-hidden="true">
               <div class="mini-rex-row">
@@ -489,24 +489,25 @@
               </div>
               <span class="bento-pill">Zero Auto-Submit</span>
             </div>
-            <h3>Send Context Back to Rex</h3>
+            <h3>Send Context Back to Any Rex Session</h3>
             <p>
-              Right-click any file or folder to inject its path straight into the focused Rex terminal
-              block — <em>without</em> pressing Enter, so you stay in control of the prompt.
+              Right-click any file, folder, or tab → <strong>Send to Rex</strong> to pick from your open sessions
+              (with your active bottom-right target highlighted) and inject paths in your preferred format — <em>without</em> pressing Enter.
+              Or use <strong>Copy Path</strong> for <code>@relative/path</code>, <code>relative/path</code>, or absolute paths.
             </p>
             <div class="mini-context-menu" aria-hidden="true">
-              <div class="ctx-header">Send to Rex · claude-code</div>
+              <div class="ctx-header">Send to Rex · Open Sessions</div>
               <div class="ctx-item ctx-active">
-                <span>Insert <code>@relative/path</code></span>
-                <span class="ctx-key">@</span>
+                <span>api-service · claude-code</span>
+                <span class="ctx-key">✓</span>
               </div>
               <div class="ctx-item">
-                <span>Insert <code>relative/path</code></span>
-                <span class="ctx-key">rel</span>
+                <span>frontend-ui · codex</span>
+                <span class="ctx-key">local</span>
               </div>
               <div class="ctx-item">
-                <span>Insert <code>absolute/path</code></span>
-                <span class="ctx-key">abs</span>
+                <span>gpu-train · zsh</span>
+                <span class="ctx-key">remote</span>
               </div>
             </div>
           </article>
@@ -525,9 +526,9 @@
               </div>
               <h3>Open Files Straight from AI Agents — Local &amp; Remote</h3>
               <p>
-                Loupe registers the <code>loupe://</code> URL scheme and runs as a single instance.
-                Your AI agent or shell opens <code>loupe://</code> deep links directly via the OS handler — or prints clickable links from <strong>any local or remote Rex pane</strong>
-                with zero remote software installed. Loupe resolves <code>$REX_BLOCK</code>, opens the tab, and jumps straight to the line.
+                Loupe registers the <code>loupe://</code> URL scheme and pairs it with a built-in HTTPS link redirector
+                and automatic Rex client routing. Your AI agent or shell opens files directly via the OS handler — or prints clickable links from <strong>any local or remote Rex pane</strong>
+                with zero remote software installed. Loupe resolves <code>$REX_BLOCK</code>, routes to the active Rex client, opens the tab, and jumps straight to the line.
               </p>
             </div>
             <div class="bento-agent-code">
@@ -551,8 +552,8 @@
               </div>
               <div class="agent-chips">
                 <span class="chip">Single-instance focus</span>
-                <span class="chip">Auto-infers remote host &amp; CWD</span>
-                <span class="chip">Clickable <code>loupe://</code> terminal links</span>
+                <span class="chip">Auto-routes to active Rex client</span>
+                <span class="chip">HTTPS redirector &amp; <code>loupe://</code> links</span>
               </div>
             </div>
           </article>
@@ -587,7 +588,7 @@
               </div>
               <div class="viewer-chip">
                 <strong>Images</strong>
-                <span>Smooth zoom controls &amp; transparency checkerboard toggle</span>
+                <span>Magnifier zoom, <code>Ctrl</code>+click zoom out, <code>Space</code>+drag pan &amp; checkerboard grid</span>
               </div>
               <div class="viewer-chip">
                 <strong>Video &amp; Audio</strong>
@@ -735,7 +736,7 @@
             <figcaption class="gallery-caption">
               <div>
                 <strong>Remote Rex Host Explorer &amp; Send to Rex</strong>
-                <span>Browse remote SSH machines managed by Rex and insert <code>@relative/path</code> back into the prompt.</span>
+                <span>Browse remote SSH machines managed by Rex, open panes in any folder, and send file references straight to any session.</span>
               </div>
               <span class="os-badge os-badge-win">Windows</span>
             </figcaption>
@@ -840,6 +841,7 @@ open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"
               <span><code>block</code> <code>$REX_BLOCK</code> CWD &amp; host</span>
               <span><code>session</code> <code>$REX_SESSION</code></span>
               <span><code>host</code> explicit remote host</span>
+              <span><code>client</code> target Rex device</span>
               <span><code>mode</code> preview | split | source</span>
               <span><code>line</code> 1-based line jump</span>
             </div>

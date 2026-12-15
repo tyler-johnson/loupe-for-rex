@@ -33,6 +33,7 @@ type AppSettings struct {
 	UIScale             int      `json:"uiScale"` // 92 (Small) | 100 (Medium) | 110 (Large)
 	ShowHiddenByDefault bool     `json:"showHiddenByDefault"`
 	HideDotfiles        bool     `json:"hideDotfiles"`
+	GroupBySession      bool     `json:"groupBySession"`
 	ExcludedFiles       []string `json:"excludedFiles"`
 
 	// Viewers & Preview
@@ -77,6 +78,7 @@ func defaultAppSettings() AppSettings {
 		UIScale:                   100,
 		ShowHiddenByDefault:       false,
 		HideDotfiles:              false,
+		GroupBySession:            false,
 		ExcludedFiles:             defaultExcludedFiles(),
 		MarkdownFontSize:          15,
 		DefaultMarkdownView:       "preview",

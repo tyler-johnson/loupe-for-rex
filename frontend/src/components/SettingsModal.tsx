@@ -634,6 +634,13 @@ export function SettingsModal({
                   description="Hide files and folders starting with a dot (e.g. .env, .github, .gitignore) from the file tree and Quick Open, independent of .gitignore."
                 />
 
+                <Toggle
+                  checked={settings.groupBySession}
+                  onChange={(v) => onUpdate({ groupBySession: v })}
+                  label="Group Folders by Rex Session"
+                  description="Show separate folder trees under each Rex session header instead of merging duplicate workspaces."
+                />
+
                 {/* Excluded System Files */}
                 <div className="py-3 space-y-2.5">
                   <div className="space-y-0.5">

@@ -126,6 +126,10 @@ func fileManagerLabel() string {
 	return "Reveal in Finder"
 }
 
+func platformWindowsOptions() application.WindowsOptions {
+	return application.WindowsOptions{}
+}
+
 func configurePlatformMenu(app *application.App) {
 	menu := app.Menu.New()
 	menu.AddRole(application.AppMenu)

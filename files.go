@@ -103,8 +103,9 @@ type AppCommandEvent struct {
 // ExpandedDirEntry records an expanded directory in the Explorer sidebar so
 // Loupe can restore and reload open folders across restarts.
 type ExpandedDirEntry struct {
-	Host string `json:"host"`
-	Path string `json:"path"`
+	Scope string `json:"scope,omitempty"`
+	Host  string `json:"host"`
+	Path  string `json:"path"`
 }
 
 // ExplorerTreeState holds persisted Explorer sidebar expansion state.
@@ -1729,6 +1730,7 @@ func sanitizeExplorerTreeState(st ExplorerTreeState) ExplorerTreeState {
 	dirs := make([]ExpandedDirEntry, 0, len(st.ExpandedDirs))
 	seenDirs := make(map[string]struct{}, len(st.ExpandedDirs))
 	for _, entry := range st.ExpandedDirs {
+		scope := strings.TrimSpace(entry.Scope)
 		host := strings.TrimSpace(entry.Host)
 		rawPath := strings.TrimSpace(entry.Path)
 		if rawPath == "" {
@@ -1746,12 +1748,12 @@ func sanitizeExplorerTreeState(st ExplorerTreeState) ExplorerTreeState {
 				normPath = strings.ToLower(normPath)
 			}
 		}
-		dedupeKey := host + "::" + normPath
+		dedupeKey := scope + "@@" + host + "::" + normPath
 		if _, dup := seenDirs[dedupeKey]; dup {
 			continue
 		}
 		seenDirs[dedupeKey] = struct{}{}
-		dirs = append(dirs, ExpandedDirEntry{Host: host, Path: rawPath})
+		dirs = append(dirs, ExpandedDirEntry{Scope: scope, Host: host, Path: rawPath})
 		if len(dirs) >= maxPersistedExpandedDirs {
 			break
 		}

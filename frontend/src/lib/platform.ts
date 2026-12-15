@@ -27,6 +27,17 @@ export function scopedPathKey(host: string, p: string, osName: string): string {
   return `${host}::${isRemoteWin ? cleaned.toLowerCase() : cleaned}`;
 }
 
+export const PINNED_TREE_SCOPE = "pinned";
+
+export function sessionTreeScope(host: string, sessionId: string): string {
+  return `session:${host}::${sessionId}`;
+}
+
+export function treeNodeKey(scope: string, host: string, dirPath: string, osName: string): string {
+  const pathKey = scopedPathKey(host, dirPath, osName);
+  return scope ? `${scope}@@${pathKey}` : pathKey;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;

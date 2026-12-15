@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -13,13 +13,19 @@ import {
 } from "lucide-react";
 import type { FileEntry, ManualRoot, RexSession } from "../../bindings/loupe-for-rex/models";
 import { FileIcon } from "../lib/fileIcons";
-import { modKeyLabel, scopedPathKey } from "../lib/platform";
+import {
+  modKeyLabel,
+  PINNED_TREE_SCOPE,
+  scopedPathKey,
+  sessionTreeScope,
+  treeNodeKey,
+} from "../lib/platform";
 
 interface SidebarProps {
   width: number;
   position: "left" | "right";
   pinnedCollapsed: boolean;
-  pinnedHeight: number;
+  groupBySession: boolean;
   osName: string;
   rexConnecting: boolean;
   rexConnected: boolean;
@@ -33,8 +39,8 @@ interface SidebarProps {
   collapsedSessions: Record<string, boolean>;
   treeStateLoaded: boolean;
   hasSavedTreeState: boolean;
-  onToggleDir: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
-  onAutoExpandRoot: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
+  onToggleDir: (scope: string, host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
+  onAutoExpandRoot: (scope: string, host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
   onToggleSession: (sessionKey: string) => void;
   onSelectFile: (host: string, filePath: string, rootPath: string, persistent?: boolean) => void;
   onContextMenu: (
@@ -53,12 +59,25 @@ interface SidebarProps {
   onRemoveManualRoot: (path: string) => void;
   onOpenQuickOpen: () => void;
   onTogglePinnedCollapsed: () => void;
-  onCommitPinnedHeight: (height: number) => void;
+}
+
+interface UnifiedExplorerRoot {
+  key: string;
+  host: string;
+  path: string;
+  name: string;
+  rootId: string;
+  sessionId: string;
+  blockId: string;
+  sessionLabels: string[];
+  isPinned: boolean;
 }
 
 interface TreeNodesProps {
+  scope: string;
   host: string;
   sessionId: string;
+  contextSessionId?: string;
   blockId: string;
   dirPath: string;
   rootPath: string;
@@ -67,7 +86,7 @@ interface TreeNodesProps {
   activeTabId: string | null;
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
-  onToggleDir: (host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
+  onToggleDir: (scope: string, host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
   onSelectFile: (host: string, filePath: string, rootPath: string, persistent?: boolean) => void;
   onContextMenu: (
     e: React.MouseEvent,
@@ -80,8 +99,10 @@ interface TreeNodesProps {
 }
 
 function TreeNodes({
+  scope,
   host,
   sessionId,
+  contextSessionId,
   blockId,
   dirPath,
   rootPath,
@@ -96,6 +117,7 @@ function TreeNodes({
 }: TreeNodesProps) {
   const dirKey = scopedPathKey(host, dirPath, osName);
   const entries = dirCache[dirKey];
+  const menuSessionId = contextSessionId !== undefined ? contextSessionId : sessionId;
 
   if (!entries) {
     return (
@@ -122,12 +144,13 @@ function TreeNodes({
   return (
     <div>
       {entries.map((entry) => {
-        const entryKey = scopedPathKey(host, entry.path, osName);
-        const isExpanded = !!expandedDirs[entryKey];
-        const isActive = !entry.isDir && activeTabId === entryKey;
+        const entryPathKey = scopedPathKey(host, entry.path, osName);
+        const entryExpandKey = treeNodeKey(scope, host, entry.path, osName);
+        const isExpanded = !!expandedDirs[entryExpandKey];
+        const isActive = !entry.isDir && activeTabId === entryPathKey;
 
         return (
-          <div key={entryKey}>
+          <div key={entryExpandKey}>
             <div
               role="button"
               tabIndex={0}
@@ -135,7 +158,7 @@ function TreeNodes({
               data-entry-path={entry.path}
               onClick={() => {
                 if (entry.isDir) {
-                  onToggleDir(host, entry.path, sessionId, blockId);
+                  onToggleDir(scope, host, entry.path, sessionId, blockId);
                 } else {
                   onSelectFile(host, entry.path, rootPath, false);
                 }
@@ -148,11 +171,11 @@ function TreeNodes({
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  if (entry.isDir) onToggleDir(host, entry.path, sessionId, blockId);
+                  if (entry.isDir) onToggleDir(scope, host, entry.path, sessionId, blockId);
                   else onSelectFile(host, entry.path, rootPath, e.key === "Enter");
                 }
               }}
-              onContextMenu={(e) => onContextMenu(e, entry, rootPath, host, sessionId, blockId)}
+              onContextMenu={(e) => onContextMenu(e, entry, rootPath, host, menuSessionId, blockId)}
               style={{ paddingLeft: `${depth * 12 + 14}px` }}
               title={host ? `[${host}] ${entry.path}` : entry.path}
               className={`group flex items-center gap-1.5 h-[25px] pr-2.5 text-[13.5px] cursor-pointer select-none transition-colors ${
@@ -196,8 +219,10 @@ function TreeNodes({
 
             {entry.isDir && isExpanded && (
               <TreeNodes
+                scope={scope}
                 host={host}
                 sessionId={sessionId}
+                contextSessionId={contextSessionId}
                 blockId={blockId}
                 dirPath={entry.path}
                 rootPath={rootPath}
@@ -222,7 +247,7 @@ export function Sidebar({
   width,
   position,
   pinnedCollapsed,
-  pinnedHeight: persistedPinnedHeight,
+  groupBySession,
   osName,
   rexConnecting,
   rexConnected,
@@ -249,40 +274,113 @@ export function Sidebar({
   onRemoveManualRoot,
   onOpenQuickOpen,
   onTogglePinnedCollapsed,
-  onCommitPinnedHeight,
 }: SidebarProps) {
-  const [pinnedHeight, setPinnedHeight] = useState(persistedPinnedHeight);
-  const [resizingPinned, setResizingPinned] = useState(false);
-
-  const asideRef = useRef<HTMLElement | null>(null);
   const autoExpandedOnceRef = useRef(false);
-  const latestPinnedHeightRef = useRef(pinnedHeight);
-  latestPinnedHeightRef.current = pinnedHeight;
 
-  useEffect(() => {
-    setPinnedHeight(persistedPinnedHeight);
-  }, [persistedPinnedHeight]);
+  const pinnedPathKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of manualRoots) {
+      set.add(scopedPathKey("", m.path, osName));
+    }
+    return set;
+  }, [manualRoots, osName]);
+
+  // Unified flat list for default mode (groupBySession === false):
+  // pinned folders first (deduplicated with any matching active Rex folder),
+  // followed by remaining deduplicated active Rex folders.
+  const unifiedRoots = useMemo<UnifiedExplorerRoot[]>(() => {
+    const byKey = new Map<string, UnifiedExplorerRoot>();
+    const list: UnifiedExplorerRoot[] = [];
+
+    for (const m of manualRoots) {
+      const key = scopedPathKey("", m.path, osName);
+      if (byKey.has(key)) continue;
+      const entry: UnifiedExplorerRoot = {
+        key,
+        host: "",
+        path: m.path,
+        name: m.name,
+        rootId: m.rootId,
+        sessionId: "",
+        blockId: "",
+        sessionLabels: [],
+        isPinned: true,
+      };
+      byKey.set(key, entry);
+      list.push(entry);
+    }
+
+    for (const s of sessions) {
+      const sessionHost = s.host || "";
+      const sessionLabel = s.label || s.sessionId.slice(0, 12);
+      for (const r of s.roots ?? []) {
+        const rootHost = r.host || sessionHost;
+        const key = scopedPathKey(rootHost, r.path, osName);
+        const existing = byKey.get(key);
+        if (existing) {
+          if (!existing.sessionId) {
+            existing.sessionId = r.sessionId || s.sessionId;
+          }
+          if (!existing.blockId) {
+            existing.blockId = r.blockId || r.blockIds?.[0] || "";
+          }
+          if (sessionLabel && !existing.sessionLabels.includes(sessionLabel)) {
+            existing.sessionLabels.push(sessionLabel);
+          }
+          continue;
+        }
+        const merged: UnifiedExplorerRoot = {
+          key,
+          host: rootHost,
+          path: r.path,
+          name: r.name,
+          rootId: r.rootId,
+          sessionId: r.sessionId || s.sessionId,
+          blockId: r.blockId || r.blockIds?.[0] || "",
+          sessionLabels: sessionLabel ? [sessionLabel] : [],
+          isPinned: false,
+        };
+        byKey.set(key, merged);
+        list.push(merged);
+      }
+    }
+    return list;
+  }, [manualRoots, sessions, osName]);
 
   useEffect(() => {
     if (!treeStateLoaded || hasSavedTreeState || autoExpandedOnceRef.current) {
       return;
     }
-    const allRoots: { host: string; path: string; sessionId?: string; blockId?: string }[] = [];
-    for (const s of sessions) {
-      const sessionHost = s.host || "";
-      if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
-      for (const r of s.roots ?? []) {
-        allRoots.push({
-          host: r.host || sessionHost,
-          path: r.path,
-          sessionId: r.sessionId || s.sessionId,
-          blockId: r.blockId || r.blockIds?.[0] || "",
-        });
+    const allRoots: { scope: string; host: string; path: string; sessionId?: string; blockId?: string }[] = [];
+    if (groupBySession) {
+      if (!pinnedCollapsed) {
+        for (const m of manualRoots) {
+          allRoots.push({ scope: PINNED_TREE_SCOPE, host: "", path: m.path });
+        }
       }
-    }
-    if (allRoots.length === 0) {
-      for (const m of manualRoots) {
-        allRoots.push({ host: "", path: m.path });
+      for (const s of sessions) {
+        const sessionHost = s.host || "";
+        if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
+        const scope = sessionTreeScope(sessionHost, s.sessionId);
+        for (const r of s.roots ?? []) {
+          allRoots.push({
+            scope,
+            host: r.host || sessionHost,
+            path: r.path,
+            sessionId: r.sessionId || s.sessionId,
+            blockId: r.blockId || r.blockIds?.[0] || "",
+          });
+        }
+      }
+    } else {
+      for (const r of unifiedRoots) {
+        allRoots.push({
+          scope: "",
+          host: r.host,
+          path: r.path,
+          sessionId: r.sessionId,
+          blockId: r.blockId,
+        });
       }
     }
     const anyExpanded = Object.values(expandedDirs).some(Boolean);
@@ -293,35 +391,10 @@ export function Sidebar({
     if (allRoots.length > 0) {
       autoExpandedOnceRef.current = true;
       const first = allRoots[0];
-      onAutoExpandRoot(first.host, first.path, first.sessionId, first.blockId);
+      onAutoExpandRoot(first.scope, first.host, first.path, first.sessionId, first.blockId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [treeStateLoaded, hasSavedTreeState, sessions.length, manualRoots.length]);
-
-  // Vertical drag resize for Pinned Folders pane (commits to persisted settings on mouseup).
-  useEffect(() => {
-    if (!resizingPinned) return;
-    const onMove = (e: MouseEvent) => {
-      const rect = asideRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const headerHeight = 36;
-      const fromBottom = rect.bottom - e.clientY - headerHeight;
-      const maxHeight = Math.max(120, Math.floor(rect.height * 0.68));
-      const clamped = Math.round(Math.max(72, Math.min(maxHeight, fromBottom)));
-      latestPinnedHeightRef.current = clamped;
-      setPinnedHeight(clamped);
-    };
-    const onUp = () => {
-      setResizingPinned(false);
-      onCommitPinnedHeight(latestPinnedHeightRef.current);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [resizingPinned, onCommitPinnedHeight]);
+  }, [treeStateLoaded, hasSavedTreeState, groupBySession, sessions.length, unifiedRoots.length, manualRoots.length]);
 
   const toggleSession = (sessionKey: string) => {
     onToggleSession(sessionKey);
@@ -343,30 +416,46 @@ export function Sidebar({
 
   // Enable "Collapse Folders" only when at least one currently visible root is expanded.
   let hasExpandedDirs = false;
-  for (const s of sessions) {
-    const sessionHost = s.host || "";
-    if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
-    for (const r of s.roots ?? []) {
-      const rootKey = scopedPathKey(r.host || sessionHost, r.path, osName);
-      if (expandedDirs[rootKey]) {
-        hasExpandedDirs = true;
-        break;
+  if (groupBySession) {
+    if (!pinnedCollapsed) {
+      for (const m of manualRoots) {
+        if (expandedDirs[treeNodeKey(PINNED_TREE_SCOPE, "", m.path, osName)]) {
+          hasExpandedDirs = true;
+          break;
+        }
       }
     }
-    if (hasExpandedDirs) break;
-  }
-  if (!hasExpandedDirs && !pinnedCollapsed) {
-    for (const m of manualRoots) {
-      if (expandedDirs[scopedPathKey("", m.path, osName)]) {
+    if (!hasExpandedDirs) {
+      for (const s of sessions) {
+        const sessionHost = s.host || "";
+        if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
+        const scope = sessionTreeScope(sessionHost, s.sessionId);
+        for (const r of s.roots ?? []) {
+          const rootKey = treeNodeKey(scope, r.host || sessionHost, r.path, osName);
+          if (expandedDirs[rootKey]) {
+            hasExpandedDirs = true;
+            break;
+          }
+        }
+        if (hasExpandedDirs) break;
+      }
+    }
+  } else {
+    for (const r of unifiedRoots) {
+      const rootKey = treeNodeKey("", r.host, r.path, osName);
+      if (expandedDirs[rootKey]) {
         hasExpandedDirs = true;
         break;
       }
     }
   }
 
+  const hasAnyContent = groupBySession
+    ? sessions.length > 0 || manualRoots.length > 0
+    : unifiedRoots.length > 0 || sessions.length > 0;
+
   return (
     <aside
-      ref={asideRef}
       data-position={position}
       style={{ width: `${width}px` }}
       className="h-full shrink-0 bg-[var(--bg-surface)] rounded-lg border border-[var(--border-card)] flex flex-col select-none overflow-hidden"
@@ -403,7 +492,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onAddManualFolder}
-            title="Open local folder"
+            title="Pin local folder"
             className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             <FolderPlus className="w-4 h-4" />
@@ -433,96 +522,65 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Upper scrollable section: Rex Sessions */}
+      {/* Main scrollable Explorer tree */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 space-y-2.5">
-        {sessions.length > 0 ? (
-          sessions.map((session) => {
-            const sessionHost = session.host || "";
-            const sessionKey = `${sessionHost}::${session.sessionId}`;
-            const isSessionCollapsed = !!collapsedSessions[sessionKey];
-            const roots = session.roots ?? [];
-
-            return (
-              <div key={sessionKey} className="space-y-0.5">
-                <div className="group flex items-center justify-between px-2.5 py-1.5 hover:bg-[var(--bg-hover)] transition-colors">
-                  <button
-                    type="button"
-                    onClick={() => toggleSession(sessionKey)}
-                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    {isSessionCollapsed ? (
-                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    )}
-                    <span className="text-xs font-medium text-[var(--text-secondary)] truncate">
-                      {session.label || session.sessionId.slice(0, 12)}
-                    </span>
-                    {sessionHost && (
-                      <span
-                        title={`Remote host: ${sessionHost}`}
-                        className="text-[10.5px] font-mono leading-[1.3] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
-                      >
-                        {sessionHost}
+        {hasAnyContent ? (
+          groupBySession ? (
+            <>
+              {manualRoots.length > 0 && (
+                <div className="space-y-0.5">
+                  <div className="group flex items-center justify-between px-2.5 py-1.5 hover:bg-[var(--bg-hover)] transition-colors">
+                    <button
+                      type="button"
+                      onClick={onTogglePinnedCollapsed}
+                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      {pinnedCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      )}
+                      <Pin className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span className="text-xs font-medium text-[var(--text-secondary)] truncate">
+                        Pinned Folders
                       </span>
-                    )}
-                  </button>
+                    </button>
 
-                  {sessionHost && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onHideRemoteHost(sessionHost);
-                        }}
-                        title={`Hide remote host "${sessionHost}" (re-enable in Settings)`}
-                        className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                      >
-                        <EyeOff className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onAddManualFolder();
+                      }}
+                      title="Pin local folder"
+                      className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
 
-                {!isSessionCollapsed && (
-                  <div>
-                    {roots.length === 0 ? (
-                      <div className="px-7 py-1 text-xs text-[var(--text-muted)] italic">
-                        {sessionHost ? "No working directory detected" : "No local working directory detected"}
-                      </div>
-                    ) : (
-                      roots.map((root) => {
-                        const rootHost = root.host || sessionHost;
-                        const rootSessionId = root.sessionId || session.sessionId;
-                        const rootBlockId = root.blockId || root.blockIds?.[0] || "";
-                        const rootKey = scopedPathKey(rootHost, root.path, osName);
+                  {!pinnedCollapsed && (
+                    <div>
+                      {manualRoots.map((root) => {
+                        const rootKey = treeNodeKey(PINNED_TREE_SCOPE, "", root.path, osName);
                         const isRootExpanded = !!expandedDirs[rootKey];
-
                         return (
-                          <div key={`${sessionKey}:${root.rootId}`}>
+                          <div key={root.rootId}>
                             <div
                               role="button"
                               tabIndex={0}
-                              onClick={() => onToggleDir(rootHost, root.path, rootSessionId, rootBlockId)}
+                              onClick={() => onToggleDir(PINNED_TREE_SCOPE, "", root.path)}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ") {
                                   e.preventDefault();
-                                  onToggleDir(rootHost, root.path, rootSessionId, rootBlockId);
+                                  onToggleDir(PINNED_TREE_SCOPE, "", root.path);
                                 }
                               }}
                               onContextMenu={(e) =>
-                                onContextMenu(
-                                  e,
-                                  makeRootEntry(root.path, root.name),
-                                  root.path,
-                                  rootHost,
-                                  rootSessionId,
-                                  rootBlockId
-                                )
+                                onContextMenu(e, makeRootEntry(root.path, root.name), root.path, "")
                               }
-                              title={rootHost ? `[${rootHost}] ${root.path}` : root.path}
-                              className="flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                              title={root.path}
+                              className="group flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 {isRootExpanded ? (
@@ -535,13 +593,25 @@ export function Sidebar({
                                   {root.name}
                                 </span>
                               </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemoveManualRoot(root.path);
+                                }}
+                                title="Unpin folder"
+                                className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
                             </div>
 
                             {isRootExpanded && (
                               <TreeNodes
-                                host={rootHost}
-                                sessionId={rootSessionId}
-                                blockId={rootBlockId}
+                                scope={PINNED_TREE_SCOPE}
+                                host=""
+                                sessionId=""
+                                blockId=""
                                 dirPath={root.path}
                                 rootPath={root.path}
                                 depth={1}
@@ -556,118 +626,189 @@ export function Sidebar({
                             )}
                           </div>
                         );
-                      })
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {sessions.map((session) => {
+                const sessionHost = session.host || "";
+                const sessionKey = `${sessionHost}::${session.sessionId}`;
+                const scope = sessionTreeScope(sessionHost, session.sessionId);
+                const isSessionCollapsed = !!collapsedSessions[sessionKey];
+                const roots = session.roots ?? [];
+
+                return (
+                  <div key={sessionKey} className="space-y-0.5">
+                    <div className="group flex items-center justify-between px-2.5 py-1.5 hover:bg-[var(--bg-hover)] transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => toggleSession(sessionKey)}
+                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        {isSessionCollapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        )}
+                        <span className="text-xs font-medium text-[var(--text-secondary)] truncate">
+                          {session.label || session.sessionId.slice(0, 12)}
+                        </span>
+                        {sessionHost && (
+                          <span
+                            title={`Remote host: ${sessionHost}`}
+                            className="text-[10.5px] font-mono leading-[1.3] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
+                          >
+                            {sessionHost}
+                          </span>
+                        )}
+                      </button>
+
+                      {sessionHost && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onHideRemoteHost(sessionHost);
+                            }}
+                            title={`Hide remote host "${sessionHost}" (re-enable in Settings)`}
+                            className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                          >
+                            <EyeOff className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!isSessionCollapsed && (
+                      <div>
+                        {roots.length === 0 ? (
+                          <div className="px-7 py-1 text-xs text-[var(--text-muted)] italic">
+                            {sessionHost ? "No working directory detected" : "No local working directory detected"}
+                          </div>
+                        ) : (
+                          roots.map((root) => {
+                            const rootHost = root.host || sessionHost;
+                            const rootSessionId = root.sessionId || session.sessionId;
+                            const rootBlockId = root.blockId || root.blockIds?.[0] || "";
+                            const rootKey = treeNodeKey(scope, rootHost, root.path, osName);
+                            const isRootExpanded = !!expandedDirs[rootKey];
+                            const isPinned = !rootHost && pinnedPathKeys.has(scopedPathKey("", root.path, osName));
+
+                            return (
+                              <div key={`${sessionKey}:${root.rootId}`}>
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => onToggleDir(scope, rootHost, root.path, rootSessionId, rootBlockId)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      onToggleDir(scope, rootHost, root.path, rootSessionId, rootBlockId);
+                                    }
+                                  }}
+                                  onContextMenu={(e) =>
+                                    onContextMenu(
+                                      e,
+                                      makeRootEntry(root.path, root.name),
+                                      root.path,
+                                      rootHost,
+                                      rootSessionId,
+                                      rootBlockId
+                                    )
+                                  }
+                                  title={rootHost ? `[${rootHost}] ${root.path}` : root.path}
+                                  className="flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {isRootExpanded ? (
+                                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                                    ) : (
+                                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                                    )}
+                                    <FileIcon name={root.name} isDir isOpen={isRootExpanded} />
+                                    <span className="text-[13.5px] font-medium text-[var(--text-heading)] truncate">
+                                      {root.name}
+                                    </span>
+                                  </div>
+                                  {isPinned && (
+                                    <Pin
+                                      aria-label="Pinned"
+                                      className="w-3 h-3 text-[var(--text-muted)] shrink-0"
+                                    />
+                                  )}
+                                </div>
+
+                                {isRootExpanded && (
+                                  <TreeNodes
+                                    scope={scope}
+                                    host={rootHost}
+                                    sessionId={rootSessionId}
+                                    blockId={rootBlockId}
+                                    dirPath={root.path}
+                                    rootPath={root.path}
+                                    depth={1}
+                                    osName={osName}
+                                    activeTabId={activeTabId}
+                                    dirCache={dirCache}
+                                    expandedDirs={expandedDirs}
+                                    onToggleDir={onToggleDir}
+                                    onSelectFile={onSelectFile}
+                                    onContextMenu={onContextMenu}
+                                  />
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-            );
-          })
-        ) : (
-          <div className="px-3.5 py-3 mx-2.5 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] space-y-1.5">
-            <div className="font-medium text-[var(--text-heading)]">
-              {rexConnected
-                ? "No active Rex sessions"
-                : isConnecting
-                  ? "Connecting to Rex..."
-                  : rexFound
-                    ? "Rex is not running"
-                    : "Rex CLI not detected"}
+                );
+              })}
+            </>
+          ) : unifiedRoots.length === 0 ? (
+            <div className="px-4 py-1 text-xs text-[var(--text-muted)] italic">
+              No working directory detected
             </div>
-            <p className="text-xs leading-relaxed">
-              {isConnecting
-                ? "Checking local Rex sessions..."
-                : "Open a terminal in Rex to track its workspace automatically, or add a local folder below."}
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* Vertical resize handle above Pinned Folders (active when expanded) */}
-      {!pinnedCollapsed && (
-        <div
-          onMouseDown={() => setResizingPinned(true)}
-          title="Drag to resize Pinned Folders"
-          className={`h-[4px] shrink-0 cursor-row-resize border-t border-[var(--border-subtle)] transition-colors ${
-            resizingPinned ? "bg-[var(--accent)]" : "hover:bg-[var(--accent)]/60"
-          }`}
-        />
-      )}
-
-      {/* Prevent iframes from swallowing mouse events while dragging vertical split */}
-      {resizingPinned && <div className="fixed inset-0 z-40 cursor-row-resize" />}
-
-      {/* Bottom-docked Pinned / Manual Folders section */}
-      <div
-        className={`shrink-0 flex flex-col bg-[var(--bg-surface)] ${
-          pinnedCollapsed ? "border-t border-[var(--border-subtle)]" : ""
-        }`}
-      >
-        <div className="h-9 px-2.5 flex items-center justify-between shrink-0">
-          <button
-            type="button"
-            onClick={onTogglePinnedCollapsed}
-            className="flex items-center gap-2 text-left hover:text-[var(--text-heading)] cursor-pointer flex-1 min-w-0 h-full"
-          >
-            {pinnedCollapsed ? (
-              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            )}
-            <Pin className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            <span className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)] truncate">
-              Pinned Folders
-            </span>
-            {manualRoots.length > 0 && (
-              <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                {manualRoots.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onAddManualFolder}
-            title="Add folder"
-            className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-          >
-            <FolderPlus className="w-4 h-4" />
-          </button>
-        </div>
-
-        {!pinnedCollapsed && (
-          <div
-            style={{ height: `${pinnedHeight}px` }}
-            className="overflow-y-auto overflow-x-hidden pb-2"
-          >
-            {manualRoots.length === 0 ? (
-              <button
-                type="button"
-                onClick={onAddManualFolder}
-                className="mx-3 mt-1 px-3 py-2 w-[calc(100%-24px)] rounded border border-dashed border-[var(--border-strong)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-center"
-              >
-                + Open Local Folder
-              </button>
-            ) : (
-              manualRoots.map((root) => {
-                const rootKey = scopedPathKey("", root.path, osName);
+          ) : (
+            <div className="space-y-0.5">
+              {unifiedRoots.map((root) => {
+                const rootKey = treeNodeKey("", root.host, root.path, osName);
                 const isRootExpanded = !!expandedDirs[rootKey];
+                const contextSessionId = root.sessionLabels.length === 1 ? root.sessionId : "";
+                const baseTitle = root.host ? `[${root.host}] ${root.path}` : root.path;
+                const fullTitle =
+                  root.sessionLabels.length > 1
+                    ? `${baseTitle}\nRex sessions: ${root.sessionLabels.join(", ")}`
+                    : baseTitle;
+
                 return (
-                  <div key={root.rootId}>
+                  <div key={root.key}>
                     <div
                       role="button"
                       tabIndex={0}
-                      onClick={() => onToggleDir("", root.path)}
+                      onClick={() => onToggleDir("", root.host, root.path, root.sessionId, root.blockId)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onToggleDir("", root.path);
+                          onToggleDir("", root.host, root.path, root.sessionId, root.blockId);
                         }
                       }}
                       onContextMenu={(e) =>
-                        onContextMenu(e, makeRootEntry(root.path, root.name), root.path, "")
+                        onContextMenu(
+                          e,
+                          makeRootEntry(root.path, root.name),
+                          root.path,
+                          root.host,
+                          contextSessionId,
+                          root.blockId
+                        )
                       }
-                      title={root.path}
-                      className="group flex items-center justify-between pl-4 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                      title={fullTitle}
+                      className="group flex items-center justify-between pl-2.5 pr-2.5 h-[27px] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {isRootExpanded ? (
@@ -679,25 +820,53 @@ export function Sidebar({
                         <span className="text-[13.5px] font-medium text-[var(--text-heading)] truncate">
                           {root.name}
                         </span>
+                        {root.host && (
+                          <span
+                            title={`Remote host: ${root.host}`}
+                            className="text-[10.5px] font-mono leading-[1.3] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
+                          >
+                            {root.host}
+                          </span>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveManualRoot(root.path);
-                        }}
-                        title="Remove pinned folder"
-                        className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {root.isPinned && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveManualRoot(root.path);
+                            }}
+                            title="Pinned folder (click to unpin)"
+                            className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] transition-colors cursor-pointer"
+                          >
+                            <Pin className="w-3 h-3" />
+                          </button>
+                        )}
+                        {root.host && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onHideRemoteHost(root.host);
+                            }}
+                            title={`Hide remote host "${root.host}" (re-enable in Settings)`}
+                            className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-heading)] opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                          >
+                            <EyeOff className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {isRootExpanded && (
                       <TreeNodes
-                        host=""
-                        sessionId=""
-                        blockId=""
+                        scope=""
+                        host={root.host}
+                        sessionId={root.sessionId}
+                        contextSessionId={contextSessionId}
+                        blockId={root.blockId}
                         dirPath={root.path}
                         rootPath={root.path}
                         depth={1}
@@ -712,8 +881,32 @@ export function Sidebar({
                     )}
                   </div>
                 );
-              })
-            )}
+              })}
+            </div>
+          )
+        ) : (
+          <div className="px-3.5 py-3 mx-2.5 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] space-y-2">
+            <div className="font-medium text-[var(--text-heading)]">
+              {rexConnected
+                ? "No active Rex sessions"
+                : isConnecting
+                  ? "Connecting to Rex..."
+                  : rexFound
+                    ? "Rex is not running"
+                    : "Rex CLI not detected"}
+            </div>
+            <p className="text-xs leading-relaxed">
+              {isConnecting
+                ? "Checking local Rex sessions..."
+                : "Open a terminal in Rex to track its workspace automatically, or pin a local folder."}
+            </p>
+            <button
+              type="button"
+              onClick={onAddManualFolder}
+              className="mt-1 px-3 py-1.5 w-full rounded border border-dashed border-[var(--border-strong)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-center"
+            >
+              + Open Local Folder
+            </button>
           </div>
         )}
       </div>

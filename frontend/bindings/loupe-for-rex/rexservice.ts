@@ -39,6 +39,14 @@ export function MatchesIsolatedTarget(blockID: string, sessionID: string): $Canc
     return $Call.ByID(1956934989, blockID, sessionID);
 }
 
+/**
+ * OpenInRex opens a new terminal pane in an existing Rex session (when sessionID is non-empty)
+ * or creates a new Rex session (when sessionID is empty) starting in cwd.
+ */
+export function OpenInRex(host: string, sessionID: string, cwd: string): $CancellablePromise<void> {
+    return $Call.ByID(1355199700, host, sessionID, cwd);
+}
+
 export function Refresh(): $CancellablePromise<$models.RexState> {
     return $Call.ByID(1412850533);
 }

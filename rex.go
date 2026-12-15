@@ -740,6 +740,140 @@ func (rs *RexService) SendToBlock(host string, sessionID string, blockID string,
 	return nil
 }
 
+// OpenInRex opens a new terminal pane in an existing Rex session (when sessionID is non-empty)
+// or creates a new Rex session (when sessionID is empty) starting in cwd.
+func (rs *RexService) OpenInRex(host string, sessionID string, cwd string) error {
+	host = strings.TrimSpace(host)
+	sessionID = strings.TrimSpace(sessionID)
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return errors.New("folder path is empty")
+	}
+	if host != "" && !rs.IsRemoteHostAllowed(host) {
+		return fmt.Errorf("remote host %q is disabled or unknown", host)
+	}
+
+	rs.mu.RLock()
+	isDemo := rs.demo != nil
+	rs.mu.RUnlock()
+	if isDemo {
+		return nil
+	}
+
+	rexBin := rs.GetRexBinary()
+	if rexBin == "" {
+		return errors.New("rex CLI not found")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	targetSessionID := sessionID
+	if sessionID != "" {
+		args := rexArgs(host, "split", "-s", sessionID, "--cwd", cwd)
+		_, stderrMsg, err := runRexCmdWithStderr(ctx, rexBin, args...)
+		if err != nil {
+			// Fallback to opening a new window/tab in the session if it has no active block to split.
+			fallbackArgs := rexArgs(host, "window", "new", "-s", sessionID, "--cwd", cwd)
+			_, fallbackStderr, fallbackErr := runRexCmdWithStderr(ctx, rexBin, fallbackArgs...)
+			if fallbackErr != nil {
+				msg := strings.TrimSpace(fallbackStderr)
+				if msg == "" {
+					msg = strings.TrimSpace(stderrMsg)
+				}
+				if msg != "" {
+					return fmt.Errorf("rex open pane failed: %s", msg)
+				}
+				return fmt.Errorf("rex open pane failed: %w", fallbackErr)
+			}
+		}
+	} else {
+		args := rexArgs(host, "new", "--cwd", cwd, "--json")
+		out, stderrMsg, err := runRexCmdWithStderr(ctx, rexBin, args...)
+		if err != nil {
+			msg := strings.TrimSpace(stderrMsg)
+			if msg != "" {
+				return fmt.Errorf("rex new session failed: %s", msg)
+			}
+			return fmt.Errorf("rex new session failed: %w", err)
+		}
+		targetSessionID = parseNewRexSessionID(out)
+	}
+
+	if targetSessionID != "" {
+		selectCtx, selectCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		rs.selectSessionInAppClient(selectCtx, rexBin, host, targetSessionID)
+		selectCancel()
+	}
+
+	go func() {
+		rs.Refresh()
+	}()
+	return nil
+}
+
+func parseNewRexSessionID(out []byte) string {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var payload struct {
+		SessionID string `json:"session_id"`
+		ID        string `json:"id"`
+		Session   *struct {
+			SessionID string `json:"session_id"`
+			ID        string `json:"id"`
+		} `json:"session"`
+	}
+	if json.Unmarshal(trimmed, &payload) == nil {
+		if payload.SessionID != "" {
+			return payload.SessionID
+		}
+		if payload.ID != "" {
+			return payload.ID
+		}
+		if payload.Session != nil {
+			if payload.Session.SessionID != "" {
+				return payload.Session.SessionID
+			}
+			if payload.Session.ID != "" {
+				return payload.Session.ID
+			}
+		}
+	}
+	firstLine := strings.TrimSpace(strings.Split(string(trimmed), "\n")[0])
+	if strings.HasPrefix(firstLine, "session:") {
+		return firstLine
+	}
+	return ""
+}
+
+func (rs *RexService) selectSessionInAppClient(ctx context.Context, rexBin string, host string, sessionID string) {
+	out, err := runRexCmd(ctx, rexBin, rexArgs(host, "client", "ls", "--json")...)
+	if err != nil {
+		return
+	}
+	var resp struct {
+		Clients []struct {
+			ClientID        string `json:"client_id"`
+			ConnectionState string `json:"connection_state"`
+			Info            struct {
+				Kind string `json:"kind"`
+			} `json:"info"`
+		} `json:"clients"`
+	}
+	if json.Unmarshal(out, &resp) != nil {
+		return
+	}
+	for _, c := range resp.Clients {
+		if c.ClientID == "" || c.Info.Kind != "app" || c.ConnectionState != "connected" {
+			continue
+		}
+		_, _ = runRexCmd(ctx, rexBin, rexArgs(host, "-C", c.ClientID, "do", "session.select", "session_id="+sessionID)...)
+		return
+	}
+}
+
 func (rs *RexService) scheduleRefresh(ctx context.Context) {
 	rs.refreshMu.Lock()
 	defer rs.refreshMu.Unlock()
