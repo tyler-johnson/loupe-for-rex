@@ -287,7 +287,7 @@ func loupeSessionHookScriptContentForOSWithOptions(goos string, useWebRedirect b
 				"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
 				"if ([string]::IsNullOrWhiteSpace($env:REX_BLOCK)) { exit 0 }",
 				"$b = $env:REX_BLOCK",
-				`$msg = "Loupe for Rex is active (Rex block $b). When opening a file on this desktop machine, prefer the direct OS handler: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source). When opening from a remote Rex host onto the user's client desktop, use: rex open ` + "`" + `"` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path>` + "`" + `". Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path> URLs (add &line=N, forward slashes, %20 for spaces; # fragment params stay local to the browser)."`,
+				`$msg = "Loupe for Rex is active (Rex block $b). When asked to open a file or after creating a visual artifact, use the OS handler: powershell -NoProfile -Command ` + "`" + `"Start-Process 'loupe://open?block=$b&path=<rel-path>'` + "`" + `" (optional &line=N&mode=preview|split|source; add &client=<device-or-platform> such as &client=macos to target a specific machine — otherwise Loupe automatically opens on whichever device owns this Rex block). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=$b&path=<rel-path> URLs (add &line=N, forward slashes, %20 for spaces; # fragment params stay local to the browser)."`,
 				"Write-Output $msg",
 			}, "\n") + "\n"
 		}
@@ -305,9 +305,9 @@ func loupeSessionHookScriptContentForOSWithOptions(goos string, useWebRedirect b
 			"# Managed by Loupe for Rex — reinstalling or updating overwrites this file.",
 			`[ -n "$REX_BLOCK" ] || exit 0`,
 			`if [ "$(uname -s)" = "Darwin" ]; then`,
-			`  printf 'Loupe for Rex is active (Rex block %s). When opening a file on this desktop machine, prefer the direct OS handler: open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source). When opening from a remote Rex host onto the client desktop, use: rex open "` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path>". Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path> URLs (add &line=N, forward slashes, %%20 for spaces; # fragment params stay local to the browser).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+			`  printf 'Loupe for Rex is active (Rex block %s). When asked to open a file or after creating a visual artifact, use the OS handler: open "loupe://open?block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source; add &client=<device-or-platform> such as &client=windows to target a specific machine — otherwise Loupe automatically opens on whichever device owns this Rex block). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path> URLs (add &line=N, forward slashes, %%20 for spaces; # fragment params stay local to the browser).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
 			`else`,
-			`  printf 'Loupe for Rex is active (Rex block %s). When opening a file on a local Linux desktop, prefer: xdg-open "loupe://open?block=%s&path=<rel-path>". When running on a remote/headless Rex host and opening on the user'\''s client desktop, use: rex open "` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path>" (optional &line=N&mode=preview|split|source). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path> URLs (add &line=N, forward slashes, %%20 for spaces; # fragment params stay local to the browser).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
+			`  printf 'Loupe for Rex is active (Rex block %s). On a local Linux desktop, prefer: xdg-open "loupe://open?block=%s&path=<rel-path>" (add &client=<device-or-platform> to target a specific machine). On a headless/remote Linux server without Loupe installed, use: rex open "` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path>" (add --client <device> to target a specific machine). Whenever you mention or list workspace files or line numbers in your replies, print clickable ` + loupeWebRedirectBaseURL + `#block=%s&path=<rel-path> URLs (add &line=N, forward slashes, %%20 for spaces; # fragment params stay local to the browser).\n' "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK" "$REX_BLOCK"`,
 			`fi`,
 		}, "\n") + "\n"
 	}
@@ -351,14 +351,16 @@ func skillMarkdownContentWithOptions(useWebRedirect bool) string {
 	}
 	webSection := strings.Join([]string{
 		"",
-		"## Cross-Machine Open (`rex open`) & Universal HTTPS Links",
+		"## Cross-Machine Routing & Universal HTTPS Links",
 		"",
-		"The user has enabled Loupe's static HTTPS link redirector (`" + loupeWebRedirectBaseURL + "`), which hands off `#` fragment parameters locally in the browser to `loupe://` without sending paths or block IDs over the network:",
+		"Loupe's static HTTPS link redirector (`" + loupeWebRedirectBaseURL + "`) is enabled. All parameters stay in the `#` fragment and are never sent over the network:",
 		"",
-		"- **Local desktop machine:** Still prefer opening files directly with the OS `loupe://` URL handler above (`open` / `Start-Process` / `xdg-open`) for an instant, native open without a browser tab.",
-		"- **Remote / cross-machine Rex host (e.g. headless Linux → client desktop):** Open on the user's client machine via `rex open`:",
+		"- **Automatic device routing (on desktop hosts with Loupe installed):** Keep using the OS `loupe://open?block=$REX_BLOCK&path=<rel-path>` handler. Loupe checks which Rex client currently owns `$REX_BLOCK`: if you are on this machine, it opens natively with no browser tab; if you switched to another device (e.g. your Mac), Loupe automatically forwards it via `rex open` to that device.",
+		"- **Open on a specific machine:** Add `&client=<label-or-platform>` (e.g. `&client=macos`, `&client=windows`, or `&client=MacBook-Pro`) to any `loupe://` URL when the user asks to open on a particular device (or configure it in instructions).",
+		"- **Headless / remote server (no local Loupe installed):** Open on the active Rex client (or a specific `--client`) via `rex open`:",
 		"  ```bash",
 		`  rex open "` + loupeWebRedirectBaseURL + `#block=$REX_BLOCK&path=<rel-path>"`,
+		`  rex open --client MacBook-Pro "` + loupeWebRedirectBaseURL + `#block=$REX_BLOCK&path=<rel-path>"`,
 		"  ```",
 		"- **Clickable links in replies (works in every terminal, even outside Rex):** Prefer printing HTTPS redirect links:",
 		"  ```text",
@@ -886,8 +888,8 @@ func buildAgentSnippetsInDirWithOptions(claudeDir string, useWebRedirect bool) A
 	var promptLines []string
 	if useWebRedirect {
 		promptLines = []string{
-			`When working inside Rex ($REX_BLOCK set) on a local desktop, prefer opening generated visual artifacts directly via the OS handler (` + "`open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on macOS, ` + "`powershell -NoProfile -Command \"Start-Process 'loupe://open?block=$REX_BLOCK&path=<path>'\"`" + ` on Windows, or ` + "`xdg-open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on Linux).`,
-			`When running on a remote/headless Rex host and opening a file on the user's client desktop, run ` + "`rex open \"" + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=<path>\"`" + `.`,
+			`When working inside Rex ($REX_BLOCK set), open generated visual artifacts via the OS ` + "`loupe://`" + ` handler (` + "`open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on macOS, ` + "`powershell -NoProfile -Command \"Start-Process 'loupe://open?block=$REX_BLOCK&path=<path>'\"`" + ` on Windows, or ` + "`xdg-open \"loupe://open?block=$REX_BLOCK&path=<path>\"`" + ` on Linux). Loupe opens natively on the local machine when you're at it and automatically routes via ` + "`rex open`" + ` if a remote Rex client owns ` + "`$REX_BLOCK`" + ` (add ` + "`&client=<device-or-platform>`" + ` to target a specific machine).`,
+			`On a headless/remote Rex host without Loupe installed, run ` + "`rex open \"" + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=<path>\"`" + ` (optionally with ` + "`--client <device>`" + `).`,
 			`When listing files or referencing code inline, print clickable ` + "`" + loupeWebRedirectBaseURL + "#block=$REX_BLOCK&path=<path>&line=N`" + ` URLs (forward slashes, ` + "`%20`" + ` for spaces; ` + "`#`" + ` fragment parameters stay local to the browser).`,
 		}
 	} else {
@@ -913,15 +915,15 @@ func buildAgentSnippetsInDirWithOptions(claudeDir string, useWebRedirect bool) A
 func loadSavedUseWebLinkRedirect() bool {
 	p := settingsFilePath()
 	if p == "" {
-		return false
+		return true
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return false
+		return true
 	}
 	loaded, err := unmarshalSettingsJSON(raw)
 	if err != nil {
-		return false
+		return true
 	}
 	return loaded.UseWebLinkRedirect
 }

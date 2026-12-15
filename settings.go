@@ -87,7 +87,7 @@ func defaultAppSettings() AppSettings {
 		DefaultRexPathFormat:      "at",
 		AppendTrailingSpaceOnSend: true,
 		HiddenRemoteHosts:         []string{},
-		UseWebLinkRedirect:        false,
+		UseWebLinkRedirect:        true,
 		CheckForUpdates:           true,
 	}
 }
@@ -310,6 +310,12 @@ func unmarshalSettingsJSON(raw []byte) (AppSettings, error) {
 	// while respecting an explicit false value.
 	if rawCheck, ok := rawMap["checkForUpdates"]; !ok || strings.TrimSpace(string(rawCheck)) == "null" {
 		merged.CheckForUpdates = true
+	}
+
+	// Default useWebLinkRedirect to true for existing settings.json files that predate the field,
+	// while respecting an explicit false value.
+	if rawRedirect, ok := rawMap["useWebLinkRedirect"]; !ok || strings.TrimSpace(string(rawRedirect)) == "null" {
+		merged.UseWebLinkRedirect = true
 	}
 
 	return sanitizeSettings(merged), nil

@@ -153,7 +153,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultRexPathFormat: "at",
   appendTrailingSpaceOnSend: true,
   hiddenRemoteHosts: [],
-  useWebLinkRedirect: false,
+  useWebLinkRedirect: true,
   checkForUpdates: true,
 };
 

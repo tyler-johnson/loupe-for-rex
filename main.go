@@ -32,13 +32,19 @@ func main() {
 	cliFlags := parseCLIFlags(os.Args[1:])
 
 	// Before launching Wails / SingleInstance:
-	// 1. Forward matching `loupe://` deep links to any running isolated `--session` window
+	// 1. If the HTTPS link redirector setting is enabled and a `loupe://` URL targets a
+	//    remote Rex client (explicit `&client=<device>` or `$REX_BLOCK`'s active owner),
+	//    hand off via `rex open --client <id> <https-redirect-url>` to that device.
+	// 2. Forward matching `loupe://` deep links to any running isolated `--session` window
 	//    so they route directly without touching main Loupe.
-	// 2. Forward to any running main Loupe instance over localhost IPC. On Windows this
+	// 3. Forward to any running main Loupe instance over localhost IPC. On Windows this
 	//    crosses the Session 0 -> Session 1 boundary (e.g. shells/agents spawned by the
 	//    rex-server Windows service reaching the desktop Loupe app), where Wails's
 	//    Win32 mutex + WM_COPYDATA single-instance check cannot cross sessions.
 	if !cliFlags.Demo && cliFlags.SessionFilter == "" {
+		if tryRouteCLIArgsToRemoteRexClient(os.Args[1:]) {
+			return
+		}
 		if tryForwardCLIArgsToIsolatedSession(os.Args[1:]) {
 			return
 		}
@@ -159,8 +165,13 @@ func main() {
 			return
 		}
 		if rawURL := event.Context().URL(); rawURL != "" {
-			if !isolatedSession && demoBackend == nil && tryForwardURLToIsolatedSession(rawURL) {
-				return
+			if !isolatedSession && demoBackend == nil {
+				if tryRouteURLToRemoteRexClient(rawURL, settingsService.GetSettings().UseWebLinkRedirect) {
+					return
+				}
+				if tryForwardURLToIsolatedSession(rawURL) {
+					return
+				}
 			}
 			deepLinkService.handleURL(rawURL, "", "", "")
 		}

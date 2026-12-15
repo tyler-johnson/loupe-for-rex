@@ -26,6 +26,8 @@ type OpenTargetRequest struct {
 	Line      int    `json:"line"`
 	BlockID   string `json:"blockId"`
 	SessionID string `json:"sessionId"`
+	Client    string `json:"client,omitempty"`
+	Routed    bool   `json:"routed,omitempty"`
 }
 
 func normalizeOpenMode(raw string) string {
@@ -224,6 +226,13 @@ func ParseLoupeURL(rawURL string) (OpenTargetRequest, error) {
 		line = splitLine
 	}
 
+	clientTarget := strings.TrimSpace(q.Get("client"))
+	if clientTarget == "" {
+		clientTarget = strings.TrimSpace(q.Get("device"))
+	}
+	routedRaw := strings.ToLower(strings.TrimSpace(q.Get("routed")))
+	routed := routedRaw == "1" || routedRaw == "true"
+
 	return OpenTargetRequest{
 		Host:      strings.TrimSpace(q.Get("host")),
 		Path:      rawPath,
@@ -231,6 +240,8 @@ func ParseLoupeURL(rawURL string) (OpenTargetRequest, error) {
 		Line:      line,
 		BlockID:   strings.TrimSpace(q.Get("block")),
 		SessionID: strings.TrimSpace(q.Get("session")),
+		Client:    clientTarget,
+		Routed:    routed,
 	}, nil
 }
 

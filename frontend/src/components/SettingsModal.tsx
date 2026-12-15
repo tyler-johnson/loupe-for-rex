@@ -919,8 +919,8 @@ export function SettingsModal({
                     <Toggle
                       checked={Boolean(settings.useWebLinkRedirect)}
                       onChange={(v) => onUpdate({ useWebLinkRedirect: v })}
-                      label="Use HTTPS Link Redirector (Cross-Machine & Universal Links)"
-                      description="Print clickable https://tyler-johnson.github.io/loupe-for-rex/open/#... links and use rex open from remote hosts (local opens still use the direct OS loupe:// handler). Parameters stay in the # fragment and are never sent to GitHub. Automatically updates installed skills and hooks."
+                      label="Cross-Machine & Universal HTTPS Links"
+                      description="Automatically route loupe:// opens to whichever Rex device owns the pane (or an explicit &client=<device>) via https://tyler-johnson.github.io/loupe-for-rex/open/#..., while keeping local opens direct with no browser tab. Parameters stay in the # fragment and are never sent to GitHub. Turn off for strictly local-only loupe:// opens."
                     />
                   </div>
 

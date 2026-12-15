@@ -3770,7 +3770,7 @@ func TestAgentIntegrationWebLinkRedirectSync(t *testing.T) {
 	agentSvc := newAgentIntegrationServiceWithHome(homeDir)
 	agentSvc.setSettings(settingsSvc)
 
-	// Default (UseWebLinkRedirect = false): installs local loupe:// skill & hook without GitHub Pages URL.
+	// Default (UseWebLinkRedirect = true): installs skill & hook with HTTPS redirector & cross-machine guidance.
 	st, err := agentSvc.InstallSkill("all")
 	if err != nil {
 		t.Fatalf("InstallSkill(all) failed: %v", err)
@@ -3786,24 +3786,37 @@ func TestAgentIntegrationWebLinkRedirectSync(t *testing.T) {
 		t.Fatalf("unexpected initial hook status: %+v", st)
 	}
 
-	rawSkill, err := os.ReadFile(st.AgentsSkillPath)
+	rawSkillWeb, err := os.ReadFile(st.AgentsSkillPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(rawSkill), loupeWebRedirectBaseURL) {
-		t.Fatal("default skill must not include web redirect URL when UseWebLinkRedirect is false")
+	if !strings.Contains(string(rawSkillWeb), loupeWebRedirectBaseURL) || !strings.Contains(string(rawSkillWeb), "&client=") {
+		t.Fatalf("expected default skill to include web redirect URL and &client= guidance, got:\n%s", string(rawSkillWeb))
 	}
 
-	// Enable UseWebLinkRedirect -> status reports outdated until SyncInstalled() updates files.
+	rawHookWeb, err := os.ReadFile(claudeHookScriptPath(homeDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawHookWeb), loupeWebRedirectBaseURL) || !strings.Contains(string(rawHookWeb), "&client=") {
+		t.Fatalf("expected default hook script to include web redirect URL and &client= guidance, got:\n%s", string(rawHookWeb))
+	}
+
+	snips := agentSvc.GetSnippets()
+	if !strings.Contains(snips.SkillMarkdown, loupeWebRedirectBaseURL) || !strings.Contains(snips.RexOpenExample, "rex open") {
+		t.Fatalf("expected default snippets to include web redirect URL and rex open example, got %+v", snips)
+	}
+
+	// Disable UseWebLinkRedirect -> status reports outdated until SyncInstalled() switches to local-only loupe://.
 	next := settingsSvc.GetSettings()
-	next.UseWebLinkRedirect = true
+	next.UseWebLinkRedirect = false
 	if _, err := settingsSvc.SaveSettings(next); err != nil {
 		t.Fatalf("SaveSettings failed: %v", err)
 	}
 
 	stAfterToggle := agentSvc.GetStatus()
 	if !stAfterToggle.AgentsSkillOutdated || !stAfterToggle.ClaudeSkillOutdated || !stAfterToggle.ClaudeHookOutdated {
-		t.Fatalf("expected installed skills & hook to be marked outdated after toggling UseWebLinkRedirect, got %+v", stAfterToggle)
+		t.Fatalf("expected installed skills & hook to be marked outdated after disabling UseWebLinkRedirect, got %+v", stAfterToggle)
 	}
 
 	stSynced, err := agentSvc.SyncInstalled()
@@ -3814,24 +3827,19 @@ func TestAgentIntegrationWebLinkRedirectSync(t *testing.T) {
 		t.Fatalf("expected SyncInstalled to bring all installed integrations up to date, got %+v", stSynced)
 	}
 
-	rawSkillWeb, err := os.ReadFile(stSynced.AgentsSkillPath)
+	rawSkillLocal, err := os.ReadFile(stSynced.AgentsSkillPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rawSkillWeb), loupeWebRedirectBaseURL) || !strings.Contains(string(rawSkillWeb), "rex open") {
-		t.Fatalf("expected synced skill to include web redirect URL and rex open guidance, got:\n%s", string(rawSkillWeb))
+	if strings.Contains(string(rawSkillLocal), loupeWebRedirectBaseURL) {
+		t.Fatal("local-only skill must not include web redirect URL when UseWebLinkRedirect is false")
 	}
 
-	rawHookWeb, err := os.ReadFile(claudeHookScriptPath(homeDir))
+	rawHookLocal, err := os.ReadFile(claudeHookScriptPath(homeDir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rawHookWeb), loupeWebRedirectBaseURL) || !strings.Contains(string(rawHookWeb), "rex open") {
-		t.Fatalf("expected synced hook script to include web redirect URL and rex open guidance, got:\n%s", string(rawHookWeb))
-	}
-
-	snips := agentSvc.GetSnippets()
-	if !strings.Contains(snips.SkillMarkdown, loupeWebRedirectBaseURL) || !strings.Contains(snips.RexOpenExample, "rex open") {
-		t.Fatalf("expected snippets to include web redirect URL and rex open example, got %+v", snips)
+	if strings.Contains(string(rawHookLocal), loupeWebRedirectBaseURL) {
+		t.Fatal("local-only hook must not include web redirect URL when UseWebLinkRedirect is false")
 	}
 }
