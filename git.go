@@ -189,15 +189,42 @@ func sameCanonicalPath(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	ca := a
-	if resolved, err := filepath.EvalSymlinks(a); err == nil {
-		ca = resolved
+	return normalizePathForCompare(resolveExistingSymlinks(a)) == normalizePathForCompare(resolveExistingSymlinks(b))
+}
+
+// resolveExistingSymlinks resolves symlinks and Windows 8.3 short paths on the
+// longest existing ancestor of p, preserving any non-existent trailing segments
+// (such as deleted working-tree files).
+func resolveExistingSymlinks(p string) string {
+	cleaned := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
 	}
-	cb := b
-	if resolved, err := filepath.EvalSymlinks(b); err == nil {
-		cb = resolved
+	var tail []string
+	cur := cleaned
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
 	}
-	return normalizePathForCompare(ca) == normalizePathForCompare(cb)
+}
+
+func relativeWithinGitRoot(repoRoot, filePath string) (string, bool) {
+	if rel, ok := relativeWithinRoot(repoRoot, filePath); ok {
+		return rel, true
+	}
+	return relativeWithinRoot(resolveExistingSymlinks(repoRoot), resolveExistingSymlinks(filePath))
 }
 
 func inspectGitRepo(ctx context.Context, dirPath string) (*gitRepoInfo, bool) {
@@ -805,12 +832,12 @@ func (gs *GitService) GetGitFileDiffContent(rootPath string, filePath string, mo
 		return nil, errors.New("file is not inside a git repository")
 	}
 
-	relOS, within := relativeWithinRoot(info.repoRoot, absFile)
+	relOS, within := relativeWithinGitRoot(info.repoRoot, absFile)
 	if !within || relOS == "" {
 		// Re-try inspecting directly from file's directory in case rootPath pointed to another repo.
 		if fileInfo, fileOK := inspectGitRepo(ctx, filepath.Dir(absFile)); fileOK {
 			info = fileInfo
-			relOS, within = relativeWithinRoot(info.repoRoot, absFile)
+			relOS, within = relativeWithinGitRoot(info.repoRoot, absFile)
 		}
 		if !within || relOS == "" {
 			return nil, errors.New("file is outside the git repository root")
@@ -910,6 +937,8 @@ func (gs *GitService) GetGitFileDiffContent(rootPath string, filePath string, mo
 			if gs.registry != nil {
 				gs.registry.RegisterRoot(info.repoRoot)
 				if localURL, ok := gs.registry.ResolveLocalURL(absFile); ok {
+					result.WorkingAssetURL = localURL
+				} else if localURL, ok := gs.registry.ResolveLocalURL(filepath.Join(info.repoRoot, relOS)); ok {
 					result.WorkingAssetURL = localURL
 				}
 			}
