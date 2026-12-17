@@ -55,25 +55,28 @@ AI coding agents live in the terminal, but the artifacts they produce — archit
 
 **Loupe for Rex** pairs a **~18 MB native Go + Wails v3** backend with your OS's native webview (**WebView2** on Windows, **WKWebView** on macOS) and binds directly to your live Rex sessions — local and remote.
 
-## Highlights
+## Features
 
-- **Built-In Diff Viewer & Git Worktree Review:** Switch between **Files** and **Changes** via VS Code-style sidebar icon tabs with a live change counter, `M`/`A`/`D`/`R`/`?` badges, `+added / -removed` stats, linked `git worktree` detection (`WT`), and **Working vs `HEAD`**, **Staged vs `HEAD`**, or **Branch/Worktree vs merge-base** comparison (auto-detecting `origin/HEAD` → `main` → `master` plus a manual ref picker). Review changes with format-aware viewers:
-  - **Code & Plain Text:** CodeMirror 6 **Split** and **Unified** diffs across all 24 themes with collapsible unchanged context, Prev/Next Hunk navigation, live working-copy editing, `.diff`/`.patch` line tinting, and arbitrary two-file **Select for Compare → Compare with…**.
-  - **Markdown:** Rendered red/green **Rich Diff** (`Rendered Diff | Source Diff | Preview | Split | Source`).
-  - **Images:** **Side-by-Side** (synced zoom & pan), draggable **Wipe Slider**, **Onion-Skin** opacity, and **Difference** blend mode.
-  - **HTML & SVG:** Side-by-Side, Wipe, and instant **A/B** iframe comparisons served straight from git object storage (`/__git__/`).
-- **Send Selections, Inline Reviews & Files Back to Any Rex Pane:** Unified pane-level **Send to Rex** across the Explorer, Tabs, and every viewer (1-click direct send when a single pane is active, or pick any open pane) — always injected **without** auto-submitting. Highlight text in Code, Diffs, rendered Markdown (mapped back to source lines & headings), HTML, or PDFs (with page anchors) to send structured `@path:Lstart-Lend` quotes via the floating selection pill or `Ctrl+Shift+L` / `⌘⇧L`, or click the gutter `+` button to queue multi-file inline review comments and send the whole review at once from the **Review Queue Bar**.
-- **Persistent Multi-Window Workspaces & Full Session Memory (`Ctrl+Shift+W` / `⌘⇧W`):** Spin out dedicated windows scoped to any folder (local or remote), remote Rex host, or Rex session via the Explorer sidebar **Workspace Switcher** or right-click → **Open in Workspace Window**. Each workspace remembers its open tabs (local, remote, web, diff/compare, scroll positions, view modes), active tab, Explorer/Git comparison state, target Rex pane, queued review comments, accent dot, independent light/dark themes, pinned folders, tree state, and window position/size across restarts and window close/reopen cycles — with portal buttons in Main (`Ctrl+Shift+M` / `⌘⇧M`), specificity-based `loupe://` deep-link routing, and `--workspace` CLI targeting.
-- **Live Local + Remote Rex Sync & First-Class Pins:** Automatically discovers active local and remote Rex sessions (`rex hosts`), merges shared working directories into a clean unified tree (with an optional **Group Folders by Rex Session** setting), lets you pin any folder (top-level or subfolder) right into the main tree so it stays even after sessions close, and lets you right-click any folder → **Open in Rex** to spawn a new pane or session with that folder as its CWD.
-- **Open Files & Diffs Straight from AI Agents (`loupe://` Deep Links & HTTPS Redirector):** Registers the `loupe://` URL scheme with an HTTPS redirector (`https://tyler-johnson.github.io/loupe-for-rex/open?...`) and automatic multi-device Rex client routing so shells or AI agents can open any local or remote Rex file, jump to a line, open a diff (`mode=diff|rich-diff` & `base=...`), or open the Changes view (`loupe://changes?...`) right inside Loupe.
-- **Unified Preview Browser & Dev Viewers:** Every preview tab shares a unified browser bar (Back/Forward history with scroll restoration, Reload, and an address bar accepting OS paths, `file://`, `rex://`, `http(s)://`, `localhost`, and bare domains) plus a `+` **New Tab** button (`Ctrl+T` / `⌘T`). Clicking links inside HTML or Markdown opens images, videos, PDFs, Markdown, and HTML right in-place using Loupe's full viewers (or right-click / middle-click to open links or images in a new tab):
-  - **Markdown (`.md`, `.mdx`):** GitHub-Flavored Markdown (tables, task lists, callouts, sanitized GitHub-style HTML, syntax highlighting, clickable relative links) with **Preview | Split | Source** toggle (plus **Rendered Diff** & **Source Diff** on changed files).
-  - **HTML & SVG Preview (`.html`, `.htm`, `.svg`):** Workspace-scoped Go middleware (`/__local__/<root-id>/...`) with live theme/scrollbar canvas matching, instant Back to heavy image pages, and **Preview | Source** toggle.
-  - **Inline PDF (`.pdf`):** Bundled `pdfjs-dist` viewer with selectable text layer, page navigation & zoom, plus native fallback.
-  - **Images, Video & Audio:** Magnifier click-to-zoom, `Ctrl`+click zoom out, `Space`+drag pan, fit-relative zoom steps, and transparency checkerboard for images; HTML5 `<video>` / `<audio>` streamed via Go `http.ServeContent()` with full HTTP `206 Partial Content` Range scrubbing and playback speed controls.
-  - **CodeMirror 6 Source Editor:** 100+ languages, find & replace, line jump, word wrap, live `fsnotify` reload banners, and save (`Mod+S`).
-- **VS Code-Style Tabs, Explorer & 24 Built-In Themes:** Preview vs. persistent tabs, drag-to-reorder, tear-off or Explorer **Open in New Window**, real `.gitignore` filtering with live-synced **Hide Git-Ignored Files** (shown grayed out by default), **Hide Dotfiles**, and configurable Excluded System Files lists, Interface Size (`Small | Medium | Large`), and **24 themes (12 dark + 12 light)** with independent **Color Scheme (`System | Light | Dark`)**, **Dark Theme**, and **Light Theme** selection per workspace.
-- **Instant Parallel Quick Open (`Ctrl+P` / `⌘P`) & Built-In Updater:** Multi-threaded cached fuzzy file search across every active Rex workspace root and pinned folder, plus optional daily update checks and SHA-256-verified in-app updates from GitHub Releases with ETag caching and automatic rate-limit fallback.
+### Rex & Agent Workflow
+- **Live Local + Remote Sync:** Tracks active local and remote Rex sessions (`rex hosts`), merges shared folders into a single tree, lets you pin folders, and opens new Rex panes from any directory.
+- **Agent Deep Links (`loupe://`):** Open local or remote files, jump to a line, open diffs, or jump to the Changes view straight from shells and coding agents — with multi-device Rex client routing and an HTTPS redirector.
+- **Send Selections & Reviews to Rex:** Highlight text in code, diffs, Markdown, HTML, or PDFs to send `@path:Lstart-Lend` quotes (`Ctrl+Shift+L` / `⌘⇧L`), queue multi-file inline review comments from the gutter `+` button, or right-click any file or tab to send to any open Rex pane — never auto-submitting.
+
+### Git Diffs & Worktree Review
+- **Changes Sidebar:** Switch between **Files** and **Changes** tabs to review Working vs `HEAD`, Staged, or Branch/Worktree changes against merge-base (with ref picker and `git worktree` detection).
+- **Code & Patches:** Split and Unified CodeMirror 6 diffs with hunk navigation, collapsible context, live editing, and arbitrary two-file **Compare with…**.
+- **Visual Diffs:** Rendered red/green **Markdown** diffs; **Image** Side-by-Side, Wipe Slider, Onion-Skin, and Difference modes; and **HTML / SVG** Side-by-Side, Wipe, and A/B iframe diffs straight from Git.
+
+### Viewers & Editor
+- **Unified Preview Browser:** Back/Forward history with scroll memory, New Tab (`Ctrl+T` / `⌘T`), address bar (`file://`, `rex://`, `http(s)://`, `localhost`), and in-place link handling across viewers.
+- **Markdown, HTML, SVG & PDF:** GitHub-Flavored Markdown (**Preview | Split | Source**), live-themed HTML/SVG preview, and an inline PDF viewer with selectable text.
+- **Images, Video & Audio:** Zoom/pan image viewer with transparency checkerboard, plus scrubbable video and audio with playback speed controls.
+- **CodeMirror 6 Editor:** 100+ languages, find & replace, live reload banners on disk edits, and save (`Ctrl+S` / `⌘S`).
+
+### Workspaces & Polish
+- **Multi-Window Workspaces (`Ctrl+Shift+W` / `⌘⇧W`):** Spin out dedicated windows scoped to any folder, remote host, or Rex session with color accents and independent themes.
+- **Full Session Persistence:** Restores open tabs, view/diff modes, scroll positions, Explorer/Git state, target Rex pane, queued reviews, and window bounds across restarts.
+- **Quick Open, Filters & Themes:** Parallel fuzzy Quick Open (`Ctrl+P` / `⌘P`), real `.gitignore` and dotfile filters, **24 built-in themes** (12 dark + 12 light with System sync), and SHA-256-verified updates from GitHub Releases.
 
 ---
 
