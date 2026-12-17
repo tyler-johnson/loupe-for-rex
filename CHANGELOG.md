@@ -4,6 +4,26 @@ All notable changes to **Loupe for Rex** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-17
+
+### Added
+- **Built-In Diff Viewer & Git Worktree Review:** Added a worktree-aware Git backend and VS Code-style **Files** / **Changes** sidebar icon tabs with a live change counter, `M`/`A`/`D`/`R`/`?` badges, `+added / -removed` stats, linked `git worktree` detection (`WT`), and **Working vs `HEAD`**, **Staged vs `HEAD`**, and **Branch/Worktree vs merge-base** comparisons (auto-detecting `origin/HEAD` → `main` → `master` with a manual ref picker).
+  - **Code & Patches:** CodeMirror 6 **Split** and **Unified** diff views across all 24 themes with collapsible unchanged context, Prev/Next Hunk navigation, live working-copy editing, `.diff`/`.patch` line highlighting, and arbitrary two-file **Select for Compare → Compare with…**.
+  - **Markdown Rich Diff:** Rendered red/green **Rendered Diff** alongside **Source Diff** (`Rendered Diff | Source Diff | Preview | Split | Source`).
+  - **Image Diffs:** **Side-by-Side** (synced zoom & pan), draggable **Wipe Slider**, **Onion-Skin** opacity, and **Difference** blend mode.
+  - **HTML & SVG Diffs:** Side-by-Side, Wipe, and instant **A/B** iframe comparisons served straight from Git object storage via `/__git__/`.
+- **Selection-Aware Send to Rex & Batched Inline Review Comments:** Unified pane-level **Send to Rex** across the Explorer, Tabs, and every viewer (1-click direct send when a single pane is active, or pick any open pane — never auto-submitting). Highlight text in Code, Diffs, rendered Markdown (mapped back to source lines & headings), HTML, or PDFs (with selectable text layer & page anchors) to send `@path:Lstart-Lend` quotes via the floating selection pill or `Ctrl/Cmd+Shift+L`, or click the gutter `+` button to queue multi-file inline review comments and dispatch them together from the **Review Queue Bar**.
+- **Full Per-Workspace Session Persistence:** Every workspace (and Main) now remembers its open tabs (local, remote, web, New Tab, diff/compare, view modes, and scroll positions), active tab, Explorer/Git comparison mode and ref, target Rex pane, and queued review comments across restarts and window close/reopen cycles.
+- **Diff & Changes Deep Links (`loupe://`):** Added `mode=diff|rich-diff` and `base=head|staged|branch|<ref>` query support to `loupe://open`, plus `loupe://changes?block=$REX_BLOCK&base=...` (including HTTPS redirector and embedded agent skill support).
+
+### Changed
+- **Refined VS Code-Style Sidebar & Consistent Hide Settings:** Connected icon tabs for **Files** and **Changes**, inline `Pin`/`Refresh`/`Collapse All` actions on the **Explorer** header, and renamed the git-ignore toggle to **Hide Git-Ignored Files** (matching **Hide Dotfiles**), showing git-ignored files grayed out by default and syncing changes live across all windows.
+
+### Fixed
+- **Rate-Limit-Resilient GitHub Releases Updater:** Added ETag/`If-None-Match` (`304 Not Modified`) caching and an automatic fallback on `HTTP 403`/`429` API rate limits via `releases/latest` redirect + `SHA256SUMS.txt` asset discovery.
+- **Tab Bar Overflow Scrollbars:** Defined `.no-scrollbar`, added `overflow-y-hidden` and transparent scrollbar corners, and enabled mouse-wheel horizontal scrolling on overflowing tab strips.
+- **Git Repo Root Matching Across Symlinks & Short Paths:** Resolved symlinks and Windows 8.3 short paths on the longest existing ancestor when matching files against `git rev-parse --show-toplevel` (including deleted files).
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
@@ -76,6 +96,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `loupe://` URL scheme registration, single-instance forwarding, isolated `--session` mode, and built-in AI agent skill & Claude Code `SessionStart` hook installer (`loupe skill setup`).
 - Built-in GitHub Releases update checker and in-app updater.
 
+[0.5.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/tyler-johnson/loupe-for-rex/compare/v0.2.0...v0.2.1
