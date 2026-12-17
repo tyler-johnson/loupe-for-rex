@@ -4,6 +4,20 @@ All notable changes to **Loupe for Rex** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-16
+
+### Added
+- **Persistent Workspaces:** Open dedicated, isolated Loupe windows scoped to any folder (local or remote), remote Rex host, or Rex session via the new **Workspace Switcher** at the top of the Explorer sidebar (`Ctrl/Cmd+Shift+W`) or right-click → **Open in Workspace Window**. Workspaces persist their accent dot color, custom themes, pinned folders, tree expand/collapse state, and window position/size across restarts, with portal buttons in the Main window (`Ctrl/Cmd+Shift+M`), specificity-based `loupe://` deep-link routing, `--workspace` CLI targeting, and **Reopen Last Workspace Set**.
+- **24 Themes with Separate Light/Dark & System Color Scheme:** Split color scheme (`System`, `Light`, `Dark`) from theme selection with independent **Light Theme** (12 themes) and **Dark Theme** (12 themes) pickers in **Settings → Workspace**, automatically switching between your chosen light and dark themes when your OS appearance changes. Both Main and scoped workspace windows configure their theme and workspace options in the dedicated **Workspace** settings section.
+- **Unified Preview Browser Bar & New Tab (`+` / `Ctrl/Cmd+T`):** All preview tabs (HTML, SVG, Markdown, images, videos, audio, PDFs, and web pages) now share a unified browser navigation bar with Back (`Alt+←` / `⌘[`), Forward (`Alt+→` / `⌘]`), Reload, and an address bar (`Ctrl/Cmd+L`) supporting OS paths, `file://`, `rex://`, `http(s)://`, `localhost`, and bare web domains. Clicking `+` (or `Ctrl/Cmd+T`) opens a minimal New Tab with the address bar focused.
+- **In-Tab Link Navigation & Scroll Restoration:** Clicking links inside HTML or Markdown to local/remote images, videos, audio, PDFs, Markdown, or HTML navigates in-place using Loupe's full viewers with per-tab history and scroll position restoration on Back, Forward, and Reload. Drilling from a heavy HTML page into media/PDF/Markdown keeps the underlying HTML iframe mounted so hitting Back is instant.
+- **Explorer & Browser Context Menu Actions:** Added **Open in New Window** to the Explorer file tree context menu (matching detached tab windows and inheriting workspace scope) and added separate **Open Link in New Tab** / **Open Image in New Tab** sections to the browser context menu (plus `target="_blank"`, `Ctrl/Cmd`+click, and middle-click opening internal file links in a new Loupe tab).
+
+### Fixed
+- **Window Position & Bounds Restoration:** Saved window position, size, and maximized state now restore accurately on startup (clamping to connected monitors after launch) for both Main and workspace windows.
+- **Instant Custom Context Menu on Heavy HTML Pages:** Attached browser context menu and navigation listeners as soon as the iframe document commits rather than waiting for all large images to finish loading, and disabled the native WebView default context menu globally so it never pops up over Loupe's menus.
+- **Silent Folder Picker Cancel on Windows:** Cancelling the Windows folder picker dialog when adding a folder or creating a folder workspace no longer shows an error toast.
+
 ## [0.3.1] - 2026-12-15
 
 ### Added

@@ -10,7 +10,7 @@ interface MediaViewerProps {
   reloadNonce: number;
   defaultCheckerboard: boolean;
   isRemote?: boolean;
-  onOpenExternal: () => void;
+  onOpenExternal?: () => void;
   onDownloadRemote?: () => void;
 }
 
@@ -487,8 +487,9 @@ function ImageViewer({
 
         <div className="flex items-center gap-3">
           <span className="text-xs font-mono text-[var(--text-muted)]">
-            {dimensions ? `${dimensions.w} × ${dimensions.h}  ·  ` : ""}
-            {formatBytes(size)}
+            {dimensions ? `${dimensions.w} × ${dimensions.h}` : ""}
+            {dimensions && size > 0 ? "  ·  " : ""}
+            {size > 0 ? formatBytes(size) : ""}
           </span>
           {isRemote && onDownloadRemote ? (
             <button
@@ -500,7 +501,7 @@ function ImageViewer({
               <Download className="w-4 h-4" />
               <span>Download</span>
             </button>
-          ) : (
+          ) : onOpenExternal ? (
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
@@ -510,7 +511,7 @@ function ImageViewer({
               <ExternalLink className="w-4 h-4" />
               <span>Open</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -652,8 +653,8 @@ export function MediaViewer({
               {dimensions ? `${dimensions.w} × ${dimensions.h}` : ""}
               {dimensions && duration !== null ? "  ·  " : ""}
               {duration !== null ? formatDuration(duration) : ""}
-              {dimensions || duration !== null ? "  ·  " : ""}
-              {formatBytes(size)}
+              {(dimensions || duration !== null) && size > 0 ? "  ·  " : ""}
+              {size > 0 ? formatBytes(size) : ""}
             </span>
             {isRemote && onDownloadRemote ? (
               <button
@@ -664,7 +665,7 @@ export function MediaViewer({
                 <Download className="w-4 h-4" />
                 <span>Download</span>
               </button>
-            ) : (
+            ) : onOpenExternal ? (
               <button
                 type="button"
                 onClick={onOpenExternal}
@@ -673,7 +674,7 @@ export function MediaViewer({
                 <ExternalLink className="w-4 h-4" />
                 <span>Open</span>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -726,7 +727,7 @@ export function MediaViewer({
             <Download className="w-4 h-4" />
             <span>Download</span>
           </button>
-        ) : (
+        ) : onOpenExternal ? (
           <button
             type="button"
             onClick={onOpenExternal}
@@ -735,7 +736,7 @@ export function MediaViewer({
             <ExternalLink className="w-4 h-4" />
             <span>Open</span>
           </button>
-        )}
+        ) : null}
       </div>
 
       <div className="flex-1 flex items-center justify-center p-8">
@@ -746,8 +747,9 @@ export function MediaViewer({
           <div className="text-center space-y-1 max-w-full">
             <div className="text-sm font-medium text-[var(--text-heading)] truncate">{name}</div>
             <div className="text-xs font-mono text-[var(--text-muted)]">
-              {duration !== null ? `${formatDuration(duration)}  ·  ` : ""}
-              {formatBytes(size)}
+              {duration !== null ? formatDuration(duration) : ""}
+              {duration !== null && size > 0 ? "  ·  " : ""}
+              {size > 0 ? formatBytes(size) : ""}
             </div>
           </div>
           <audio

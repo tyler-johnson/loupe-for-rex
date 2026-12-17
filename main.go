@@ -4,7 +4,6 @@ import (
 	"embed"
 	"log"
 	"os"
-	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -22,6 +21,8 @@ func init() {
 	application.RegisterEvent[OpenTargetRequest]("ui:open-target")
 	application.RegisterEvent[UpdateProgressEvent]("update:progress")
 	application.RegisterEvent[UpdateInfo]("update:available")
+	application.RegisterEvent[AppSettings]("settings:changed")
+	application.RegisterEvent[WorkspacesState]("workspaces:state-changed")
 }
 
 func main() {
@@ -82,6 +83,7 @@ func main() {
 	agentIntegrationService.setSettings(settingsService)
 	updateService := NewUpdateService(settingsService)
 	windowService := NewWindowService()
+	workspaceService := NewWorkspaceService(fileService, settingsService, rexService)
 
 	if demoBackend != nil {
 		settingsService.setDemo(demoBackend)
@@ -90,6 +92,7 @@ func main() {
 		agentIntegrationService = newAgentIntegrationServiceWithHome(demoBackend.homeDir)
 		agentIntegrationService.setSettings(settingsService)
 		updateService.setDemo(demoBackend)
+		workspaceService.setDemo(true)
 	}
 
 	isolatedSession := cliFlags.SessionFilter != ""
@@ -103,6 +106,7 @@ func main() {
 		settingsService.setReadOnly(true)
 		fileService.setReadOnly(true)
 		updateService.setDisableAutoChecks(true)
+		workspaceService.setReadOnly(true)
 	}
 
 	var singleInstance *application.SingleInstanceOptions
@@ -127,6 +131,10 @@ func main() {
 			application.NewService(agentIntegrationService),
 			application.NewService(updateService),
 			application.NewService(windowService),
+			application.NewService(workspaceService),
+		},
+		OnShutdown: func() {
+			workspaceService.snapshotOpenWindowsForQuit()
 		},
 		SingleInstance: singleInstance,
 		Assets: application.AssetOptions{
@@ -149,6 +157,9 @@ func main() {
 	deepLinkService.setApp(app)
 	updateService.setApp(app)
 	windowService.setApp(app)
+	windowService.setWorkspaces(workspaceService)
+	workspaceService.setApp(app)
+	deepLinkService.setWorkspaces(workspaceService)
 
 	rexService.setLoupeURLHandler(func(rawURL, host, sessionID, blockID string) {
 		deepLinkService.handleURL(rawURL, host, sessionID, blockID)
@@ -217,36 +228,19 @@ func main() {
 	if cliFlags.Width > 0 && cliFlags.Height > 0 {
 		winWidth, winHeight = cliFlags.Width, cliFlags.Height
 	}
+	workspaceService.setDefaultSize(winWidth, winHeight)
 
-	var mainWinMu sync.Mutex
-	var mainWin *application.WebviewWindow
-	ensureMainWindow := func() *application.WebviewWindow {
-		mainWinMu.Lock()
-		if mainWin != nil {
-			win := mainWin
-			mainWinMu.Unlock()
-			return win
-		}
-		win := app.Window.NewWithOptions(
-			defaultWindowOptions("main", "Loupe for Rex", "/", winWidth, winHeight),
-		)
-		mainWin = win
-		deepLinkService.setMainWindow(win)
-		win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
-			mainWinMu.Lock()
-			if mainWin == win {
-				mainWin = nil
-				deepLinkService.clearMainWindow(win)
-			}
-			mainWinMu.Unlock()
-		})
-		mainWinMu.Unlock()
-		return win
+	if demoBackend == nil {
+		settingsService.ensureLoaded()
+		fileService.ensureStateLoaded()
 	}
 
-	deepLinkService.setWindowFactory(ensureMainWindow)
-	configurePlatformMenu(app, ensureMainWindow)
-	ensureMainWindow()
+	deepLinkService.setWindowFactory(workspaceService.ensureMainWindow)
+	configurePlatformMenu(app, workspaceService)
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		workspaceService.clampStartupWindowsToScreens()
+	})
+	workspaceService.openInitialWindows(cliFlags.Workspace)
 
 	var ipcServer *sessionIPCServer
 	if isolatedSession && demoBackend == nil {

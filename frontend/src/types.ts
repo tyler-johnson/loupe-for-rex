@@ -2,15 +2,46 @@ import type { FileContent, FileEntry } from "../bindings/loupe-for-rex/models";
 
 export type ViewMode = "preview" | "split" | "source";
 
+export type TabKind = FileContent["kind"] | "newtab" | "web";
+
+export interface TabHistoryEntry {
+  kind: "newtab" | "web" | "file";
+  host: string;
+  path: string;
+  rootPath: string;
+  webUrl?: string;
+  hash?: string;
+  scrollX: number;
+  scrollY: number;
+}
+
+export function isPreviewBrowserKind(kind: TabKind): boolean {
+  return (
+    kind === "newtab" ||
+    kind === "web" ||
+    kind === "html" ||
+    kind === "svg" ||
+    kind === "markdown" ||
+    kind === "image" ||
+    kind === "video" ||
+    kind === "audio" ||
+    kind === "pdf"
+  );
+}
+
 export interface TabItem {
-  id: string; // scoped `${host}::${normalizedPath}` key
+  id: string; // stable tab identifier (scoped path key or generated newtab id)
   host: string; // "" for local, host label for remote Rex machine
   path: string;
   rootPath: string;
   name: string;
   ext: string;
-  kind: FileContent["kind"];
+  kind: TabKind;
   localUrl: string;
+  /** External http(s):// URL when kind === "web". */
+  webUrl?: string;
+  /** Optional #hash fragment for file-backed preview navigation. */
+  hash?: string;
   encoding: string;
   size: number;
   modTime: number;
@@ -31,6 +62,13 @@ export interface TabItem {
   jumpToLine?: number;
   /** Incremented on every explicit jump-to-line request so repeat jumps trigger cleanly. */
   jumpToLineNonce?: number;
+  /** Per-tab browser navigation history stack (Back / Forward + scroll restoration). */
+  history: TabHistoryEntry[];
+  historyIndex: number;
+  /** Incremented to re-apply saved scroll on Back/Forward/Reload. */
+  scrollRestoreNonce?: number;
+  /** Incremented to focus & select the address bar (e.g. New Tab or Ctrl/Cmd+L). */
+  focusAddressNonce?: number;
   loading: boolean;
   error?: string;
 }

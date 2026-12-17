@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Application, Events, Window } from "@wailsio/runtime";
-import { AlertCircle, FolderPlus, RefreshCw, Search, Settings } from "lucide-react";
+import { AlertCircle, FolderPlus, Plus, RefreshCw, Search, Settings } from "lucide-react";
 import {
   FsDirChanged,
   FsFileChanged,
   RexStateChanged,
+  SettingsChanged,
   UiAppCommand,
   UiOpenTarget,
   UpdateAvailable,
+  WorkspacesStateChanged,
 } from "../bindings/events";
 import type {
   AgentIntegrationStatus,
   AppCommandEvent,
   AppSettings,
+  CreateWorkspaceRequest,
   DemoPresetState,
   DirChangedEvent,
   ExpandedDirEntry,
@@ -21,31 +24,38 @@ import type {
   FileEntry,
   ManualRoot,
   OpenTargetRequest,
+  RexSession,
   RexState,
   UpdateInfo,
+  UpdateWorkspaceRequest,
+  WindowContext,
+  WorkspaceScope,
+  WorkspacesState,
 } from "../bindings/loupe-for-rex/models";
-import { ConsumePendingOpenTargets } from "../bindings/loupe-for-rex/deeplinkservice";
+import { ConsumePendingOpenTargetsForWindow } from "../bindings/loupe-for-rex/deeplinkservice";
 import {
-  AddManualRoot,
+  AddManualRootForWorkspace,
   CreateFile,
   CreateFolder,
   DeletePath,
   DownloadRemoteFile,
   FormatPathForRex,
-  GetExplorerTreeState,
-  GetManualRoots,
+  GetExplorerTreeStateForWorkspace,
+  GetManualRootsForWorkspace,
   ListDir,
   ListDirRemote,
   OpenWithDefaultApp,
-  PickAndAddFolder,
+  PickAndAddFolderForWorkspace,
   ReadFile,
   ReadFileRemote,
-  RemoveManualRoot,
+  RemoveManualRootForWorkspace,
   RenamePath,
+  ResolveAssetURLToTarget,
+  ResolveNavigationTarget,
   ResolveRelativePath,
   ResolveRemoteRelativePath,
   RevealInFileManager,
-  SaveExplorerTreeState,
+  SaveExplorerTreeStateForWorkspace,
   UnwatchFile,
   WriteFile,
   WriteFileRemote,
@@ -73,10 +83,25 @@ import {
   OpenTabInNewWindow,
 } from "../bindings/loupe-for-rex/windowservice";
 import {
+  CloseWorkspaceWindow,
+  CreateOrOpenFolderWorkspaceFromPicker,
+  CreateOrOpenWorkspace,
+  FocusOrOpenMainWindow,
+  GetWindowContext,
+  GetWorkspacesState,
+  OpenWorkspace,
+  QuitApp,
+  RemoveWorkspace,
+  ReopenLastWorkspaceSet,
+  UpdateWorkspace,
+} from "../bindings/loupe-for-rex/workspaceservice";
+import {
+  isPreviewBrowserKind,
   targetBlockKey,
   type ContextMenuState,
   type PromptDialogState,
   type TabContextMenuState,
+  type TabHistoryEntry,
   type TabItem,
   type TargetRexBlock,
   type ToastMessage,
@@ -97,15 +122,27 @@ import {
 import { writeClipboardText } from "./lib/clipboard";
 import { executeEditAction, initEditTargetTracking } from "./lib/editActions";
 import { isLightTheme, resolveEffectiveTheme } from "./lib/themes";
+import {
+  filterBlocksForWorkspace,
+  findFolderWorkspace,
+  findHostWorkspace,
+  findSessionWorkspace,
+  getWorkspaceStatusBanner,
+  MAIN_WORKSPACE_ID,
+  sessionMatchesScope,
+} from "./lib/workspaces";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { TabBar } from "./components/TabBar";
+import { BrowserBar } from "./components/BrowserBar";
 import { StatusBar } from "./components/StatusBar";
 import { ContextMenu } from "./components/ContextMenu";
 import { TabContextMenu } from "./components/TabContextMenu";
 import { QuickOpenModal } from "./components/QuickOpenModal";
 import { PromptModal } from "./components/PromptModal";
 import { SettingsModal, type SettingsCategory } from "./components/SettingsModal";
+import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
+import { WorkspaceContextMenu, type WorkspaceMenuState } from "./components/WorkspaceContextMenu";
 import { CodeEditor } from "./components/viewers/CodeEditor";
 import { MarkdownViewer } from "./components/viewers/MarkdownViewer";
 import { HtmlPreview } from "./components/viewers/HtmlPreview";
@@ -128,6 +165,199 @@ const INITIAL_REX_STATE: RexState = {
       : "Reveal in Explorer",
 };
 
+const COMMON_WEB_TLDS = new Set([
+  "com",
+  "org",
+  "net",
+  "edu",
+  "gov",
+  "mil",
+  "int",
+  "dev",
+  "app",
+  "io",
+  "ai",
+  "co",
+  "uk",
+  "de",
+  "fr",
+  "jp",
+  "ca",
+  "au",
+  "us",
+  "nl",
+  "se",
+  "ch",
+  "es",
+  "it",
+  "br",
+  "in",
+  "kr",
+  "nz",
+  "eu",
+  "info",
+  "biz",
+  "xyz",
+  "me",
+  "tv",
+  "gg",
+  "fm",
+  "site",
+  "page",
+  "cloud",
+  "tech",
+  "online",
+  "store",
+  "blog",
+  "news",
+  "wiki",
+  "docs",
+  "local",
+  "lan",
+  "internal",
+  "test",
+]);
+
+const NON_URL_FILE_EXTS = new Set([
+  "md",
+  "mdx",
+  "markdown",
+  "txt",
+  "log",
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "xml",
+  "csv",
+  "ini",
+  "cfg",
+  "conf",
+  "env",
+  "html",
+  "htm",
+  "css",
+  "scss",
+  "less",
+  "js",
+  "jsx",
+  "ts",
+  "tsx",
+  "mjs",
+  "cjs",
+  "go",
+  "py",
+  "rs",
+  "rb",
+  "php",
+  "java",
+  "kt",
+  "c",
+  "h",
+  "cpp",
+  "hpp",
+  "cs",
+  "swift",
+  "sh",
+  "bash",
+  "zsh",
+  "ps1",
+  "bat",
+  "cmd",
+  "sql",
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+  "svg",
+  "ico",
+  "bmp",
+  "avif",
+  "mp4",
+  "webm",
+  "mov",
+  "m4v",
+  "mp3",
+  "wav",
+  "ogg",
+  "flac",
+  "pdf",
+  "zip",
+  "tar",
+  "gz",
+  "exe",
+  "dll",
+  "so",
+  "dylib",
+]);
+
+/**
+ * Infers an http(s):// URL when an address bar entry wasn't found on disk as a file
+ * but clearly looks like a domain, host:port, or IPv4 URL (e.g. `example.com/docs`,
+ * `127.0.0.1:8080`, `www.wikipedia.org`). Avoids hijacking typo'd filenames like `notes.md`.
+ */
+function inferWebUrlFromInput(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("\\")) return null;
+  if (/^[a-zA-Z]:[/\\]/.test(trimmed) || trimmed.startsWith("/") || /^\.\.?\//.test(trimmed)) {
+    return null;
+  }
+  if (/^(file|rex|loupe|mailto|javascript|data|blob|about):/i.test(trimmed)) {
+    return null;
+  }
+
+  // Split host[:port] from path/query/hash.
+  const sepIdx = trimmed.search(/[/?#]/);
+  const authority = sepIdx >= 0 ? trimmed.slice(0, sepIdx) : trimmed;
+  const hasPath = sepIdx >= 0;
+  if (!authority) return null;
+
+  // Separate optional :port.
+  const portMatch = authority.match(/^([^:]+):(\d{1,5})$/);
+  const host = (portMatch ? portMatch[1] : authority).toLowerCase();
+  const port = portMatch ? Number(portMatch[2]) : null;
+  if (port !== null && (port < 1 || port > 65535)) return null;
+
+  // IPv4 address (e.g. 127.0.0.1:8080/app or 192.168.1.10).
+  const ipv4Parts = host.split(".");
+  if (
+    ipv4Parts.length === 4 &&
+    ipv4Parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255)
+  ) {
+    const scheme = port === 443 ? "https" : "http";
+    return `${scheme}://${trimmed}`;
+  }
+
+  // Explicit host:port (e.g. devbox:3000, api.local:8443/v1).
+  if (port !== null && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/.test(host)) {
+    const scheme = port === 443 || port === 8443 ? "https" : "http";
+    return `${scheme}://${trimmed}`;
+  }
+
+  // Hostname with at least one dot.
+  if (!host.includes(".")) return null;
+  const labels = host.split(".");
+  if (labels.some((l) => !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l))) return null;
+  const tld = labels[labels.length - 1];
+  if (!/^[a-z]{2,24}$/.test(tld)) return null;
+
+  const isLocalDomain = tld === "local" || tld === "lan" || tld === "internal" || tld === "test";
+  const scheme = isLocalDomain ? "http" : "https";
+
+  if (labels[0] === "www" || COMMON_WEB_TLDS.has(tld)) {
+    return `${scheme}://${trimmed}`;
+  }
+
+  // Multi-label domain with a path (e.g. `docs.rs/tokio`) or 3+ labels (e.g. `sub.example.cc`)
+  // as long as a bare single-segment name doesn't end in a known file extension.
+  if ((hasPath || labels.length >= 3) && !NON_URL_FILE_EXTS.has(tld)) {
+    return `${scheme}://${trimmed}`;
+  }
+
+  return null;
+}
+
 const DEFAULT_SETTINGS: AppSettings = {
   wordWrap: true,
   editorFontSize: 14,
@@ -140,6 +370,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   editorFontFamily:
     '"JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, ui-monospace, monospace',
   theme: "dark",
+  colorScheme: "system",
+  darkTheme: "dark",
+  lightTheme: "light",
   sidebarPosition: "left",
   sidebarOpen: true,
   sidebarWidth: 290,
@@ -161,6 +394,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   hiddenRemoteHosts: [],
   useWebLinkRedirect: true,
   checkForUpdates: true,
+  restoreWorkspaceWindows: true,
+};
+
+const INITIAL_WORKSPACES_STATE: WorkspacesState = {
+  workspaces: [],
+  openWorkspaceIds: [MAIN_WORKSPACE_ID],
+  mainOpen: true,
+  lastMultiWindowSet: [],
 };
 
 function normalizeForDirContains(p: string, host: string, osName: string): string {
@@ -182,12 +423,40 @@ function pathWithinDir(dirPath: string, candidatePath: string, host: string, osN
 }
 
 export default function App() {
-  const windowId = useMemo(
-    () =>
-      typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search).get("windowId")?.trim() || ""
-        : "",
-    []
+  const { windowId, windowInstanceId, initialWorkspaceId } = useMemo(() => {
+    if (typeof window === "undefined") {
+      return { windowId: "", windowInstanceId: MAIN_WORKSPACE_ID, initialWorkspaceId: MAIN_WORKSPACE_ID };
+    }
+    const params = new URLSearchParams(window.location.search);
+    const wid = params.get("windowId")?.trim() || "";
+    const inst = params.get("windowInstanceId")?.trim() || (wid ? `loupe-win-${wid}` : MAIN_WORKSPACE_ID);
+    const wsId = params.get("workspaceId")?.trim() || MAIN_WORKSPACE_ID;
+    return { windowId: wid, windowInstanceId: inst, initialWorkspaceId: wsId };
+  }, []);
+
+  const [windowContext, setWindowContext] = useState<WindowContext | null>(null);
+  const [workspacesState, setWorkspacesState] = useState<WorkspacesState>(INITIAL_WORKSPACES_STATE);
+  const [workspaceSwitcherOpen, setWorkspaceSwitcherOpen] = useState(false);
+  const [workspaceSwitcherAnchor, setWorkspaceSwitcherAnchor] = useState({ left: 16, top: 42 });
+  const [settingsWorkspaceId, setSettingsWorkspaceId] = useState<string | null>(null);
+  const [workspaceMenu, setWorkspaceMenu] = useState<WorkspaceMenuState | null>(null);
+
+  const effectiveWorkspaceId = windowContext?.workspaceId || initialWorkspaceId || MAIN_WORKSPACE_ID;
+  const currentWorkspace = useMemo(() => {
+    if (effectiveWorkspaceId === MAIN_WORKSPACE_ID) return null;
+    const fromState = (workspacesState.workspaces ?? []).find((w) => w.id === effectiveWorkspaceId);
+    return fromState ?? windowContext?.profile ?? null;
+  }, [effectiveWorkspaceId, workspacesState.workspaces, windowContext?.profile]);
+
+  const windowScope = useMemo<WorkspaceScope>(() => {
+    if (currentWorkspace?.scope) return currentWorkspace.scope;
+    if (windowContext?.scope) return windowContext.scope;
+    return { kind: "all" };
+  }, [currentWorkspace?.scope, windowContext?.scope]);
+
+  const openWorkspaceIds = useMemo(
+    () => new Set(workspacesState.openWorkspaceIds ?? []),
+    [workspacesState.openWorkspaceIds]
   );
 
   const [rexState, setRexState] = useState<RexState>(INITIAL_REX_STATE);
@@ -239,6 +508,30 @@ export default function App() {
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [promptDialog, setPromptDialog] = useState<PromptDialogState | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [browserNavError, setBrowserNavError] = useState<string | null>(null);
+  const [keptHtmlFrame, setKeptHtmlFrame] = useState<{
+    tabId: string;
+    kind: "html" | "web";
+    host: string;
+    path: string;
+    rootPath: string;
+    name: string;
+    ext: string;
+    localUrl: string;
+    webUrl?: string;
+    hash?: string;
+    encoding: string;
+    size: number;
+    modTime: number;
+    isTooLarge: boolean;
+    diskContent: string;
+    content: string;
+    reloadNonce: number;
+  } | null>(null);
+
+  const newTabSeqRef = useRef(0);
+  const keptHtmlFrameRef = useRef(keptHtmlFrame);
+  keptHtmlFrameRef.current = keptHtmlFrame;
 
   const recentSavesRef = useRef<Record<string, number>>({});
   const savingTabIdsRef = useRef<Set<string>>(new Set());
@@ -274,8 +567,22 @@ export default function App() {
   useEffect(() => initEditTargetTracking(), []);
 
   const effectiveTheme = useMemo(
-    () => resolveEffectiveTheme(settings.theme, systemPrefersDark),
-    [settings.theme, systemPrefersDark]
+    () =>
+      resolveEffectiveTheme(
+        currentWorkspace?.colorScheme || settings.colorScheme || "system",
+        currentWorkspace?.darkTheme || settings.darkTheme || "dark",
+        currentWorkspace?.lightTheme || settings.lightTheme || "light",
+        systemPrefersDark
+      ),
+    [
+      currentWorkspace?.colorScheme,
+      currentWorkspace?.darkTheme,
+      currentWorkspace?.lightTheme,
+      settings.colorScheme,
+      settings.darkTheme,
+      settings.lightTheme,
+      systemPrefersDark,
+    ]
   );
   const lightMode = useMemo(() => isLightTheme(effectiveTheme), [effectiveTheme]);
 
@@ -431,8 +738,9 @@ export default function App() {
     pushToast(`Word Wrap: ${next ? "On" : "Off"}`, "info");
   }, [pushToast, updateSettings]);
 
-  // Derive flattened list of all terminal blocks across all Rex sessions (local + remote).
-  const availableBlocks = useMemo<TargetRexBlock[]>(() => {
+  // Derive flattened list of all terminal blocks across all Rex sessions (local + remote),
+  // then isolate Send-to-Rex targets to this window's workspace scope.
+  const allRexBlocks = useMemo<TargetRexBlock[]>(() => {
     const list: TargetRexBlock[] = [];
     for (const sess of rexState.sessions ?? []) {
       const sessHost = sess.host || "";
@@ -454,6 +762,19 @@ export default function App() {
     }
     return list;
   }, [rexState.sessions]);
+
+  const availableBlocks = useMemo<TargetRexBlock[]>(
+    () =>
+      filterBlocksForWorkspace(
+        allRexBlocks,
+        windowScope,
+        workspacesState.workspaces ?? [],
+        openWorkspaceIds,
+        manualRoots,
+        rexState.os
+      ),
+    [allRexBlocks, windowScope, workspacesState.workspaces, openWorkspaceIds, manualRoots, rexState.os]
+  );
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
@@ -536,10 +857,11 @@ export default function App() {
     }
   }, [availableBlocks, targetBlockMode, manualBlockKey]);
 
-  // Local roots only for QuickOpenModal and local file creation matching (remote roots are skipped cleanly).
+  // Local roots scoped to THIS window for QuickOpenModal and local file creation matching (zero cross-project noise).
   const allRootPaths = useMemo(() => {
     const paths: string[] = [];
     const seen = new Set<string>();
+    const savedWorkspaces = workspacesState.workspaces ?? [];
     const add = (p: string) => {
       const key = normalizePathKey(p, rexState.os);
       if (!seen.has(key)) {
@@ -547,18 +869,64 @@ export default function App() {
         paths.push(p);
       }
     };
+
+    if (windowScope.kind === "folder") {
+      if (!windowScope.host && windowScope.path) {
+        add(windowScope.path);
+      }
+      for (const m of manualRoots) {
+        add(m.path);
+      }
+      return paths;
+    }
+
+    if (windowScope.kind === "host") {
+      if (!windowScope.host) {
+        for (const s of rexState.sessions ?? []) {
+          if (s.host) continue;
+          for (const r of s.roots ?? []) {
+            if (!r.host) add(r.path);
+          }
+        }
+      }
+      for (const m of manualRoots) {
+        add(m.path);
+      }
+      return paths;
+    }
+
+    if (windowScope.kind === "session") {
+      for (const s of rexState.sessions ?? []) {
+        if (!sessionMatchesScope(s, windowScope)) continue;
+        if (s.host) continue;
+        for (const r of s.roots ?? []) {
+          if (!r.host) add(r.path);
+        }
+      }
+      for (const m of manualRoots) {
+        add(m.path);
+      }
+      return paths;
+    }
+
+    // Main ("all"): only unclaimed local roots (exclude roots claimed by saved workspaces).
     for (const s of rexState.sessions ?? []) {
       if (s.host) continue;
+      if (findHostWorkspace(savedWorkspaces, "") || findSessionWorkspace(savedWorkspaces, s)) {
+        continue;
+      }
       for (const r of s.roots ?? []) {
         if (r.host) continue;
+        if (findFolderWorkspace(savedWorkspaces, "", r.path, rexState.os)) continue;
         add(r.path);
       }
     }
     for (const m of manualRoots) {
+      if (findFolderWorkspace(savedWorkspaces, "", m.path, rexState.os)) continue;
       add(m.path);
     }
     return paths;
-  }, [rexState.sessions, rexState.os, manualRoots]);
+  }, [rexState.sessions, rexState.os, manualRoots, windowScope, workspacesState.workspaces]);
 
   const applyAgentIntegrationStatus = useCallback((st: AgentIntegrationStatus | null | undefined) => {
     setHasAgentIntegrationUpdate(
@@ -584,19 +952,31 @@ export default function App() {
       })
       .catch(() => {});
 
+    GetWindowContext(windowInstanceId)
+      .then((ctx) => {
+        if (ctx) setWindowContext(ctx);
+      })
+      .catch(() => {});
+
+    GetWorkspacesState()
+      .then((st) => {
+        if (st) setWorkspacesState(st);
+      })
+      .catch(() => {});
+
     GetState()
       .then((st) => {
         if (st) setRexState(st);
       })
       .catch(() => {});
 
-    GetManualRoots()
+    GetManualRootsForWorkspace(initialWorkspaceId)
       .then((roots) => {
         setManualRoots(roots ?? []);
       })
       .catch(() => {});
 
-    GetExplorerTreeState()
+    GetExplorerTreeStateForWorkspace(initialWorkspaceId)
       .then((st) => {
         setSavedTreeStateRaw(st ?? null);
       })
@@ -611,6 +991,23 @@ export default function App() {
       .catch(() => {});
 
     refreshAgentIntegrationStatus();
+
+    const offWorkspaces = Events.On(WorkspacesStateChanged, (ev) => {
+      const next = ev.data as WorkspacesState;
+      if (next) {
+        setWorkspacesState(next);
+        void GetManualRootsForWorkspace(initialWorkspaceId)
+          .then((roots) => setManualRoots(roots ?? []))
+          .catch(() => {});
+      }
+    });
+
+    const offSettings = Events.On(SettingsChanged, (ev) => {
+      const next = ev.data as AppSettings;
+      if (next) {
+        setSettings(next);
+      }
+    });
 
     const offUpdateAvailable = Events.On(UpdateAvailable, (ev) => {
       const info = ev.data as UpdateInfo;
@@ -698,8 +1095,10 @@ export default function App() {
       offDir();
       offFile();
       offUpdateAvailable();
+      offWorkspaces();
+      offSettings();
     };
-  }, [loadDirectory, refreshAgentIntegrationStatus]);
+  }, [loadDirectory, refreshAgentIntegrationStatus, windowInstanceId, initialWorkspaceId]);
 
   const flushPersistTreeState = useCallback(
     (nextExpanded: Record<string, boolean>, nextCollapsed: Record<string, boolean>) => {
@@ -717,13 +1116,13 @@ export default function App() {
         .filter(([, isCollapsed]) => Boolean(isCollapsed))
         .map(([key]) => key);
 
-      void SaveExplorerTreeState({
+      void SaveExplorerTreeStateForWorkspace(effectiveWorkspaceId, {
         hasSavedState: true,
         expandedDirs: expandedList,
         collapsedSessions: collapsedList,
       }).catch(() => {});
     },
-    [windowId]
+    [windowId, effectiveWorkspaceId]
   );
 
   const schedulePersistTreeState = useCallback(
@@ -791,7 +1190,33 @@ export default function App() {
     if (!treeStateLoaded || !rexState.os) return;
 
     const visibleRoots: { scope: string; host: string; path: string; sessionId: string; blockId: string }[] = [];
-    if (settings.groupBySession) {
+    if (windowScope.kind === "folder" && windowScope.path) {
+      const scopeHost = windowScope.host || "";
+      let matchedSid = "";
+      let matchedBid = "";
+      for (const s of rexState.sessions ?? []) {
+        if ((s.host || "") !== scopeHost) continue;
+        const r = (s.roots ?? []).find((rt) =>
+          pathWithinDir(windowScope.path || "", rt.path, scopeHost, rexState.os) ||
+          pathWithinDir(rt.path, windowScope.path || "", scopeHost, rexState.os)
+        );
+        if (r) {
+          matchedSid = r.sessionId || s.sessionId;
+          matchedBid = r.blockId || r.blockIds?.[0] || "";
+          break;
+        }
+      }
+      visibleRoots.push({
+        scope: "",
+        host: scopeHost,
+        path: windowScope.path,
+        sessionId: matchedSid,
+        blockId: matchedBid,
+      });
+      for (const m of manualRoots) {
+        visibleRoots.push({ scope: "", host: "", path: m.path, sessionId: "", blockId: "" });
+      }
+    } else if (settings.groupBySession) {
       for (const m of manualRoots) {
         visibleRoots.push({ scope: PINNED_TREE_SCOPE, host: "", path: m.path, sessionId: "", blockId: "" });
       }
@@ -869,6 +1294,7 @@ export default function App() {
     collapsedSessions,
     expandedDirs,
     settings.groupBySession,
+    windowScope,
     loadDirectory,
   ]);
 
@@ -932,7 +1358,12 @@ export default function App() {
       }
     };
 
-    if (settingsRef.current.groupBySession) {
+    if (windowScope.kind === "folder" && windowScope.path) {
+      addVisibleRoot("", windowScope.host || "", windowScope.path);
+      for (const m of manualRoots) {
+        addVisibleRoot("", "", m.path);
+      }
+    } else if (settingsRef.current.groupBySession) {
       if (!settingsRef.current.pinnedCollapsed) {
         for (const m of manualRoots) {
           addVisibleRoot(PINNED_TREE_SCOPE, "", m.path);
@@ -989,7 +1420,7 @@ export default function App() {
     expandedDirsRef.current = next;
     setExpandedDirs(next);
     schedulePersistTreeState(next, collapsed);
-  }, [rexState.sessions, manualRoots, schedulePersistTreeState]);
+  }, [rexState.sessions, manualRoots, windowScope, schedulePersistTreeState]);
 
   const openFile = useCallback(
     async (
@@ -1038,10 +1469,15 @@ export default function App() {
       };
 
       const key = scopedPathKey(host, filePath, osNameRef.current);
-      const existing = tabsRef.current.find((t) => t.id === key);
+      const existing = tabsRef.current.find(
+        (t) =>
+          t.kind !== "newtab" &&
+          t.kind !== "web" &&
+          scopedPathKey(t.host, t.path, osNameRef.current) === key
+      );
 
       if (existing) {
-        setActiveTabId(key);
+        setActiveTabId(existing.id);
         const nextMode = resolveModeForKind(existing.kind, existing.viewMode);
         const shouldUpdateJump = !!(requestedLine && isEditableKind(existing.kind));
         const shouldUpdateRoot = !!(rootPath && !existing.rootPath);
@@ -1049,7 +1485,7 @@ export default function App() {
         if (nextMode !== existing.viewMode || shouldUpdateJump || shouldUpdateRoot || shouldPromote) {
           setTabs((prev) =>
             prev.map((t) =>
-              t.id === key
+              t.id === existing.id
                 ? {
                     ...t,
                     preview: shouldPromote ? false : t.preview,
@@ -1071,8 +1507,12 @@ export default function App() {
       const dotIdx = fileName.lastIndexOf(".");
       const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : "";
 
+      const tabId = tabsRef.current.some((t) => t.id === key)
+        ? `${key}::${++newTabSeqRef.current}`
+        : key;
+
       const placeholder: TabItem = {
-        id: key,
+        id: tabId,
         host,
         path: filePath,
         rootPath,
@@ -1093,22 +1533,29 @@ export default function App() {
         reloadNonce: 0,
         jumpToLine: requestedLine,
         jumpToLineNonce: requestedLine ? 1 : undefined,
+        history: [{ kind: "file", host, path: filePath, rootPath, scrollX: 0, scrollY: 0 }],
+        historyIndex: 0,
         loading: true,
       };
 
       let replacedPreviewPath: string | null = null;
       if (wantPreview) {
         const existingPreview = tabsRef.current.find((t) => t.preview && !t.dirty);
-        if (existingPreview && !existingPreview.host && existingPreview.id !== key) {
+        if (existingPreview && !existingPreview.host && existingPreview.path && existingPreview.id !== tabId) {
           replacedPreviewPath = existingPreview.path;
         }
       }
 
       setTabs((prev) => {
-        const already = prev.find((t) => t.id === key);
+        const already = prev.find(
+          (t) =>
+            t.kind !== "newtab" &&
+            t.kind !== "web" &&
+            scopedPathKey(t.host, t.path, osNameRef.current) === key
+        );
         if (already) {
           return prev.map((t) =>
-            t.id === key ? { ...t, preview: !wantPreview ? false : t.preview } : t
+            t.id === already.id ? { ...t, preview: !wantPreview ? false : t.preview } : t
           );
         }
         if (wantPreview) {
@@ -1121,7 +1568,7 @@ export default function App() {
         }
         return [...prev, placeholder];
       });
-      setActiveTabId(key);
+      setActiveTabId(tabId);
 
       if (replacedPreviewPath) {
         void UnwatchFile(replacedPreviewPath);
@@ -1130,7 +1577,7 @@ export default function App() {
       try {
         const fc = host ? await ReadFileRemote(host, filePath) : await ReadFile(filePath);
         if (!fc) throw new Error("Empty file response");
-        if (!tabsRef.current.some((t) => t.id === key)) {
+        if (!tabsRef.current.some((t) => t.id === tabId)) {
           if (!host) {
             void UnwatchFile(fc.path);
           }
@@ -1140,7 +1587,7 @@ export default function App() {
 
         setTabs((prev) =>
           prev.map((t) =>
-            t.id === key
+            t.id === tabId
               ? {
                   ...t,
                   path: fc.path,
@@ -1158,6 +1605,8 @@ export default function App() {
                   viewMode: mode,
                   jumpToLine: requestedLine && isEditableKind(fc.kind) ? requestedLine : undefined,
                   jumpToLineNonce: requestedLine && isEditableKind(fc.kind) ? 1 : undefined,
+                  history: [{ kind: "file", host, path: fc.path, rootPath, scrollX: 0, scrollY: 0 }],
+                  historyIndex: 0,
                   loading: false,
                   error: undefined,
                 }
@@ -1170,7 +1619,7 @@ export default function App() {
           pushToast(msg, "error");
         }
         setTabs((prev) =>
-          prev.map((t) => (t.id === key ? { ...t, loading: false, error: msg } : t))
+          prev.map((t) => (t.id === tabId ? { ...t, loading: false, error: msg } : t))
         );
       }
     },
@@ -1254,17 +1703,22 @@ export default function App() {
     };
   }, [windowId, openFile]);
 
-  // Listen to deep-link / CLI open-target events and drain any cold-start targets on the main window only.
+  // Listen to deep-link / CLI open-target events routed to THIS window instance and drain startup targets.
   useEffect(() => {
     if (windowId) return;
     const offOpenTarget = Events.On(UiOpenTarget, (ev) => {
       const req = ev.data as OpenTargetRequest;
-      if (req) {
-        void handleOpenTarget(req);
+      if (!req) return;
+      const targetWin = req.targetWindowId?.trim() || "";
+      if (targetWin) {
+        if (targetWin !== windowInstanceId) return;
+      } else if (windowInstanceId !== MAIN_WORKSPACE_ID) {
+        return;
       }
+      void handleOpenTarget(req);
     });
 
-    void ConsumePendingOpenTargets()
+    void ConsumePendingOpenTargetsForWindow(windowInstanceId)
       .then((pending) => {
         for (const req of pending ?? []) {
           void handleOpenTarget(req);
@@ -1275,7 +1729,7 @@ export default function App() {
     return () => {
       offOpenTarget();
     };
-  }, [windowId, handleOpenTarget]);
+  }, [windowId, windowInstanceId, handleOpenTarget]);
 
   // Auto-configure tabs, expanded directories, Settings tab, and context menu when launched with --demo.
   useEffect(() => {
@@ -1446,10 +1900,55 @@ export default function App() {
     [demoPreset, rexState.os]
   );
 
+  const openNewTab = useCallback(() => {
+    const id = `newtab-${++newTabSeqRef.current}-${Date.now()}`;
+    const tab: TabItem = {
+      id,
+      host: "",
+      path: "",
+      rootPath: "",
+      name: "New Tab",
+      ext: "",
+      kind: "newtab",
+      localUrl: "",
+      encoding: "UTF-8",
+      size: 0,
+      modTime: 0,
+      isTooLarge: false,
+      diskContent: "",
+      content: "",
+      dirty: false,
+      preview: false,
+      viewMode: "preview",
+      externalChangePending: false,
+      reloadNonce: 0,
+      history: [{ kind: "newtab", host: "", path: "", rootPath: "", scrollX: 0, scrollY: 0 }],
+      historyIndex: 0,
+      focusAddressNonce: Date.now(),
+      loading: false,
+    };
+    setTabs((prev) => [...prev, tab]);
+    setActiveTabId(id);
+    setBrowserNavError(null);
+  }, []);
+
   const closeTab = useCallback((tabId: string, unwatch = true) => {
     const closing = tabsRef.current.find((t) => t.id === tabId);
-    if (unwatch && closing && !closing.host) {
-      void UnwatchFile(closing.path);
+    if (unwatch && closing && !closing.host && closing.path) {
+      const othersWatchSame = tabsRef.current.some(
+        (t) =>
+          t.id !== tabId &&
+          !t.host &&
+          t.path &&
+          normalizePathKey(t.path, osNameRef.current) ===
+            normalizePathKey(closing.path, osNameRef.current)
+      );
+      if (!othersWatchSame) {
+        void UnwatchFile(closing.path);
+      }
+    }
+    if (keptHtmlFrameRef.current?.tabId === tabId) {
+      setKeptHtmlFrame(null);
     }
 
     setTabs((prev) => {
@@ -1489,10 +1988,35 @@ export default function App() {
     });
   }, []);
 
+  const openFileInNewWindow = useCallback(
+    async (host: string, filePath: string, rootPath: string) => {
+      try {
+        await OpenTabInNewWindow({
+          host,
+          path: filePath,
+          rootPath,
+          viewMode: "",
+          line: 0,
+          dirty: false,
+          content: "",
+          screenX: 0,
+          screenY: 0,
+          workspaceId: effectiveWorkspaceId,
+        });
+      } catch (err) {
+        pushToast(
+          `Could not open new window: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [pushToast, effectiveWorkspaceId]
+  );
+
   const detachTabToNewWindow = useCallback(
     async (tabId: string, screenX = 0, screenY = 0) => {
       const target = tabsRef.current.find((t) => t.id === tabId);
-      if (!target) return;
+      if (!target || !target.path || target.kind === "newtab" || target.kind === "web") return;
       try {
         await OpenTabInNewWindow({
           host: target.host,
@@ -1504,6 +2028,7 @@ export default function App() {
           content: target.dirty ? target.content : "",
           screenX: Math.round(screenX),
           screenY: Math.round(screenY),
+          workspaceId: effectiveWorkspaceId,
         });
         closeTab(target.id, false);
       } catch (err) {
@@ -1513,7 +2038,7 @@ export default function App() {
         );
       }
     },
-    [closeTab, pushToast]
+    [closeTab, pushToast, effectiveWorkspaceId]
   );
 
   const closeAllTabs = useCallback(() => {
@@ -1618,7 +2143,22 @@ export default function App() {
   const reloadTabFromDisk = useCallback(
     async (tabId: string) => {
       const target = tabsRef.current.find((t) => t.id === tabId);
-      if (!target) return;
+      if (!target || target.kind === "newtab") return;
+      if (target.kind === "web") {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  reloadNonce: t.reloadNonce + 1,
+                  scrollRestoreNonce: (t.scrollRestoreNonce ?? 0) + 1,
+                }
+              : t
+          )
+        );
+        return;
+      }
+      if (!target.path) return;
       try {
         const fc = target.host
           ? await ReadFileRemote(target.host, target.path)
@@ -1640,6 +2180,7 @@ export default function App() {
                   dirty: false,
                   externalChangePending: false,
                   reloadNonce: t.reloadNonce + 1,
+                  scrollRestoreNonce: (t.scrollRestoreNonce ?? 0) + 1,
                   error: undefined,
                 }
               : t
@@ -1651,6 +2192,513 @@ export default function App() {
     },
     [pushToast]
   );
+
+  const updateTabScroll = useCallback((tabId: string, scrollX: number, scrollY: number) => {
+    const tab = tabsRef.current.find((t) => t.id === tabId);
+    if (!tab) return;
+    const entry = tab.history[tab.historyIndex];
+    if (!entry) return;
+    entry.scrollX = scrollX;
+    entry.scrollY = scrollY;
+  }, []);
+
+  const focusActiveTabAddressBar = useCallback(() => {
+    if (!activeTabId) return;
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeTabId ? { ...t, focusAddressNonce: Date.now() } : t
+      )
+    );
+  }, [activeTabId]);
+
+  const unwatchIfUnused = useCallback((host: string, filePath: string, ignoreTabId: string) => {
+    if (host || !filePath) return;
+    const norm = normalizePathKey(filePath, osNameRef.current);
+    const stillUsed = tabsRef.current.some(
+      (t) =>
+        t.id !== ignoreTabId &&
+        !t.host &&
+        t.path &&
+        normalizePathKey(t.path, osNameRef.current) === norm
+    );
+    if (!stillUsed) {
+      void UnwatchFile(filePath);
+    }
+  }, []);
+
+  const loadFileIntoTab = useCallback(
+    async (
+      tabId: string,
+      host: string,
+      filePath: string,
+      rootPath: string,
+      options?: {
+        pushHistory?: boolean;
+        targetHistoryIndex?: number;
+        hash?: string;
+        allowNonPreview?: boolean;
+      }
+    ) => {
+      const curTab = tabsRef.current.find((t) => t.id === tabId);
+      if (!curTab) return;
+
+      const prevHost = curTab.host;
+      const prevPath = curTab.path;
+      const hash = options?.hash || "";
+
+      try {
+        const fc = host ? await ReadFileRemote(host, filePath) : await ReadFile(filePath);
+        if (!fc) throw new Error("Empty file response");
+
+        const latestTab = tabsRef.current.find((t) => t.id === tabId);
+        if (!latestTab) {
+          if (!host) void UnwatchFile(fc.path);
+          return;
+        }
+
+        // Code/binary files open in a dedicated code tab unless replacing an empty New Tab.
+        if (!isPreviewBrowserKind(fc.kind) && !options?.allowNonPreview) {
+          void openFile(host, fc.path, rootPath, false, { preview: false });
+          return;
+        }
+
+        const s = settingsRef.current;
+        const nextViewMode: ViewMode =
+          fc.kind === "markdown"
+            ? (s.defaultMarkdownView as ViewMode)
+            : fc.kind === "html" || fc.kind === "svg"
+              ? (s.defaultHtmlView as ViewMode)
+              : defaultViewModeForKind(fc.kind);
+
+        setBrowserNavError(null);
+        setTabs((prev) =>
+          prev.map((t) => {
+            if (t.id !== tabId) return t;
+            let nextHistory = t.history;
+            let nextIndex = t.historyIndex;
+
+            if (options?.targetHistoryIndex !== undefined) {
+              nextIndex = Math.max(0, Math.min(options.targetHistoryIndex, t.history.length - 1));
+            } else if (options?.pushHistory) {
+              const newEntry: TabHistoryEntry = {
+                kind: "file",
+                host,
+                path: fc.path,
+                rootPath,
+                hash,
+                scrollX: 0,
+                scrollY: 0,
+              };
+              const curEntry = t.history[t.historyIndex];
+              if (t.history.length === 1 && curEntry?.kind === "newtab") {
+                // Replace initial blank New Tab entry so Back stays clean on first page.
+                nextHistory = [newEntry];
+                nextIndex = 0;
+              } else {
+                const sameAsCur =
+                  curEntry &&
+                  curEntry.kind === "file" &&
+                  curEntry.host === host &&
+                  normalizePathKey(curEntry.path, osNameRef.current) ===
+                    normalizePathKey(fc.path, osNameRef.current) &&
+                  (curEntry.hash || "") === hash;
+                if (!sameAsCur) {
+                  nextHistory = [...t.history.slice(0, t.historyIndex + 1), newEntry];
+                  nextIndex = nextHistory.length - 1;
+                }
+              }
+            }
+
+            return {
+              ...t,
+              host,
+              path: fc.path,
+              rootPath,
+              name: fc.name,
+              ext: fc.ext,
+              kind: fc.kind,
+              localUrl: fc.localUrl,
+              webUrl: undefined,
+              hash,
+              encoding: fc.encoding,
+              size: fc.size,
+              modTime: fc.modTime,
+              isTooLarge: fc.isTooLarge,
+              diskContent: fc.content,
+              content: fc.content,
+              dirty: false,
+              preview: false,
+              externalChangePending: false,
+              viewMode: nextViewMode,
+              jumpToLine: undefined,
+              history: nextHistory,
+              historyIndex: nextIndex,
+              scrollRestoreNonce: (t.scrollRestoreNonce ?? 0) + 1,
+              loading: false,
+              error: undefined,
+            };
+          })
+        );
+
+        if (
+          prevPath &&
+          (prevHost !== host ||
+            normalizePathKey(prevPath, osNameRef.current) !==
+              normalizePathKey(fc.path, osNameRef.current))
+        ) {
+          unwatchIfUnused(prevHost, prevPath, tabId);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setBrowserNavError(msg);
+      }
+    },
+    [openFile, unwatchIfUnused]
+  );
+
+  const navigateTabToWeb = useCallback(
+    (
+      tabId: string,
+      webUrl: string,
+      options?: { pushHistory?: boolean; targetHistoryIndex?: number }
+    ) => {
+      const curTab = tabsRef.current.find((t) => t.id === tabId);
+      if (!curTab) return;
+      const prevHost = curTab.host;
+      const prevPath = curTab.path;
+
+      let title = webUrl;
+      try {
+        const parsed = new URL(webUrl);
+        title = parsed.hostname || webUrl;
+      } catch {
+        // keep raw
+      }
+
+      setBrowserNavError(null);
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== tabId) return t;
+          let nextHistory = t.history;
+          let nextIndex = t.historyIndex;
+
+          if (options?.targetHistoryIndex !== undefined) {
+            nextIndex = Math.max(0, Math.min(options.targetHistoryIndex, t.history.length - 1));
+          } else if (options?.pushHistory) {
+            const newEntry: TabHistoryEntry = {
+              kind: "web",
+              host: "",
+              path: "",
+              rootPath: "",
+              webUrl,
+              scrollX: 0,
+              scrollY: 0,
+            };
+            const curEntry = t.history[t.historyIndex];
+            if (t.history.length === 1 && curEntry?.kind === "newtab") {
+              nextHistory = [newEntry];
+              nextIndex = 0;
+            } else if (!(curEntry?.kind === "web" && curEntry.webUrl === webUrl)) {
+              nextHistory = [...t.history.slice(0, t.historyIndex + 1), newEntry];
+              nextIndex = nextHistory.length - 1;
+            }
+          }
+
+          return {
+            ...t,
+            host: "",
+            path: "",
+            rootPath: "",
+            name: title,
+            ext: "",
+            kind: "web",
+            localUrl: "",
+            webUrl,
+            hash: "",
+            encoding: "UTF-8",
+            size: 0,
+            modTime: 0,
+            isTooLarge: false,
+            diskContent: "",
+            content: "",
+            dirty: false,
+            preview: false,
+            externalChangePending: false,
+            viewMode: "preview",
+            jumpToLine: undefined,
+            history: nextHistory,
+            historyIndex: nextIndex,
+            scrollRestoreNonce: (t.scrollRestoreNonce ?? 0) + 1,
+            loading: false,
+            error: undefined,
+          };
+        })
+      );
+
+      if (prevPath) {
+        unwatchIfUnused(prevHost, prevPath, tabId);
+      }
+    },
+    [unwatchIfUnused]
+  );
+
+  const navigateTabToAssetUrl = useCallback(
+    async (tabId: string, rawUrl: string) => {
+      const curTab = tabsRef.current.find((t) => t.id === tabId);
+      if (!curTab) return;
+      if (curTab.dirty && !window.confirm("Discard unsaved changes in this tab?")) return;
+
+      const hashIdx = rawUrl.indexOf("#");
+      const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+
+      try {
+        const target = await ResolveAssetURLToTarget(rawUrl);
+        if (!target || !target.path) {
+          setBrowserNavError("Unable to resolve link target");
+          return;
+        }
+        const resolvedRoot =
+          target.rootPath?.trim() ||
+          curTab.rootPath ||
+          target.path.replace(/[\\/][^\\/]+$/, "") ||
+          target.path;
+        await loadFileIntoTab(tabId, target.host || "", target.path, resolvedRoot, {
+          pushHistory: true,
+          hash,
+          allowNonPreview: curTab.kind === "newtab",
+        });
+      } catch (err) {
+        setBrowserNavError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadFileIntoTab]
+  );
+
+  const navigateTabToAddress = useCallback(
+    async (tabId: string, rawInput: string) => {
+      const curTab = tabsRef.current.find((t) => t.id === tabId);
+      if (!curTab) return;
+      if (curTab.dirty && !window.confirm("Discard unsaved changes in this tab?")) return;
+
+      const trimmed = rawInput.trim();
+      if (!trimmed) return;
+
+      if (/^https?:\/\//i.test(trimmed)) {
+        navigateTabToWeb(tabId, trimmed, { pushHistory: true });
+        return;
+      }
+      if (/^localhost(:\d+)?(\/|$)/i.test(trimmed)) {
+        navigateTabToWeb(tabId, `http://${trimmed}`, { pushHistory: true });
+        return;
+      }
+
+      try {
+        const resolved = await ResolveNavigationTarget(trimmed);
+        if (!resolved) {
+          setBrowserNavError("Unable to open address");
+          return;
+        }
+        if (/^https?:\/\//i.test(resolved)) {
+          navigateTabToWeb(tabId, resolved, { pushHistory: true });
+          return;
+        }
+        await navigateTabToAssetUrl(tabId, resolved);
+      } catch (err) {
+        const inferredWebUrl = inferWebUrlFromInput(trimmed);
+        if (inferredWebUrl) {
+          navigateTabToWeb(tabId, inferredWebUrl, { pushHistory: true });
+          return;
+        }
+        setBrowserNavError(err instanceof Error ? err.message : "Unable to open address");
+      }
+    },
+    [navigateTabToWeb, navigateTabToAssetUrl]
+  );
+
+  const handleTabHashNavigate = useCallback((tabId: string, nextHash: string) => {
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== tabId) return t;
+        const curEntry = t.history[t.historyIndex];
+        if (!curEntry || curEntry.kind !== "file" || (curEntry.hash || "") === nextHash) {
+          return t;
+        }
+        const nextEntry: TabHistoryEntry = {
+          ...curEntry,
+          hash: nextHash,
+          scrollX: 0,
+          scrollY: 0,
+        };
+        const nextHistory = [...t.history.slice(0, t.historyIndex + 1), nextEntry];
+        return {
+          ...t,
+          hash: nextHash,
+          history: nextHistory,
+          historyIndex: nextHistory.length - 1,
+        };
+      })
+    );
+  }, []);
+
+  const navigateTabHistory = useCallback(
+    async (tabId: string, delta: -1 | 1) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return;
+      const nextIdx = tab.historyIndex + delta;
+      if (nextIdx < 0 || nextIdx >= tab.history.length) return;
+      if (tab.dirty && !window.confirm("Discard unsaved changes in this tab?")) return;
+
+      const target = tab.history[nextIdx];
+      if (!target) return;
+
+      setBrowserNavError(null);
+
+      if (target.kind === "newtab") {
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  host: "",
+                  path: "",
+                  rootPath: "",
+                  name: "New Tab",
+                  ext: "",
+                  kind: "newtab",
+                  localUrl: "",
+                  webUrl: undefined,
+                  hash: "",
+                  viewMode: "preview",
+                  historyIndex: nextIdx,
+                  focusAddressNonce: Date.now(),
+                  loading: false,
+                  error: undefined,
+                }
+              : t
+          )
+        );
+        return;
+      }
+
+      if (target.kind === "web") {
+        navigateTabToWeb(tabId, target.webUrl || "", { targetHistoryIndex: nextIdx });
+        return;
+      }
+
+      // Fast path: if returning to the kept-alive HTML iframe for this exact tab & file,
+      // restore immediately without re-reading disk or unmounting/reloading the iframe.
+      const kept = keptHtmlFrameRef.current;
+      if (
+        kept &&
+        kept.tabId === tabId &&
+        kept.kind === "html" &&
+        kept.host === target.host &&
+        normalizePathKey(kept.path, osNameRef.current) ===
+          normalizePathKey(target.path, osNameRef.current)
+      ) {
+        const prevHost = tab.host;
+        const prevPath = tab.path;
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  host: kept.host,
+                  path: kept.path,
+                  rootPath: kept.rootPath,
+                  name: kept.name,
+                  ext: kept.ext,
+                  kind: "html",
+                  localUrl: kept.localUrl,
+                  webUrl: undefined,
+                  hash: target.hash || "",
+                  encoding: kept.encoding,
+                  size: kept.size,
+                  modTime: kept.modTime,
+                  isTooLarge: kept.isTooLarge,
+                  diskContent: kept.diskContent,
+                  content: kept.content,
+                  dirty: false,
+                  externalChangePending: false,
+                  viewMode: "preview",
+                  historyIndex: nextIdx,
+                  reloadNonce: kept.reloadNonce,
+                  loading: false,
+                  error: undefined,
+                }
+              : t
+          )
+        );
+        if (
+          prevPath &&
+          (prevHost !== kept.host ||
+            normalizePathKey(prevPath, osNameRef.current) !==
+              normalizePathKey(kept.path, osNameRef.current))
+        ) {
+          unwatchIfUnused(prevHost, prevPath, tabId);
+        }
+        return;
+      }
+
+      await loadFileIntoTab(tabId, target.host, target.path, target.rootPath, {
+        targetHistoryIndex: nextIdx,
+        hash: target.hash || "",
+        allowNonPreview: true,
+      });
+    },
+    [loadFileIntoTab, navigateTabToWeb, unwatchIfUnused]
+  );
+
+  // Keep the active tab's last HTML/web iframe mounted & hidden when drilling into media/PDF/markdown
+  // so hitting Back returns instantaneously without reloading heavy image pages.
+  useEffect(() => {
+    setBrowserNavError(null);
+    if (!activeTab) {
+      setKeptHtmlFrame(null);
+      return;
+    }
+    if (
+      (activeTab.kind === "html" || activeTab.kind === "web") &&
+      activeTab.viewMode === "preview" &&
+      !activeTab.loading &&
+      !activeTab.error &&
+      (activeTab.kind === "web" ? Boolean(activeTab.webUrl) : Boolean(activeTab.localUrl))
+    ) {
+      setKeptHtmlFrame({
+        tabId: activeTab.id,
+        kind: activeTab.kind,
+        host: activeTab.host,
+        path: activeTab.path,
+        rootPath: activeTab.rootPath,
+        name: activeTab.name,
+        ext: activeTab.ext,
+        localUrl: activeTab.localUrl,
+        webUrl: activeTab.webUrl,
+        hash: activeTab.hash,
+        encoding: activeTab.encoding,
+        size: activeTab.size,
+        modTime: activeTab.modTime,
+        isTooLarge: activeTab.isTooLarge,
+        diskContent: activeTab.diskContent,
+        content: activeTab.content,
+        reloadNonce: activeTab.reloadNonce,
+      });
+      return;
+    }
+
+    setKeptHtmlFrame((prev) => {
+      if (!prev || prev.tabId !== activeTab.id) return null;
+      const stillInHistory = activeTab.history.some((entry) =>
+        prev.kind === "web"
+          ? entry.kind === "web" && entry.webUrl === prev.webUrl
+          : entry.kind === "file" &&
+            entry.host === prev.host &&
+            normalizePathKey(entry.path, osNameRef.current) ===
+              normalizePathKey(prev.path, osNameRef.current)
+      );
+      return stillInHistory ? prev : null;
+    });
+  }, [activeTab]);
 
   const changeViewMode = useCallback((tabId: string, mode: ViewMode) => {
     setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, viewMode: mode } : t)));
@@ -1680,11 +2728,14 @@ export default function App() {
 
   const handleAddManualFolder = useCallback(async () => {
     try {
-      const added = await PickAndAddFolder();
+      const added = await PickAndAddFolderForWorkspace(effectiveWorkspaceId);
       if (!added) return;
-      const updated = await GetManualRoots();
+      const updated = await GetManualRootsForWorkspace(effectiveWorkspaceId);
       setManualRoots(updated ?? []);
-      const scope = settingsRef.current.groupBySession ? PINNED_TREE_SCOPE : "";
+      const scope =
+        settingsRef.current.groupBySession && windowScope.kind !== "folder"
+          ? PINNED_TREE_SCOPE
+          : "";
       const key = treeNodeKey(scope, "", added.path, osNameRef.current);
       expandedDirMetaRef.current[key] = {
         scope,
@@ -1701,31 +2752,154 @@ export default function App() {
     } catch (err) {
       pushToast(`Could not add folder: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
-  }, [loadDirectory, pushToast, schedulePersistTreeState]);
+  }, [effectiveWorkspaceId, windowScope.kind, loadDirectory, pushToast, schedulePersistTreeState]);
 
   const handlePinFolder = useCallback(
     async (dirPath: string) => {
       try {
-        const added = await AddManualRoot(dirPath);
+        const added = await AddManualRootForWorkspace(effectiveWorkspaceId, dirPath);
         if (!added) return;
-        const updated = await GetManualRoots();
+        const updated = await GetManualRootsForWorkspace(effectiveWorkspaceId);
         setManualRoots(updated ?? []);
         pushToast(`Pinned ${added.name}`, "success");
       } catch (err) {
         pushToast(`Could not pin folder: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [pushToast]
+    [effectiveWorkspaceId, pushToast]
   );
 
   const handleRemoveManualRoot = useCallback(
     async (dirPath: string) => {
-      await RemoveManualRoot(dirPath);
-      const updated = await GetManualRoots();
+      await RemoveManualRootForWorkspace(effectiveWorkspaceId, dirPath);
+      const updated = await GetManualRootsForWorkspace(effectiveWorkspaceId);
       setManualRoots(updated ?? []);
+    },
+    [effectiveWorkspaceId]
+  );
+
+  const handleCreateWorkspace = useCallback(
+    async (req: CreateWorkspaceRequest) => {
+      try {
+        const created = await CreateOrOpenWorkspace(req);
+        if (created) {
+          pushToast(`Opened workspace "${created.name}"`, "success");
+        }
+      } catch (err) {
+        pushToast(
+          `Could not open workspace: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handlePickFolderWorkspace = useCallback(async () => {
+    try {
+      const created = await CreateOrOpenFolderWorkspaceFromPicker();
+      if (created) {
+        pushToast(`Opened workspace "${created.name}"`, "success");
+      }
+    } catch (err) {
+      pushToast(
+        `Could not open workspace: ${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    }
+  }, [pushToast]);
+
+  const handleOpenWorkspace = useCallback(
+    async (workspaceId: string) => {
+      try {
+        await OpenWorkspace(workspaceId);
+      } catch (err) {
+        pushToast(
+          `Could not open workspace: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleCloseWorkspaceWindow = useCallback(async (workspaceId: string) => {
+    try {
+      await CloseWorkspaceWindow(workspaceId);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleUpdateWorkspace = useCallback(
+    async (req: UpdateWorkspaceRequest) => {
+      try {
+        await UpdateWorkspace(req);
+      } catch (err) {
+        pushToast(
+          `Could not update workspace: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleRemoveWorkspace = useCallback(
+    async (workspaceId: string) => {
+      try {
+        await RemoveWorkspace(workspaceId);
+        pushToast("Workspace returned to Main", "info");
+      } catch (err) {
+        pushToast(
+          `Could not remove workspace: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleFocusMain = useCallback(async () => {
+    try {
+      await FocusOrOpenMainWindow();
+    } catch (err) {
+      pushToast(
+        `Could not focus Main window: ${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    }
+  }, [pushToast]);
+
+  const handleReopenLastWorkspaceSet = useCallback(async () => {
+    try {
+      await ReopenLastWorkspaceSet();
+    } catch (err) {
+      pushToast(
+        `Could not reopen workspace set: ${err instanceof Error ? err.message : String(err)}`,
+        "error"
+      );
+    }
+  }, [pushToast]);
+
+  const openWorkspaceSwitcherPopover = useCallback(
+    (anchor?: { left: number; top: number }) => {
+      if (anchor) {
+        setWorkspaceSwitcherAnchor(anchor);
+      } else {
+        setWorkspaceSwitcherAnchor({ left: 16, top: 82 });
+      }
+      setWorkspaceSwitcherOpen(true);
     },
     []
   );
+
+  const openWorkspaceSettings = useCallback((wsId: string) => {
+    setWorkspaceSwitcherOpen(false);
+    setSettingsWorkspaceId(wsId && wsId !== MAIN_WORKSPACE_ID ? wsId : null);
+    setSettingsInitialTab("workspace");
+    setSettingsOpen(true);
+  }, []);
 
   const handleOpenInRex = useCallback(
     async (host: string, sessionId: string, cwd: string) => {
@@ -1917,7 +3091,26 @@ export default function App() {
           setSettingsOpen(true);
           break;
         case "app.quit":
-          void Application.Quit();
+          void QuitApp().catch(() => Application.Quit());
+          break;
+        case "window.switcher":
+          if (workspaceSwitcherOpen) {
+            setWorkspaceSwitcherOpen(false);
+          } else {
+            openWorkspaceSwitcherPopover();
+          }
+          break;
+        case "window.focus-main":
+          void handleFocusMain();
+          break;
+        case "window.reopen-last-set":
+          void handleReopenLastWorkspaceSet();
+          break;
+        case "window.customize":
+          openWorkspaceSettings(currentWorkspace?.id ?? MAIN_WORKSPACE_ID);
+          break;
+        case "window.close":
+          void Window.Close();
           break;
         case "edit.undo":
         case "edit.redo":
@@ -1976,19 +3169,28 @@ export default function App() {
       updateSettings,
       cycleActiveViewMode,
       handleRefreshRex,
+      workspaceSwitcherOpen,
+      openWorkspaceSwitcherPopover,
+      openWorkspaceSettings,
+      handleFocusMain,
+      handleReopenLastWorkspaceSet,
+      currentWorkspace,
     ]
   );
 
-  // Listen to macOS native menu bar commands emitted from Go.
+  // Listen to macOS native menu bar commands emitted from Go (targeted to the focused window).
   useEffect(() => {
     const offCmd = Events.On(UiAppCommand, (ev) => {
       const payload = ev.data as AppCommandEvent;
-      if (payload?.command) {
-        dispatchAppCommand(payload.command);
+      if (!payload?.command) return;
+      const targetWin = payload.targetWindowId?.trim() || "";
+      if (targetWin && targetWin !== windowInstanceId) {
+        return;
       }
+      dispatchAppCommand(payload.command);
     });
     return () => offCmd();
-  }, [dispatchAppCommand]);
+  }, [dispatchAppCommand, windowInstanceId]);
 
   // Global cross-platform keyboard shortcuts.
   useEffect(() => {
@@ -1997,6 +3199,25 @@ export default function App() {
         e.preventDefault();
         toggleWordWrap();
         return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === "ArrowLeft" && activeTabId) {
+          const curTab = tabsRef.current.find((t) => t.id === activeTabId);
+          if (curTab && isPreviewBrowserKind(curTab.kind) && curTab.viewMode !== "source") {
+            e.preventDefault();
+            void navigateTabHistory(activeTabId, -1);
+            return;
+          }
+        }
+        if (e.key === "ArrowRight" && activeTabId) {
+          const curTab = tabsRef.current.find((t) => t.id === activeTabId);
+          if (curTab && isPreviewBrowserKind(curTab.kind) && curTab.viewMode !== "source") {
+            e.preventDefault();
+            void navigateTabHistory(activeTabId, 1);
+            return;
+          }
+        }
       }
 
       if (!isModEvent(e, osNameRef.current)) return;
@@ -2049,6 +3270,27 @@ export default function App() {
       if (key === "p" && !e.shiftKey) {
         e.preventDefault();
         setQuickOpenOpen((v) => !v);
+      } else if (key === "t" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        openNewTab();
+      } else if (key === "l" && !e.shiftKey && !e.altKey) {
+        const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+        if (curTab && isPreviewBrowserKind(curTab.kind) && curTab.viewMode !== "source") {
+          e.preventDefault();
+          focusActiveTabAddressBar();
+        }
+      } else if (mac && key === "[" && !e.shiftKey && !e.altKey) {
+        const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+        if (curTab && isPreviewBrowserKind(curTab.kind) && curTab.viewMode !== "source") {
+          e.preventDefault();
+          void navigateTabHistory(curTab.id, -1);
+        }
+      } else if (mac && key === "]" && !e.shiftKey && !e.altKey) {
+        const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+        if (curTab && isPreviewBrowserKind(curTab.kind) && curTab.viewMode !== "source") {
+          e.preventDefault();
+          void navigateTabHistory(curTab.id, 1);
+        }
       } else if (key === "," && !e.shiftKey) {
         e.preventDefault();
         setSettingsOpen((v) => !v);
@@ -2058,6 +3300,16 @@ export default function App() {
       } else if (key === "b" && !e.shiftKey) {
         e.preventDefault();
         toggleSidebarOpen();
+      } else if (key === "w" && e.shiftKey) {
+        e.preventDefault();
+        if (workspaceSwitcherOpen) {
+          setWorkspaceSwitcherOpen(false);
+        } else {
+          openWorkspaceSwitcherPopover();
+        }
+      } else if (key === "m" && e.shiftKey) {
+        e.preventDefault();
+        void handleFocusMain();
       } else if (key === "w" && !e.shiftKey) {
         if (activeTabId) {
           e.preventDefault();
@@ -2080,6 +3332,9 @@ export default function App() {
   }, [
     activeTabId,
     closeTab,
+    openNewTab,
+    focusActiveTabAddressBar,
+    navigateTabHistory,
     saveTab,
     cycleActiveViewMode,
     toggleWordWrap,
@@ -2088,6 +3343,9 @@ export default function App() {
     settingsOpen,
     promptDialog,
     toggleSidebarOpen,
+    workspaceSwitcherOpen,
+    openWorkspaceSwitcherPopover,
+    handleFocusMain,
   ]);
 
   // Sidebar drag resize (works cleanly for both Left and Right docked positions, persists on mouseup).
@@ -2112,20 +3370,53 @@ export default function App() {
     };
   }, [isResizing, sidebarPos, updateSettings]);
 
-  const handleOpenRelativeLink = useCallback(
-    async (host: string, basePath: string, rootPath: string, href: string) => {
+  const handleOpenBrowserAssetInNewTab = useCallback(
+    async (rawUrl: string, fallbackRootPath: string) => {
       try {
+        const target = await ResolveAssetURLToTarget(rawUrl);
+        if (!target || !target.path) {
+          pushToast("Could not resolve target to open in a new tab", "error");
+          return;
+        }
+        const resolvedRoot =
+          target.rootPath?.trim() ||
+          fallbackRootPath ||
+          target.path.replace(/[\\/][^\\/]+$/, "") ||
+          target.path;
+        void openFile(target.host || "", target.path, resolvedRoot, false, {
+          preview: false,
+          toastOnError: true,
+        });
+      } catch (err) {
+        pushToast(
+          `Could not open in new tab: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [openFile, pushToast]
+  );
+
+  const handleOpenRelativeLink = useCallback(
+    async (tabId: string, host: string, basePath: string, rootPath: string, href: string) => {
+      try {
+        const hashIdx = href.indexOf("#");
+        const cleanHref = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+        const hash = hashIdx >= 0 ? href.slice(hashIdx) : "";
         const targetPath = host
-          ? await ResolveRemoteRelativePath(basePath, href)
-          : await ResolveRelativePath(basePath, href);
+          ? await ResolveRemoteRelativePath(basePath, cleanHref)
+          : await ResolveRelativePath(basePath, cleanHref);
         if (targetPath) {
-          void openFile(host, targetPath, rootPath, false);
+          await loadFileIntoTab(tabId, host, targetPath, rootPath, {
+            pushHistory: true,
+            hash,
+          });
         }
       } catch {
         pushToast(`Could not open link: ${href}`, "error");
       }
     },
-    [openFile, pushToast]
+    [loadFileIntoTab, pushToast]
   );
 
   const handleCreateFile = useCallback(
@@ -2235,6 +3526,16 @@ export default function App() {
     !activeTab.isTooLarge
   );
 
+  const workspaceStatusBanner = useMemo(
+    () => getWorkspaceStatusBanner(windowScope, rexState),
+    [windowScope, rexState]
+  );
+
+  const canReopenLastWorkspaceSet = useMemo(() => {
+    const lastSet = workspacesState.lastMultiWindowSet ?? [];
+    return lastSet.length >= 2 && lastSet.some((id) => !openWorkspaceIds.has(id));
+  }, [workspacesState.lastMultiWindowSet, openWorkspaceIds]);
+
   const sidebarElement = sidebarOpen ? (
     <Sidebar
       width={sidebarWidth}
@@ -2254,6 +3555,51 @@ export default function App() {
       collapsedSessions={collapsedSessions}
       treeStateLoaded={treeStateLoaded}
       hasSavedTreeState={hasSavedTreeState}
+      windowScope={windowScope}
+      currentWorkspace={currentWorkspace}
+      workspaces={workspacesState.workspaces ?? []}
+      openWorkspaceIds={openWorkspaceIds}
+      workspaceSwitcherOpen={workspaceSwitcherOpen}
+      onToggleWorkspaceSwitcher={(anchor) => {
+        if (workspaceSwitcherOpen) {
+          setWorkspaceSwitcherOpen(false);
+        } else {
+          openWorkspaceSwitcherPopover(anchor);
+        }
+      }}
+      statusBanner={workspaceStatusBanner}
+      onStatusBannerAction={() => {
+        if (workspaceStatusBanner?.actionKind === "enable-host" && workspaceStatusBanner.hostToEnable) {
+          handleToggleRemoteHost(workspaceStatusBanner.hostToEnable, true);
+        } else {
+          void handleRefreshRex();
+        }
+      }}
+      onDissolveCurrentWorkspace={
+        currentWorkspace ? () => void handleRemoveWorkspace(currentWorkspace.id) : undefined
+      }
+      onOpenWorkspace={(wsId) => void handleOpenWorkspace(wsId)}
+      onWorkspacePortalContextMenu={(e, ws, isOpen) => {
+        setContextMenu(null);
+        setTabContextMenu(null);
+        setWorkspaceMenu({
+          kind: "portal",
+          x: e.clientX,
+          y: e.clientY,
+          workspace: ws,
+          isOpen,
+        });
+      }}
+      onSessionContextMenu={(e, session) => {
+        setContextMenu(null);
+        setTabContextMenu(null);
+        setWorkspaceMenu({
+          kind: "session",
+          x: e.clientX,
+          y: e.clientY,
+          session,
+        });
+      }}
       onToggleDir={handleToggleDir}
       onAutoExpandRoot={(scope, host, dirPath, sessionId, blockId) => {
         void expandDir(scope, host, dirPath, sessionId, blockId);
@@ -2265,6 +3611,7 @@ export default function App() {
       onContextMenu={(e, entry, rootPath, host, sessionId, blockId) => {
         e.preventDefault();
         e.stopPropagation();
+        setWorkspaceMenu(null);
         setContextMenu({
           x: e.clientX,
           y: e.clientY,
@@ -2323,6 +3670,18 @@ export default function App() {
         wordWrap={settings.wordWrap}
         updateAvailableVersion={updateInfo?.updateAvailable ? updateInfo.latestVersion : undefined}
         hasAgentIntegrationUpdate={!demoPreset?.active && hasAgentIntegrationUpdate}
+        currentWorkspace={currentWorkspace}
+        workspaceCount={(workspacesState.workspaces ?? []).length}
+        mainWindowOpen={workspacesState.mainOpen}
+        canReopenLastWorkspaceSet={canReopenLastWorkspaceSet}
+        workspaceSwitcherOpen={workspaceSwitcherOpen}
+        onToggleWorkspaceSwitcher={(anchor) => {
+          if (workspaceSwitcherOpen) {
+            setWorkspaceSwitcherOpen(false);
+          } else {
+            openWorkspaceSwitcherPopover(anchor);
+          }
+        }}
         onCommand={dispatchAppCommand}
         onOpenQuickOpen={() => setQuickOpenOpen(true)}
         onToggleSidebar={toggleSidebarOpen}
@@ -2349,6 +3708,7 @@ export default function App() {
               activeTabId={activeTabId}
               osName={rexState.os}
               onSelectTab={(id) => setActiveTabId(id)}
+              onNewTab={openNewTab}
               onPinTab={pinTab}
               onCloseTab={closeTab}
               onReorderTab={reorderTabs}
@@ -2406,8 +3766,147 @@ export default function App() {
             </div>
           )}
 
+          {/* Unified browser bar for all preview tabs & New Tab (never on code/binary/source view) */}
+          {activeTab &&
+            isPreviewBrowserKind(activeTab.kind) &&
+            activeTab.viewMode !== "source" && (
+              <BrowserBar
+                displayUrl={
+                  activeTab.kind === "newtab"
+                    ? ""
+                    : activeTab.kind === "web"
+                      ? activeTab.webUrl || ""
+                      : activeTab.host
+                        ? `rex://${activeTab.host}/${activeTab.path.replace(/\\/g, "/").replace(/^\/+/, "")}${activeTab.hash || ""}`
+                        : (() => {
+                            const displayPath = formatStatusBarPath(activeTab.path, activeTab.host);
+                            const slash = displayPath.replace(/\\/g, "/");
+                            return (slash.startsWith("/") ? `file://${slash}` : `file:///${slash}`) + (activeTab.hash || "");
+                          })()
+                }
+                isWebUrl={activeTab.kind === "web"}
+                isRemoteUrl={Boolean(activeTab.host)}
+                isNewTab={activeTab.kind === "newtab"}
+                canGoBack={activeTab.historyIndex > 0}
+                canGoForward={activeTab.historyIndex < activeTab.history.length - 1}
+                canReload={activeTab.kind !== "newtab"}
+                canDownloadRemote={Boolean(activeTab.host) && activeTab.kind !== "web"}
+                osName={rexState.os}
+                navError={browserNavError}
+                focusNonce={activeTab.focusAddressNonce}
+                onBack={() => void navigateTabHistory(activeTab.id, -1)}
+                onForward={() => void navigateTabHistory(activeTab.id, 1)}
+                onReload={() => void reloadTabFromDisk(activeTab.id)}
+                onNavigateAddress={(raw) => void navigateTabToAddress(activeTab.id, raw)}
+                onClearNavError={() => setBrowserNavError(null)}
+                onOpenExternal={() => {
+                  if (activeTab.kind === "web" && activeTab.webUrl) {
+                    void OpenWithDefaultApp(activeTab.webUrl);
+                  } else if (activeTab.path) {
+                    void OpenWithDefaultApp(activeTab.path);
+                  }
+                }}
+                onDownloadRemote={
+                  activeTab.host && activeTab.path
+                    ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
+                    : undefined
+                }
+              />
+            )}
+
           {/* Active tab content */}
           <div className="flex-1 min-h-0 relative overflow-hidden">
+            {/* Single stable slot for HTML/web preview so drilling into images/videos/PDF/markdown keeps the iframe mounted & hidden */}
+            {(() => {
+              if (!activeTab || activeTab.loading || activeTab.error || activeTab.isTooLarge) {
+                return null;
+              }
+              const isActiveHtmlOrWeb = activeTab.kind === "html" || activeTab.kind === "web";
+              const isKeptHtml =
+                !isActiveHtmlOrWeb &&
+                keptHtmlFrame !== null &&
+                keptHtmlFrame.tabId === activeTab.id;
+              if (!isActiveHtmlOrWeb && !isKeptHtml) return null;
+
+              const slotKind: "html" | "web" = isActiveHtmlOrWeb
+                ? (activeTab.kind as "html" | "web")
+                : keptHtmlFrame!.kind;
+              const slotHost = isActiveHtmlOrWeb ? activeTab.host : keptHtmlFrame!.host;
+              const slotPath = isActiveHtmlOrWeb ? activeTab.path : keptHtmlFrame!.path;
+              const slotName = isActiveHtmlOrWeb ? activeTab.name : keptHtmlFrame!.name;
+              const slotContent = isActiveHtmlOrWeb ? activeTab.content : keptHtmlFrame!.content;
+              const slotLocalUrl = isActiveHtmlOrWeb ? activeTab.localUrl : keptHtmlFrame!.localUrl;
+              const slotWebUrl = isActiveHtmlOrWeb ? activeTab.webUrl : keptHtmlFrame!.webUrl;
+              const slotHash = isActiveHtmlOrWeb ? activeTab.hash : keptHtmlFrame!.hash;
+              const slotReloadNonce = isActiveHtmlOrWeb
+                ? activeTab.reloadNonce
+                : keptHtmlFrame!.reloadNonce;
+              const slotViewMode: ViewMode = isActiveHtmlOrWeb ? activeTab.viewMode : "preview";
+              const slotKey = `html-${activeTab.id}-${slotKind === "web" ? slotWebUrl : slotLocalUrl}`;
+
+              return (
+                <HtmlPreview
+                  key={slotKey}
+                  kind={slotKind}
+                  host={slotHost}
+                  filePath={slotPath}
+                  fileName={slotName}
+                  content={slotContent}
+                  localUrl={slotLocalUrl}
+                  webUrl={slotWebUrl}
+                  hash={slotHash}
+                  reloadNonce={slotReloadNonce}
+                  viewMode={slotViewMode}
+                  settings={settings}
+                  isLightTheme={lightMode}
+                  jumpToLine={isActiveHtmlOrWeb ? activeTab.jumpToLine : undefined}
+                  jumpToLineNonce={isActiveHtmlOrWeb ? activeTab.jumpToLineNonce : undefined}
+                  hidden={!isActiveHtmlOrWeb}
+                  canGoBack={activeTab.historyIndex > 0}
+                  canGoForward={activeTab.historyIndex < activeTab.history.length - 1}
+                  initialScroll={{
+                    x: activeTab.history[activeTab.historyIndex]?.scrollX ?? 0,
+                    y: activeTab.history[activeTab.historyIndex]?.scrollY ?? 0,
+                  }}
+                  scrollRestoreNonce={activeTab.scrollRestoreNonce ?? 0}
+                  osName={rexState.os}
+                  hasTargetRexBlock={availableBlocks.length > 0}
+                  targetRexBlock={effectiveTargetBlock}
+                  onToggleWordWrap={toggleWordWrap}
+                  onCopyRelativePath={() =>
+                    void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
+                  }
+                  onCopyAbsolutePath={() =>
+                    void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
+                  }
+                  onSendToRex={(mode) =>
+                    void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                  }
+                  onBack={() => void navigateTabHistory(activeTab.id, -1)}
+                  onForward={() => void navigateTabHistory(activeTab.id, 1)}
+                  onChange={(val) => handleEditorChange(activeTab.id, val)}
+                  onSave={() => void saveTab(activeTab.id)}
+                  onReload={() => void reloadTabFromDisk(activeTab.id)}
+                  onViewSource={() => changeViewMode(activeTab.id, "source")}
+                  onNavigateLink={(url) => void navigateTabToAssetUrl(activeTab.id, url)}
+                  onHashNavigate={(h) => handleTabHashNavigate(activeTab.id, h)}
+                  onScrollChange={(x, y) => updateTabScroll(activeTab.id, x, y)}
+                  onOpenInNewTab={(url) =>
+                    void handleOpenBrowserAssetInNewTab(url, activeTab.rootPath)
+                  }
+                  onOpenExternal={(target) =>
+                    void OpenWithDefaultApp(target || slotWebUrl || slotPath)
+                  }
+                  onDownloadRemote={
+                    slotHost && slotKind !== "web"
+                      ? () => void handleDownloadRemote(slotHost, slotPath)
+                      : undefined
+                  }
+                  onNotify={pushToast}
+                />
+              );
+            })()}
+
             {!activeTab ? (
               <div className="h-full flex flex-col items-center justify-center p-8 text-center select-none">
                 <div className="w-full max-w-md space-y-6">
@@ -2419,16 +3918,19 @@ export default function App() {
                     />
                     <div className="space-y-1">
                       <h1 className="text-lg font-medium tracking-tight text-[var(--text-heading)]">
-                        Loupe for Rex
+                        {currentWorkspace ? currentWorkspace.name : "Loupe for Rex"}
                       </h1>
                       <p className="text-[13px] text-[var(--text-muted)]">
-                        Workspace explorer, previewer, and editor for Rex
+                        {currentWorkspace
+                          ? "Isolated Loupe workspace window"
+                          : "Workspace explorer, previewer, and editor for Rex"}
                       </p>
                     </div>
                   </div>
 
                   <div className="space-y-2.5 text-[13px] max-w-[290px] mx-auto">
                     {[
+                      { label: "New Tab", keys: [mod, "T"] },
                       { label: "Quick Open", keys: [mod, "P"] },
                       { label: "Open Folder", keys: [mod, "O"] },
                       { label: "Toggle Sidebar", keys: [mod, "B"] },
@@ -2452,6 +3954,14 @@ export default function App() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={openNewTab}
+                      className="flex shrink-0 items-center gap-2 whitespace-nowrap px-3 py-1.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <span>New Tab</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setQuickOpenOpen(true)}
@@ -2479,6 +3989,8 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            ) : activeTab.kind === "newtab" ? (
+              <div className="h-full w-full bg-[var(--bg-base)]" />
             ) : activeTab.loading ? (
               <div className="h-full flex items-center justify-center text-sm text-[var(--text-muted)]">
                 Loading {activeTab.name}...
@@ -2504,7 +4016,7 @@ export default function App() {
               />
             ) : activeTab.kind === "markdown" ? (
               <MarkdownViewer
-                key={activeTab.id}
+                key={`${activeTab.id}::${activeTab.path}`}
                 content={activeTab.content}
                 fileName={activeTab.name}
                 localUrl={activeTab.localUrl}
@@ -2513,6 +4025,9 @@ export default function App() {
                 isLightTheme={lightMode}
                 jumpToLine={activeTab.jumpToLine}
                 jumpToLineNonce={activeTab.jumpToLineNonce}
+                initialScrollTop={activeTab.history[activeTab.historyIndex]?.scrollY ?? 0}
+                scrollRestoreNonce={activeTab.scrollRestoreNonce ?? 0}
+                onScrollChange={(y) => updateTabScroll(activeTab.id, 0, y)}
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
                 targetRexBlock={effectiveTargetBlock}
@@ -2530,15 +4045,22 @@ export default function App() {
                 onSave={() => void saveTab(activeTab.id)}
                 onChangeViewMode={(mode) => changeViewMode(activeTab.id, mode)}
                 onOpenRelativeLink={(href) =>
-                  void handleOpenRelativeLink(activeTab.host, activeTab.path, activeTab.rootPath, href)
+                  void handleOpenRelativeLink(
+                    activeTab.id,
+                    activeTab.host,
+                    activeTab.path,
+                    activeTab.rootPath,
+                    href
+                  )
                 }
                 onOpenExternalLink={(href) => void OpenWithDefaultApp(href)}
                 onNotify={pushToast}
               />
-            ) : activeTab.kind === "html" || activeTab.kind === "svg" ? (
+            ) : activeTab.kind === "html" || activeTab.kind === "web" ? null : activeTab.kind ===
+              "svg" ? (
               <HtmlPreview
-                key={activeTab.id}
-                kind={activeTab.kind}
+                key={`${activeTab.id}::${activeTab.path}`}
+                kind="svg"
                 host={activeTab.host}
                 filePath={activeTab.path}
                 fileName={activeTab.name}
@@ -2550,6 +4072,9 @@ export default function App() {
                 isLightTheme={lightMode}
                 jumpToLine={activeTab.jumpToLine}
                 jumpToLineNonce={activeTab.jumpToLineNonce}
+                hidden={false}
+                canGoBack={activeTab.historyIndex > 0}
+                canGoForward={activeTab.historyIndex < activeTab.history.length - 1}
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
                 targetRexBlock={effectiveTargetBlock}
@@ -2563,6 +4088,8 @@ export default function App() {
                 onSendToRex={(mode) =>
                   void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
                 }
+                onBack={() => void navigateTabHistory(activeTab.id, -1)}
+                onForward={() => void navigateTabHistory(activeTab.id, 1)}
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
                 onSave={() => void saveTab(activeTab.id)}
                 onReload={() => void reloadTabFromDisk(activeTab.id)}
@@ -2577,24 +4104,18 @@ export default function App() {
               />
             ) : activeTab.kind === "pdf" ? (
               <PdfViewer
-                key={activeTab.id}
+                key={`${activeTab.id}::${activeTab.path}`}
                 localUrl={activeTab.localUrl}
                 size={activeTab.size}
                 reloadNonce={activeTab.reloadNonce}
                 defaultRenderer={settings.defaultPdfRenderer as "pdfjs" | "native"}
                 isRemote={!!activeTab.host}
-                onOpenExternal={() => void OpenWithDefaultApp(activeTab.path)}
-                onDownloadRemote={
-                  activeTab.host
-                    ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
-                    : undefined
-                }
               />
             ) : activeTab.kind === "image" ||
               activeTab.kind === "video" ||
               activeTab.kind === "audio" ? (
               <MediaViewer
-                key={activeTab.id}
+                key={`${activeTab.id}::${activeTab.path}`}
                 kind={activeTab.kind}
                 name={activeTab.name}
                 localUrl={activeTab.localUrl}
@@ -2602,16 +4123,10 @@ export default function App() {
                 reloadNonce={activeTab.reloadNonce}
                 defaultCheckerboard={settings.imageCheckerboard}
                 isRemote={!!activeTab.host}
-                onOpenExternal={() => void OpenWithDefaultApp(activeTab.path)}
-                onDownloadRemote={
-                  activeTab.host
-                    ? () => void handleDownloadRemote(activeTab.host, activeTab.path)
-                    : undefined
-                }
               />
             ) : (
               <CodeEditor
-                key={activeTab.id}
+                key={`${activeTab.id}::${activeTab.path}`}
                 value={activeTab.content}
                 fileName={activeTab.name}
                 settings={settings}
@@ -2711,10 +4226,19 @@ export default function App() {
         defaultRexSubOpen={Boolean(contextMenu?.defaultRexSubOpen)}
         onClose={() => setContextMenu(null)}
         onOpen={(host, p, r, forceSrc) => void openFile(host, p, r, forceSrc)}
+        onOpenInNewWindow={(host, p, r) => void openFileInNewWindow(host, p, r)}
         onSendToRex={(host, p, r, targetBlock) =>
           void handleSendToRex(host, p, r, undefined, { targetBlock })
         }
         onOpenInRex={(host, sessionId, cwd) => void handleOpenInRex(host, sessionId, cwd)}
+        onOpenFolderWorkspace={(host, dirPath, name) =>
+          void handleCreateWorkspace({
+            scope: { kind: "folder", host, path: dirPath },
+            name,
+            color: "",
+            theme: "",
+          })
+        }
         onPinFolder={(p) => void handlePinFolder(p)}
         onUnpinFolder={(p) => void handleRemoveManualRoot(p)}
         onCopyPath={(p, r, mode) => void handleCopyPath(p, r, mode)}
@@ -2778,14 +4302,88 @@ export default function App() {
         hasAgentIntegrationUpdate={!demoPreset?.active && hasAgentIntegrationUpdate}
         agentSyncNonce={agentSyncNonce}
         onAgentStatusChanged={applyAgentIntegrationStatus}
+        workspace={
+          settingsWorkspaceId
+            ? ((workspacesState.workspaces ?? []).find((w) => w.id === settingsWorkspaceId) ??
+              currentWorkspace)
+            : currentWorkspace
+        }
+        onUpdateWorkspace={(req) => void handleUpdateWorkspace(req)}
+        onRemoveWorkspace={(wsId) => void handleRemoveWorkspace(wsId)}
         onClose={() => {
           setSettingsOpen(false);
           setSettingsInitialTab(undefined);
+          setSettingsWorkspaceId(null);
           refreshAgentIntegrationStatus();
         }}
         onUpdate={updateSettings}
         onToggleRemoteHost={handleToggleRemoteHost}
         onReset={handleResetSettings}
+      />
+
+      {/* Workspace Switcher Popover (Mod+Shift+W) */}
+      <WorkspaceSwitcher
+        open={workspaceSwitcherOpen}
+        anchorLeft={workspaceSwitcherAnchor.left}
+        anchorTop={workspaceSwitcherAnchor.top}
+        osName={rexState.os}
+        currentWorkspaceId={effectiveWorkspaceId}
+        workspacesState={workspacesState}
+        sessions={rexState.sessions ?? []}
+        hosts={rexState.hosts ?? []}
+        manualRoots={manualRoots}
+        onClose={() => {
+          setWorkspaceSwitcherOpen(false);
+        }}
+        onFocusMain={() => void handleFocusMain()}
+        onOpenWorkspace={(wsId) => void handleOpenWorkspace(wsId)}
+        onRemoveWorkspace={(wsId) => void handleRemoveWorkspace(wsId)}
+        onCreateWorkspace={(req) => void handleCreateWorkspace(req)}
+        onPickFolderWorkspace={() => void handlePickFolderWorkspace()}
+        onCustomizeWorkspace={(wsId) => openWorkspaceSettings(wsId)}
+        onWorkspaceContextMenu={(e, ws, isOpen) => {
+          setContextMenu(null);
+          setTabContextMenu(null);
+          setWorkspaceMenu({
+            kind: "portal",
+            x: e.clientX,
+            y: e.clientY,
+            workspace: ws,
+            isOpen,
+          });
+        }}
+        onReopenLastSet={() => void handleReopenLastWorkspaceSet()}
+      />
+
+      {/* Context menu for Main workspace portal buttons & session headers */}
+      <WorkspaceContextMenu
+        menu={workspaceMenu}
+        onClose={() => setWorkspaceMenu(null)}
+        onOpenWorkspace={(wsId) => void handleOpenWorkspace(wsId)}
+        onCloseWorkspaceWindow={(wsId) => void handleCloseWorkspaceWindow(wsId)}
+        onCustomizeWorkspace={(wsId) => openWorkspaceSettings(wsId)}
+        onRemoveWorkspace={(wsId) => void handleRemoveWorkspace(wsId)}
+        onCreateSessionWorkspace={(s: RexSession) =>
+          void handleCreateWorkspace({
+            scope: {
+              kind: "session",
+              host: s.host || "",
+              sessionId: s.sessionId,
+              sessionLabel: s.label || "",
+            },
+            name: s.label || s.sessionId.slice(0, 12),
+            color: "",
+            theme: "",
+          })
+        }
+        onCreateHostWorkspace={(host: string) =>
+          void handleCreateWorkspace({
+            scope: { kind: "host", host },
+            name: host || "Local",
+            color: "",
+            theme: "",
+          })
+        }
       />
 
       {/* File/Folder Create, Rename, Delete confirmation modal */}

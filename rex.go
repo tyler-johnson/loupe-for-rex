@@ -457,6 +457,23 @@ func (rs *RexService) findBlock(host string, sessionID string, blockID string) (
 	return "", "", RexBlock{}, false
 }
 
+// findSessionLabel returns the display label for a tracked Rex session on host.
+func (rs *RexService) findSessionLabel(host string, sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return ""
+	}
+	targetHost := strings.TrimSpace(host)
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	for _, sess := range rs.state.Sessions {
+		if sess.Host == targetHost && sess.SessionID == sid {
+			return strings.TrimSpace(sess.Label)
+		}
+	}
+	return ""
+}
+
 // findMatchingRoot returns the most specific tracked Rex root containing filePath on host.
 func (rs *RexService) findMatchingRoot(host string, filePath string) string {
 	if strings.TrimSpace(filePath) == "" {

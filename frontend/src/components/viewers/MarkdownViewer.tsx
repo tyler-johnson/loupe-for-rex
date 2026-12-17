@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
@@ -44,9 +44,12 @@ interface MarkdownViewerProps extends EditorFileContextProps {
   isLightTheme: boolean;
   jumpToLine?: number;
   jumpToLineNonce?: number;
+  initialScrollTop?: number;
+  scrollRestoreNonce?: number;
+  onScrollChange?: (scrollTop: number) => void;
   onChange: (nextValue: string) => void;
   onSave: () => void;
-  onChangeViewMode: (mode: ViewMode) => void;
+  onChangeViewMode?: (mode: ViewMode) => void;
   onOpenRelativeLink: (href: string) => void;
   onOpenExternalLink: (href: string) => void;
   onNotify?: (message: string, tone?: "info" | "success" | "error") => void;
@@ -362,6 +365,9 @@ export function MarkdownViewer({
   isLightTheme,
   jumpToLine,
   jumpToLineNonce,
+  initialScrollTop = 0,
+  scrollRestoreNonce = 0,
+  onScrollChange,
   osName = "",
   hasTargetRexBlock = false,
   targetRexBlock = null,
@@ -377,7 +383,24 @@ export function MarkdownViewer({
   onNotify,
 }: MarkdownViewerProps) {
   const previewArticleRef = useRef<HTMLElement | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const initialScrollTopRef = useRef(initialScrollTop);
+  initialScrollTopRef.current = initialScrollTop;
   const [ctxMenu, setCtxMenu] = useState<MarkdownContextMenuState | null>(null);
+
+  useLayoutEffect(() => {
+    const el = previewScrollRef.current;
+    if (!el || viewMode === "source") return;
+    const target = initialScrollTopRef.current;
+    if (target > 0) {
+      el.scrollTop = target;
+      window.requestAnimationFrame(() => {
+        if (previewScrollRef.current) {
+          previewScrollRef.current.scrollTop = target;
+        }
+      });
+    }
+  }, [localUrl, scrollRestoreNonce, viewMode]);
 
   useEffect(() => {
     const article = previewArticleRef.current;
@@ -505,39 +528,42 @@ export function MarkdownViewer({
       });
     }
 
-    items.push(
-      {
-        type: "item",
-        label: "Select All",
-        shortcut: mac ? "⌘A" : "Ctrl+A",
-        icon: <TextSelect className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        onSelect: () => {
-          if (previewArticleRef.current) {
-            selectAllInContainer(previewArticleRef.current);
-          }
-        },
+    items.push({
+      type: "item",
+      label: "Select All",
+      shortcut: mac ? "⌘A" : "Ctrl+A",
+      icon: <TextSelect className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+      onSelect: () => {
+        if (previewArticleRef.current) {
+          selectAllInContainer(previewArticleRef.current);
+        }
       },
-      { type: "separator" },
-      viewMode === "split"
-        ? {
-            type: "item",
-            label: "Preview Only",
-            icon: <Eye className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-            onSelect: () => onChangeViewMode("preview"),
-          }
-        : {
-            type: "item",
-            label: "Split View",
-            icon: <Columns2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-            onSelect: () => onChangeViewMode("split"),
-          },
-      {
-        type: "item",
-        label: "Source View",
-        icon: <Code2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        onSelect: () => onChangeViewMode("source"),
-      }
-    );
+    });
+
+    if (onChangeViewMode) {
+      items.push(
+        { type: "separator" },
+        viewMode === "split"
+          ? {
+              type: "item",
+              label: "Preview Only",
+              icon: <Eye className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+              onSelect: () => onChangeViewMode("preview"),
+            }
+          : {
+              type: "item",
+              label: "Split View",
+              icon: <Columns2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+              onSelect: () => onChangeViewMode("split"),
+            },
+        {
+          type: "item",
+          label: "Source View",
+          icon: <Code2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => onChangeViewMode("source"),
+        }
+      );
+    }
 
     if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex) {
       items.push({ type: "separator" });
@@ -642,7 +668,11 @@ export function MarkdownViewer({
 
   const previewPane = (
     <div
+      ref={previewScrollRef}
       onMouseDown={() => markPreviewActive()}
+      onScroll={(e) => {
+        onScrollChange?.(Math.max(0, Math.round(e.currentTarget.scrollTop)));
+      }}
       onContextMenu={handlePreviewContextMenu}
       className="h-full overflow-y-auto px-8 py-6 bg-[var(--bg-base)]"
     >

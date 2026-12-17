@@ -9,6 +9,7 @@ import * as SettingsService from "./settingsservice.js";
 import * as UpdateService from "./updateservice.js";
 import * as WatcherService from "./watcherservice.js";
 import * as WindowService from "./windowservice.js";
+import * as WorkspaceService from "./workspaceservice.js";
 export {
     AgentIntegrationService,
     DeepLinkService,
@@ -17,7 +18,8 @@ export {
     SettingsService,
     UpdateService,
     WatcherService,
-    WindowService
+    WindowService,
+    WorkspaceService
 };
 
 export type {
@@ -26,6 +28,7 @@ export type {
     AppCommandEvent,
     AppSettings,
     ContextMenuActionEvent,
+    CreateWorkspaceRequest,
     DemoExpandedDir,
     DemoPresetState,
     DemoTabSpec,
@@ -48,5 +51,11 @@ export type {
     TreeContextMenuRequest,
     UpdateInfo,
     UpdateProgressEvent,
-    WindowInitTab
+    UpdateWorkspaceRequest,
+    WindowBounds,
+    WindowContext,
+    WindowInitTab,
+    WorkspaceProfile,
+    WorkspaceScope,
+    WorkspacesState
 } from "./models.js";

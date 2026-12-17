@@ -1,26 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  ClipboardPaste,
+  ArrowUpRight,
   Code2,
   Copy,
   Download,
   ExternalLink,
-  FileCode,
-  Globe,
   Grid2x2,
   Image as ImageIcon,
   Link2,
   RotateCw,
-  Scissors,
-  Server,
   TextSelect,
 } from "lucide-react";
-import {
-  ResolveLocalURLToFileURI,
-  ResolveNavigationTarget,
-} from "../../../bindings/loupe-for-rex/fileservice";
+import { ResolveLocalURLToFileURI } from "../../../bindings/loupe-for-rex/fileservice";
 import type { AppSettings } from "../../../bindings/loupe-for-rex/models";
 import type { ViewMode } from "../../types";
 import { isMacOS } from "../../lib/platform";
@@ -28,10 +21,8 @@ import { writeClipboardText } from "../../lib/clipboard";
 import { resetPreviewCanvas, syncPreviewCanvas } from "../../lib/previewCanvas";
 import {
   dismissAllLoupeMenus,
-  hasInputSelection,
   markPreviewActive,
   registerPreviewIframe,
-  runInputEditAction,
   selectAllInIframe,
   unregisterPreviewIframe,
 } from "../../lib/editActions";
@@ -39,22 +30,35 @@ import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
 import { CodeEditor, type EditorFileContextProps } from "./CodeEditor";
 
 interface HtmlPreviewProps extends EditorFileContextProps {
-  kind: string;
+  kind: "html" | "svg" | "web";
   host?: string;
   filePath: string;
   fileName: string;
   content: string;
   localUrl: string;
+  webUrl?: string;
+  hash?: string;
   reloadNonce: number;
   viewMode: ViewMode;
   settings: AppSettings;
   isLightTheme: boolean;
   jumpToLine?: number;
   jumpToLineNonce?: number;
+  hidden?: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  initialScroll?: { x: number; y: number };
+  scrollRestoreNonce?: number;
+  onBack: () => void;
+  onForward: () => void;
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onReload: () => void;
   onViewSource: () => void;
+  onNavigateLink?: (rawUrl: string) => void;
+  onHashNavigate?: (hash: string) => void;
+  onScrollChange?: (x: number, y: number) => void;
+  onOpenInNewTab?: (rawUrl: string) => void;
   onOpenExternal: (target?: string) => void;
   onDownloadRemote?: () => void;
   onNotify?: (message: string, tone?: "info" | "success" | "error") => void;
@@ -73,25 +77,34 @@ type BrowserContextMenuState =
       kind: "svg";
       x: number;
       y: number;
-    }
-  | {
-      kind: "address";
-      x: number;
-      y: number;
-      input: HTMLInputElement;
-      hasSelection: boolean;
     };
-
-function toInitialFileURI(filePath: string, host?: string): string {
-  const slash = filePath.replace(/\\/g, "/");
-  if (host) {
-    return `rex://${host}/${slash.replace(/^\/+/, "")}`;
-  }
-  return slash.startsWith("/") ? `file://${slash}` : `file:///${slash}`;
-}
 
 function isInternalAssetPath(pathname: string): boolean {
   return pathname.startsWith("/__local__/") || pathname.startsWith("/__remote__/");
+}
+
+function isOpenableInNewTabUrl(rawHref: string): boolean {
+  const trimmed = rawHref.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("mailto:") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("blob:") ||
+    lower.startsWith("about:")
+  ) {
+    return false;
+  }
+  if (lower.startsWith("file://") || lower.startsWith("rex://")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    return parsed.origin === window.location.origin && isInternalAssetPath(parsed.pathname);
+  } catch {
+    return false;
+  }
 }
 
 function stripCacheBust(rawUrl: string): string {
@@ -141,12 +154,19 @@ export function HtmlPreview({
   fileName,
   content,
   localUrl,
+  webUrl,
+  hash = "",
   reloadNonce,
   viewMode,
   settings,
   isLightTheme,
   jumpToLine,
   jumpToLineNonce,
+  hidden = false,
+  canGoBack,
+  canGoForward,
+  initialScroll,
+  scrollRestoreNonce = 0,
   osName = "",
   hasTargetRexBlock = false,
   targetRexBlock = null,
@@ -154,181 +174,233 @@ export function HtmlPreview({
   onCopyRelativePath,
   onCopyAbsolutePath,
   onSendToRex,
+  onBack,
+  onForward,
   onChange,
   onSave,
   onReload,
   onViewSource,
+  onNavigateLink,
+  onHashNavigate,
+  onScrollChange,
+  onOpenInNewTab,
   onOpenExternal,
   onDownloadRemote,
   onNotify,
 }: HtmlPreviewProps) {
   const [checkerboard, setCheckerboard] = useState(kind === "svg" && settings.imageCheckerboard);
-  const [frameKey, setFrameKey] = useState(0);
   const [ctxMenu, setCtxMenu] = useState<BrowserContextMenuState | null>(null);
 
-  // Browser navigation history stack (stores internal loadable URLs: `/__local__/...` or `https://...`).
-  const [history, setHistory] = useState<string[]>(() => (localUrl ? [localUrl] : []));
-  const [historyIndex, setHistoryIndex] = useState(0);
-  const [iframeSrc, setIframeSrc] = useState<string>(() =>
-    localUrl ? withCacheBust(localUrl, `${reloadNonce}-0`) : ""
-  );
-
-  // User-facing clean address bar (`file:///C:/...`, `rex://host/...`, or `https://...`).
-  const [displayUrl, setDisplayUrl] = useState<string>(() => toInitialFileURI(filePath, host));
-  const [addressInput, setAddressInput] = useState<string>(() => toInitialFileURI(filePath, host));
-  const [addressFocused, setAddressFocused] = useState(false);
-  const [navError, setNavError] = useState<string | null>(null);
+  const targetBaseUrl = kind === "web" ? webUrl || "" : localUrl;
+  const iframeSrc = useMemo(() => {
+    if (!targetBaseUrl) return "";
+    if (kind === "web") return targetBaseUrl;
+    return withCacheBust(targetBaseUrl + (hash || ""), `${reloadNonce}`);
+  }, [kind, targetBaseUrl, hash, reloadNonce]);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const detachIframeListenersRef = useRef<(() => void) | null>(null);
-  const historyRef = useRef(history);
-  const historyIndexRef = useRef(historyIndex);
-  const pendingNavUrlRef = useRef<string | null>(null);
+  const attachedDocRef = useRef<Document | null>(null);
+  const earlyAttachTimerRef = useRef<number | null>(null);
+  const onLoadCompleteHookRef = useRef<(() => void) | null>(null);
+  const attachToIframeDocumentRef = useRef<(phase: "early" | "load") => boolean>(() => false);
+  const isRestoringScrollRef = useRef(false);
+  const pendingScrollRestoreRef = useRef<{ x: number; y: number } | null>(null);
+  const hiddenRef = useRef(hidden);
+  const initialScrollRef = useRef(initialScroll);
+  const onNavigateLinkRef = useRef(onNavigateLink);
+  const onHashNavigateRef = useRef(onHashNavigate);
+  const onScrollChangeRef = useRef(onScrollChange);
+  const onOpenInNewTabRef = useRef(onOpenInNewTab);
+  const onOpenExternalRef = useRef(onOpenExternal);
 
-  historyRef.current = history;
-  historyIndexRef.current = historyIndex;
+  hiddenRef.current = hidden;
+  initialScrollRef.current = initialScroll;
+  onNavigateLinkRef.current = onNavigateLink;
+  onHashNavigateRef.current = onHashNavigate;
+  onScrollChangeRef.current = onScrollChange;
+  onOpenInNewTabRef.current = onOpenInNewTab;
+  onOpenExternalRef.current = onOpenExternal;
 
-  // Register iframe for universal Edit -> Copy / Select All while in preview mode.
+  const stopEarlyAttachPoll = useCallback(() => {
+    if (earlyAttachTimerRef.current !== null) {
+      window.clearInterval(earlyAttachTimerRef.current);
+      earlyAttachTimerRef.current = null;
+    }
+  }, []);
+
+  const detachCurrentIframeListeners = useCallback(() => {
+    detachIframeListenersRef.current?.();
+    detachIframeListenersRef.current = null;
+    onLoadCompleteHookRef.current = null;
+    attachedDocRef.current = null;
+  }, []);
+
+  const startEarlyAttachPoll = useCallback(
+    (previousDoc: Document | null = null) => {
+      stopEarlyAttachPoll();
+      const startedAt = Date.now();
+      const tryAttach = (): boolean => {
+        const iframe = iframeRef.current;
+        if (!iframe) {
+          stopEarlyAttachPoll();
+          return true;
+        }
+        try {
+          const doc = iframe.contentDocument;
+          if (doc && doc !== previousDoc) {
+            if (attachToIframeDocumentRef.current("early")) {
+              stopEarlyAttachPoll();
+              return true;
+            }
+          }
+        } catch {
+          stopEarlyAttachPoll();
+          return true;
+        }
+        if (Date.now() - startedAt > 10000) {
+          stopEarlyAttachPoll();
+          return true;
+        }
+        return false;
+      };
+      if (!tryAttach()) {
+        earlyAttachTimerRef.current = window.setInterval(tryAttach, 25);
+      }
+    },
+    [stopEarlyAttachPoll]
+  );
+
+  // Register iframe for universal Edit -> Copy / Select All while visible in preview mode.
   useEffect(() => {
     const iframe = iframeRef.current;
-    if (viewMode === "preview" && kind !== "svg" && iframe) {
+    if (!hidden && viewMode === "preview" && kind !== "svg" && iframe) {
       registerPreviewIframe(iframe);
       return () => {
         unregisterPreviewIframe(iframe);
       };
     }
     return undefined;
-  }, [viewMode, kind]);
+  }, [hidden, viewMode, kind]);
 
-  // Clean up any attached iframe document listeners on unmount or mode switch.
+  // Clean up iframe document listeners on unmount or mode switch.
   useEffect(() => {
+    if (viewMode === "preview" && kind !== "svg") {
+      const saved = initialScrollRef.current;
+      if (saved && (saved.x > 0 || saved.y > 0)) {
+        pendingScrollRestoreRef.current = { ...saved };
+      }
+    }
     return () => {
-      detachIframeListenersRef.current?.();
-      detachIframeListenersRef.current = null;
+      stopEarlyAttachPoll();
+      detachCurrentIframeListeners();
     };
-  }, [viewMode]);
+  }, [viewMode, kind, stopEarlyAttachPoll, detachCurrentIframeListeners]);
 
-  const updateDisplayForInternalUrl = useCallback(async (internalUrl: string) => {
-    if (!internalUrl) return;
-    if (/^https?:\/\//i.test(internalUrl)) {
-      setDisplayUrl(internalUrl);
-      setAddressInput(internalUrl);
-      return;
-    }
-    try {
-      const pretty = await ResolveLocalURLToFileURI(internalUrl);
-      if (pretty) {
-        setDisplayUrl(pretty);
-        setAddressInput(pretty);
-      }
-    } catch {
-      // Keep previous displayUrl on failure.
-    }
-  }, []);
-
-  // Reset history if the tab's root localUrl changes.
+  // Queue scroll restoration & start early listener attachment whenever iframeSrc or scrollRestoreNonce changes.
   useEffect(() => {
-    if (!localUrl) return;
-    setHistory([localUrl]);
-    setHistoryIndex(0);
-    pendingNavUrlRef.current = localUrl;
-    setIframeSrc(withCacheBust(localUrl, `${reloadNonce}-${frameKey}`));
-    void updateDisplayForInternalUrl(localUrl);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localUrl]);
+    if (viewMode !== "preview" || kind === "svg" || !iframeSrc) return;
+    const saved = initialScrollRef.current;
+    pendingScrollRestoreRef.current =
+      saved && (saved.x > 0 || saved.y > 0) ? { ...saved } : null;
+    startEarlyAttachPoll(attachedDocRef.current);
+    return () => {
+      stopEarlyAttachPoll();
+    };
+  }, [iframeSrc, scrollRestoreNonce, viewMode, kind, startEarlyAttachPoll, stopEarlyAttachPoll]);
 
-  // Auto-reload current page when file on disk changes (reloadNonce bumps).
-  useEffect(() => {
-    const current = historyRef.current[historyIndexRef.current] ?? localUrl;
-    if (!current) return;
-    pendingNavUrlRef.current = current;
-    setIframeSrc(withCacheBust(current, `${reloadNonce}-${frameKey}`));
-  }, [reloadNonce, frameKey, localUrl]);
-
-  const navigateTo = useCallback(
-    (targetInternalUrl: string, pushHistory = true) => {
-      const normalized = stripCacheBust(targetInternalUrl);
-      setNavError(null);
-
-      if (pushHistory) {
-        const curIdx = historyIndexRef.current;
-        const curHist = historyRef.current;
-        if (curHist[curIdx] !== normalized) {
-          const nextHist = [...curHist.slice(0, curIdx + 1), normalized];
-          setHistory(nextHist);
-          setHistoryIndex(nextHist.length - 1);
-        }
+  // Re-apply scroll immediately when unhiding a kept-alive iframe (e.g. Back from an image).
+  const prevHiddenRef = useRef(hidden);
+  useLayoutEffect(() => {
+    const wasHidden = prevHiddenRef.current;
+    prevHiddenRef.current = hidden;
+    if (wasHidden && !hidden) {
+      const saved = initialScrollRef.current;
+      const win = iframeRef.current?.contentWindow;
+      if (saved && (saved.x > 0 || saved.y > 0) && win) {
+        const apply = () => {
+          try {
+            win.scrollTo({
+              left: saved.x,
+              top: saved.y,
+              behavior: "instant" as ScrollBehavior,
+            });
+          } catch {
+            try {
+              win.scrollTo(saved.x, saved.y);
+            } catch {
+              // ignore
+            }
+          }
+        };
+        apply();
+        window.requestAnimationFrame(apply);
       }
+    }
+  }, [hidden]);
 
-      pendingNavUrlRef.current = normalized;
-      setIframeSrc(withCacheBust(normalized, `${reloadNonce}-${Date.now()}`));
-      void updateDisplayForInternalUrl(normalized);
-    },
-    [reloadNonce, updateDisplayForInternalUrl]
-  );
-
-  const canGoBack = historyIndex > 0;
-  const canGoForward = historyIndex < history.length - 1;
-
-  const handleBack = useCallback(() => {
-    if (!canGoBack) return;
-    const nextIdx = historyIndex - 1;
-    const target = history[nextIdx];
-    setHistoryIndex(nextIdx);
-    pendingNavUrlRef.current = target;
-    setIframeSrc(withCacheBust(target, `${reloadNonce}-${Date.now()}`));
-    void updateDisplayForInternalUrl(target);
-  }, [canGoBack, history, historyIndex, reloadNonce, updateDisplayForInternalUrl]);
-
-  const handleForward = useCallback(() => {
-    if (!canGoForward) return;
-    const nextIdx = historyIndex + 1;
-    const target = history[nextIdx];
-    setHistoryIndex(nextIdx);
-    pendingNavUrlRef.current = target;
-    setIframeSrc(withCacheBust(target, `${reloadNonce}-${Date.now()}`));
-    void updateDisplayForInternalUrl(target);
-  }, [canGoForward, history, historyIndex, reloadNonce, updateDisplayForInternalUrl]);
-
-  const handleReload = useCallback(() => {
-    setNavError(null);
-    setFrameKey((k) => k + 1);
-    onReload();
-  }, [onReload]);
-
-  const handleIframeLoad = () => {
-    detachIframeListenersRef.current?.();
-    detachIframeListenersRef.current = null;
-
+  const attachToIframeDocument = (phase: "early" | "load"): boolean => {
     const iframe = iframeRef.current;
     const win = iframe?.contentWindow;
-    if (!iframe || !win) return;
+    if (!iframe || !win) return false;
 
     try {
       const rawHref = win.location.href;
-      if (!rawHref || rawHref === "about:blank") return;
-      const normalized = stripCacheBust(rawHref);
+      if (!rawHref || rawHref === "about:blank") return false;
       const doc = iframe.contentDocument;
+      if (!doc) return false;
+
+      if (attachedDocRef.current === doc) {
+        if (phase === "load") {
+          stopEarlyAttachPoll();
+          onLoadCompleteHookRef.current?.();
+        }
+        return true;
+      }
+
+      stopEarlyAttachPoll();
+      detachCurrentIframeListeners();
+      attachedDocRef.current = doc;
+
+      const scrollToRestore = pendingScrollRestoreRef.current;
+      pendingScrollRestoreRef.current = null;
+      isRestoringScrollRef.current = false;
+
+      let restoreCleanup: (() => void) | null = null;
+      const cancelRestore = () => {
+        if (!isRestoringScrollRef.current) return;
+        isRestoringScrollRef.current = false;
+        restoreCleanup?.();
+        restoreCleanup = null;
+      };
+
+      const recordPageScroll = () => {
+        if (isRestoringScrollRef.current || hiddenRef.current) return;
+        try {
+          const x = win.scrollX ?? doc.documentElement?.scrollLeft ?? doc.body?.scrollLeft ?? 0;
+          const y = win.scrollY ?? doc.documentElement?.scrollTop ?? doc.body?.scrollTop ?? 0;
+          onScrollChangeRef.current?.(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
+        } catch {
+          // cross-origin
+        }
+      };
+
+      const onUserScrollIntent = () => {
+        cancelRestore();
+      };
 
       const onHashChange = () => {
+        cancelRestore();
         try {
-          const hashHref = stripCacheBust(win.location.href);
-          const cur = historyRef.current[historyIndexRef.current];
-          if (hashHref && hashHref !== cur) {
-            const nextHist = [
-              ...historyRef.current.slice(0, historyIndexRef.current + 1),
-              hashHref,
-            ];
-            setHistory(nextHist);
-            setHistoryIndex(nextHist.length - 1);
-            void updateDisplayForInternalUrl(hashHref);
-          }
+          const nextHash = win.location.hash || "";
+          onHashNavigateRef.current?.(nextHash);
         } catch {
           // cross-origin
         }
       };
 
       const onDocMouseDown = () => {
+        cancelRestore();
         markPreviewActive();
         setCtxMenu(null);
         dismissAllLoupeMenus();
@@ -343,6 +415,8 @@ export function HtmlPreview({
             : targetNode?.parentElement ?? null;
         const linkEl = targetEl?.closest("a[href]") as HTMLAnchorElement | null;
         if (!linkEl) return;
+
+        recordPageScroll();
 
         const rawAttr = (linkEl.getAttribute("href") || "").trim();
         if (!rawAttr || rawAttr.startsWith("#") || rawAttr.toLowerCase().startsWith("javascript:")) {
@@ -368,10 +442,54 @@ export function HtmlPreview({
         const wantsNewWindow =
           linkEl.target === "_blank" || e.ctrlKey || e.metaKey || e.shiftKey;
 
-        if (isExternal || wantsNewWindow) {
+        if (isExternal) {
           e.preventDefault();
           void formatCopyableLink(resolvedHref).then((formatted) => {
-            onOpenExternal(formatted || resolvedHref);
+            onOpenExternalRef.current(formatted || resolvedHref);
+          });
+        } else if (wantsNewWindow) {
+          e.preventDefault();
+          if (onOpenInNewTabRef.current && isOpenableInNewTabUrl(resolvedHref)) {
+            onOpenInNewTabRef.current(resolvedHref);
+          } else {
+            void formatCopyableLink(resolvedHref).then((formatted) => {
+              onOpenExternalRef.current(formatted || resolvedHref);
+            });
+          }
+        } else if (
+          !linkEl.hasAttribute("download") &&
+          onNavigateLinkRef.current &&
+          isOpenableInNewTabUrl(resolvedHref)
+        ) {
+          e.preventDefault();
+          onNavigateLinkRef.current(resolvedHref);
+        } else {
+          startEarlyAttachPoll(doc);
+        }
+      };
+
+      const onDocAuxClick = (e: MouseEvent) => {
+        if (e.defaultPrevented || e.button !== 1) return;
+        const targetNode = e.target as Node | null;
+        const targetEl =
+          targetNode && targetNode.nodeType === Node.ELEMENT_NODE
+            ? (targetNode as Element)
+            : targetNode?.parentElement ?? null;
+        const linkEl = targetEl?.closest("a[href]") as HTMLAnchorElement | null;
+        if (!linkEl) return;
+
+        const rawAttr = (linkEl.getAttribute("href") || "").trim();
+        if (!rawAttr || rawAttr.startsWith("#") || rawAttr.toLowerCase().startsWith("javascript:")) {
+          return;
+        }
+
+        const resolvedHref = linkEl.href || rawAttr;
+        e.preventDefault();
+        if (onOpenInNewTabRef.current && isOpenableInNewTabUrl(resolvedHref)) {
+          onOpenInNewTabRef.current(resolvedHref);
+        } else {
+          void formatCopyableLink(resolvedHref).then((formatted) => {
+            onOpenExternalRef.current(formatted || resolvedHref);
           });
         }
       };
@@ -399,7 +517,7 @@ export function HtmlPreview({
             : targetNode?.parentElement ?? null;
 
         const linkEl = targetEl?.closest("a[href]") as HTMLAnchorElement | null;
-        const imgEl = targetEl?.closest("img[src]") as HTMLImageElement | null;
+        const imgEl = targetEl?.closest("img[src], img[srcset]") as HTMLImageElement | null;
 
         setCtxMenu({
           kind: "page",
@@ -407,154 +525,228 @@ export function HtmlPreview({
           y,
           selectedText,
           linkHref: linkEl?.href || linkEl?.getAttribute("href") || "",
-          imgSrc: imgEl?.src || imgEl?.getAttribute("src") || "",
+          imgSrc: imgEl?.currentSrc || imgEl?.src || imgEl?.getAttribute("src") || "",
         });
       };
 
       // Re-sync the canvas whenever the page toggles its own theme or the app theme changes.
+      let observedBody = false;
       const syncCanvas = () => {
-        if (doc) syncPreviewCanvas(iframe, win, doc);
+        if (doc.documentElement) {
+          syncPreviewCanvas(iframe, win, doc);
+        }
+        if (!observedBody && doc.body) {
+          observedBody = true;
+          themeObserver.observe(doc.body, { attributes: true });
+        }
       };
       const onTransitionEnd = (e: TransitionEvent) => {
         if (
           e.propertyName === "background-color" &&
-          (e.target === doc?.documentElement || e.target === doc?.body)
+          (e.target === doc.documentElement || e.target === doc.body)
         ) {
           syncCanvas();
         }
       };
       const themeObserver = new MutationObserver(syncCanvas);
 
+      const onPageHide = () => {
+        recordPageScroll();
+        startEarlyAttachPoll(doc);
+      };
+
       win.addEventListener("hashchange", onHashChange);
-      if (doc) {
-        syncCanvas();
-        themeObserver.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+      win.addEventListener("scroll", recordPageScroll, { passive: true });
+      win.addEventListener("pagehide", onPageHide);
+      win.addEventListener("wheel", onUserScrollIntent, { passive: true });
+      win.addEventListener("touchstart", onUserScrollIntent, { passive: true });
+
+      syncCanvas();
+      themeObserver.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+      if (doc.documentElement) {
         themeObserver.observe(doc.documentElement, { attributes: true });
-        if (doc.body) themeObserver.observe(doc.body, { attributes: true });
-        doc.addEventListener("transitionend", onTransitionEnd);
-        doc.addEventListener("click", onDocClick);
-        doc.addEventListener("mousedown", onDocMouseDown);
-        doc.addEventListener("contextmenu", onDocContextMenu);
+      }
+      doc.addEventListener("transitionend", onTransitionEnd);
+      doc.addEventListener("click", onDocClick);
+      doc.addEventListener("auxclick", onDocAuxClick);
+      doc.addEventListener("mousedown", onDocMouseDown);
+      doc.addEventListener("keydown", onUserScrollIntent);
+      doc.addEventListener("contextmenu", onDocContextMenu, { capture: true });
+
+      // Restore saved scroll position (e.g. Back, Forward, Reload, or Preview/Source toggle).
+      let startPostLoadFinalize: (() => void) | null = null;
+      let observeBodyForRestore: (() => void) | null = null;
+
+      if (scrollToRestore && (scrollToRestore.x > 0 || scrollToRestore.y > 0)) {
+        isRestoringScrollRef.current = true;
+        const applyTargetScroll = () => {
+          try {
+            win.scrollTo({
+              left: scrollToRestore.x,
+              top: scrollToRestore.y,
+              behavior: "instant" as ScrollBehavior,
+            });
+          } catch {
+            try {
+              win.scrollTo(scrollToRestore.x, scrollToRestore.y);
+            } catch {
+              // ignore
+            }
+          }
+        };
+        const isAtTarget = () => {
+          try {
+            const curX = win.scrollX ?? doc.documentElement?.scrollLeft ?? 0;
+            const curY = win.scrollY ?? doc.documentElement?.scrollTop ?? 0;
+            return (
+              Math.abs(curX - scrollToRestore.x) <= 2 &&
+              Math.abs(curY - scrollToRestore.y) <= 2
+            );
+          } catch {
+            return true;
+          }
+        };
+
+        let raf1 = 0;
+        let raf2 = 0;
+        let timeoutId: number | null = null;
+        let resizeObserver: ResizeObserver | null = null;
+        let resizeObservedBody = false;
+
+        const finishRestore = () => {
+          isRestoringScrollRef.current = false;
+          if (raf1) window.cancelAnimationFrame(raf1);
+          if (raf2) window.cancelAnimationFrame(raf2);
+          if (timeoutId !== null) window.clearTimeout(timeoutId);
+          resizeObserver?.disconnect();
+          raf1 = 0;
+          raf2 = 0;
+          timeoutId = null;
+          resizeObserver = null;
+          restoreCleanup = null;
+        };
+        restoreCleanup = finishRestore;
+
+        if (typeof ResizeObserver !== "undefined") {
+          resizeObserver = new ResizeObserver(() => {
+            if (!isRestoringScrollRef.current) return;
+            applyTargetScroll();
+            if ((doc.readyState === "complete" || phase === "load") && isAtTarget()) {
+              finishRestore();
+            }
+          });
+          if (doc.documentElement) resizeObserver.observe(doc.documentElement);
+          if (doc.body) {
+            resizeObservedBody = true;
+            resizeObserver.observe(doc.body);
+          }
+        }
+
+        observeBodyForRestore = () => {
+          if (!isRestoringScrollRef.current) return;
+          if (resizeObserver && !resizeObservedBody && doc.body) {
+            resizeObservedBody = true;
+            resizeObserver.observe(doc.body);
+          }
+          applyTargetScroll();
+        };
+
+        startPostLoadFinalize = () => {
+          if (!isRestoringScrollRef.current) return;
+          observeBodyForRestore?.();
+          if (raf1) window.cancelAnimationFrame(raf1);
+          if (raf2) window.cancelAnimationFrame(raf2);
+          raf1 = window.requestAnimationFrame(() => {
+            raf1 = 0;
+            if (!isRestoringScrollRef.current) return;
+            applyTargetScroll();
+            raf2 = window.requestAnimationFrame(() => {
+              raf2 = 0;
+              if (!isRestoringScrollRef.current) return;
+              applyTargetScroll();
+              if (isAtTarget()) {
+                finishRestore();
+                return;
+              }
+              if (timeoutId !== null) window.clearTimeout(timeoutId);
+              timeoutId = window.setTimeout(() => {
+                if (isRestoringScrollRef.current) {
+                  applyTargetScroll();
+                  finishRestore();
+                }
+              }, 1500);
+            });
+          });
+        };
+
+        applyTargetScroll();
+        if (phase === "load" || doc.readyState === "complete") {
+          startPostLoadFinalize();
+        }
       }
 
+      const onDomContentLoaded = () => {
+        syncCanvas();
+        observeBodyForRestore?.();
+      };
+      if (doc.readyState === "loading") {
+        doc.addEventListener("DOMContentLoaded", onDomContentLoaded, { once: true });
+      }
+
+      onLoadCompleteHookRef.current = () => {
+        syncCanvas();
+        startPostLoadFinalize?.();
+      };
+
       detachIframeListenersRef.current = () => {
+        cancelRestore();
         themeObserver.disconnect();
         try {
           win.removeEventListener("hashchange", onHashChange);
+          win.removeEventListener("scroll", recordPageScroll);
+          win.removeEventListener("pagehide", onPageHide);
+          win.removeEventListener("wheel", onUserScrollIntent);
+          win.removeEventListener("touchstart", onUserScrollIntent);
         } catch {
           // ignore
         }
         try {
-          doc?.removeEventListener("transitionend", onTransitionEnd);
-          doc?.removeEventListener("click", onDocClick);
-          doc?.removeEventListener("mousedown", onDocMouseDown);
-          doc?.removeEventListener("contextmenu", onDocContextMenu);
+          doc.removeEventListener("DOMContentLoaded", onDomContentLoaded);
+          doc.removeEventListener("transitionend", onTransitionEnd);
+          doc.removeEventListener("click", onDocClick);
+          doc.removeEventListener("auxclick", onDocAuxClick);
+          doc.removeEventListener("mousedown", onDocMouseDown);
+          doc.removeEventListener("keydown", onUserScrollIntent);
+          doc.removeEventListener("contextmenu", onDocContextMenu, { capture: true });
         } catch {
           // ignore
         }
       };
 
-      // If this load was initiated programmatically (back/forward/reload/address bar), don't re-push.
-      if (pendingNavUrlRef.current === normalized) {
-        pendingNavUrlRef.current = null;
-        void updateDisplayForInternalUrl(normalized);
-        return;
-      }
-      pendingNavUrlRef.current = null;
-
-      // User clicked a link inside the page! Push onto history stack.
-      const curIdx = historyIndexRef.current;
-      const curHist = historyRef.current;
-      if (curHist[curIdx] !== normalized) {
-        const nextHist = [...curHist.slice(0, curIdx + 1), normalized];
-        setHistory(nextHist);
-        setHistoryIndex(nextHist.length - 1);
-      }
-      void updateDisplayForInternalUrl(normalized);
+      return true;
     } catch {
-      // Cross-origin page loaded inside iframe; keep the URL we navigated to and fall back to browser menu.
-      pendingNavUrlRef.current = null;
-      resetPreviewCanvas(iframe);
+      if (phase === "load") {
+        stopEarlyAttachPoll();
+        detachCurrentIframeListeners();
+        pendingScrollRestoreRef.current = null;
+        isRestoringScrollRef.current = false;
+        resetPreviewCanvas(iframe);
+      }
+      return false;
     }
   };
 
-  const handleAddressSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = addressInput.trim();
-    if (!raw) {
-      setAddressInput(displayUrl);
-      return;
-    }
-    try {
-      const resolved = await ResolveNavigationTarget(raw);
-      if (resolved) {
-        navigateTo(resolved, true);
-      }
-    } catch (err) {
-      setNavError(err instanceof Error ? err.message : "Unable to open address");
-    }
+  attachToIframeDocumentRef.current = attachToIframeDocument;
+
+  const handleIframeLoad = () => {
+    attachToIframeDocument("load");
   };
 
-  const handleOpenInDefaultBrowser = useCallback(() => {
-    if (/^https?:\/\//i.test(displayUrl)) {
-      onOpenExternal(displayUrl);
-    } else if (displayUrl.startsWith("file://")) {
-      const current = history[historyIndex] ?? localUrl;
-      if (current === localUrl) {
-        onOpenExternal(filePath);
-      } else {
-        onOpenExternal(displayUrl);
-      }
-    } else {
-      onOpenExternal(filePath);
-    }
-  }, [displayUrl, filePath, history, historyIndex, localUrl, onOpenExternal]);
-
-  const isWebUrl = /^https?:\/\//i.test(displayUrl);
-  const isRemoteUrl = /^rex:\/\//i.test(displayUrl);
+  const isWebUrl = kind === "web";
   const mac = isMacOS(osName);
 
   const menuEntries = useMemo<PopupMenuEntry[]>(() => {
     if (!ctxMenu) return [];
-
-    if (ctxMenu.kind === "address") {
-      const targetInput = ctxMenu.input;
-      const inputReadOnly = targetInput.readOnly || targetInput.disabled;
-      return [
-        {
-          type: "item",
-          label: "Cut",
-          shortcut: mac ? "⌘X" : "Ctrl+X",
-          icon: <Scissors className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-          disabled: !ctxMenu.hasSelection || inputReadOnly,
-          onSelect: () => void runInputEditAction(targetInput, "edit.cut"),
-        },
-        {
-          type: "item",
-          label: "Copy",
-          shortcut: mac ? "⌘C" : "Ctrl+C",
-          icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-          disabled: !ctxMenu.hasSelection,
-          onSelect: () => void runInputEditAction(targetInput, "edit.copy"),
-        },
-        {
-          type: "item",
-          label: "Paste",
-          shortcut: mac ? "⌘V" : "Ctrl+V",
-          icon: <ClipboardPaste className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-          disabled: inputReadOnly,
-          onSelect: () => void runInputEditAction(targetInput, "edit.paste"),
-        },
-        { type: "separator" },
-        {
-          type: "item",
-          label: "Select All",
-          shortcut: mac ? "⌘A" : "Ctrl+A",
-          icon: <TextSelect className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-          onSelect: () => void runInputEditAction(targetInput, "edit.select-all"),
-        },
-      ];
-    }
 
     if (ctxMenu.kind === "svg") {
       return [
@@ -562,7 +754,7 @@ export function HtmlPreview({
           type: "item",
           label: "Reload",
           icon: <RotateCw className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-          onSelect: handleReload,
+          onSelect: onReload,
         },
         {
           type: "item",
@@ -589,46 +781,24 @@ export function HtmlPreview({
               type: "item",
               label: "Open in Default Browser",
               icon: <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-              onSelect: handleOpenInDefaultBrowser,
+              onSelect: () => onOpenExternal(filePath),
             },
       ];
     }
 
-    const items: PopupMenuEntry[] = [
-      {
-        type: "item",
-        label: "Back",
-        icon: <ArrowLeft className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        disabled: !canGoBack,
-        onSelect: handleBack,
-      },
-      {
-        type: "item",
-        label: "Forward",
-        icon: <ArrowRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        disabled: !canGoForward,
-        onSelect: handleForward,
-      },
-      {
-        type: "item",
-        label: "Reload",
-        icon: <RotateCw className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        onSelect: handleReload,
-      },
-      { type: "separator" },
-      {
-        type: "item",
-        label: "Copy",
-        shortcut: mac ? "⌘C" : "Ctrl+C",
-        icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        disabled: !ctxMenu.selectedText,
-        onSelect: () => {
-          void writeClipboardText(ctxMenu.selectedText);
-        },
-      },
-    ];
+    const items: PopupMenuEntry[] = [];
+    const hasLink = Boolean(ctxMenu.linkHref);
+    const hasImg = Boolean(ctxMenu.imgSrc);
 
-    if (ctxMenu.linkHref) {
+    if (hasLink) {
+      if (onOpenInNewTab && isOpenableInNewTabUrl(ctxMenu.linkHref)) {
+        items.push({
+          type: "item",
+          label: "Open Link in New Tab",
+          icon: <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => onOpenInNewTab(ctxMenu.linkHref),
+        });
+      }
       items.push(
         {
           type: "item",
@@ -655,11 +825,30 @@ export function HtmlPreview({
       );
     }
 
-    if (ctxMenu.imgSrc && ctxMenu.imgSrc !== ctxMenu.linkHref) {
+    if (hasLink && hasImg) {
+      items.push({ type: "separator" });
+    }
+
+    if (hasImg) {
+      if (onOpenInNewTab && isOpenableInNewTabUrl(ctxMenu.imgSrc)) {
+        items.push({
+          type: "item",
+          label: "Open Image in New Tab",
+          icon: <ImageIcon className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => onOpenInNewTab(ctxMenu.imgSrc),
+        });
+      } else if (/^https?:\/\//i.test(ctxMenu.imgSrc)) {
+        items.push({
+          type: "item",
+          label: "Open Image in Default Browser",
+          icon: <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+          onSelect: () => onOpenExternal(ctxMenu.imgSrc),
+        });
+      }
       items.push({
         type: "item",
         label: "Copy Image Address",
-        icon: <ImageIcon className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        icon: <Link2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
         onSelect: () => {
           void formatCopyableLink(ctxMenu.imgSrc).then((formatted) =>
             writeClipboardText(formatted).then((ok) => {
@@ -670,7 +859,42 @@ export function HtmlPreview({
       });
     }
 
+    if (hasLink || hasImg) {
+      items.push({ type: "separator" });
+    }
+
     items.push(
+      {
+        type: "item",
+        label: "Back",
+        icon: <ArrowLeft className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !canGoBack,
+        onSelect: onBack,
+      },
+      {
+        type: "item",
+        label: "Forward",
+        icon: <ArrowRight className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !canGoForward,
+        onSelect: onForward,
+      },
+      {
+        type: "item",
+        label: "Reload",
+        icon: <RotateCw className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: onReload,
+      },
+      { type: "separator" },
+      {
+        type: "item",
+        label: "Copy",
+        shortcut: mac ? "⌘C" : "Ctrl+C",
+        icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !ctxMenu.selectedText,
+        onSelect: () => {
+          void writeClipboardText(ctxMenu.selectedText);
+        },
+      },
       {
         type: "item",
         label: "Select All",
@@ -683,12 +907,16 @@ export function HtmlPreview({
         },
       },
       { type: "separator" },
-      {
-        type: "item",
-        label: "View Source",
-        icon: <Code2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-        onSelect: onViewSource,
-      },
+      ...(!isWebUrl
+        ? [
+            {
+              type: "item" as const,
+              label: "View Source",
+              icon: <Code2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+              onSelect: onViewSource,
+            },
+          ]
+        : []),
       host && !isWebUrl && onDownloadRemote
         ? {
             type: "item",
@@ -700,7 +928,7 @@ export function HtmlPreview({
             type: "item",
             label: "Open in Default Browser",
             icon: <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
-            onSelect: handleOpenInDefaultBrowser,
+            onSelect: () => onOpenExternal(isWebUrl ? webUrl : filePath),
           }
     );
 
@@ -711,18 +939,21 @@ export function HtmlPreview({
     checkerboard,
     canGoBack,
     canGoForward,
-    handleBack,
-    handleForward,
-    handleReload,
+    onBack,
+    onForward,
+    onReload,
     onViewSource,
+    onOpenInNewTab,
+    onOpenExternal,
     host,
     isWebUrl,
+    webUrl,
+    filePath,
     onDownloadRemote,
-    handleOpenInDefaultBrowser,
     onNotify,
   ]);
 
-  if (viewMode === "source") {
+  if (!hidden && kind !== "web" && viewMode === "source") {
     return (
       <CodeEditor
         value={content}
@@ -745,182 +976,39 @@ export function HtmlPreview({
   }
 
   return (
-    <div className="flex flex-col h-full w-full bg-[var(--bg-base)]">
-      <div className="flex items-center justify-between h-10 px-2.5 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] shrink-0 gap-2">
-        {/* Browser navigation buttons */}
-        <div className="flex items-center gap-0.5 shrink-0">
-          {kind !== "svg" && (
-            <>
-              <button
-                type="button"
-                disabled={!canGoBack}
-                onClick={handleBack}
-                title="Back"
-                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={!canGoForward}
-                onClick={handleForward}
-                title="Forward"
-                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
-              >
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={handleReload}
-            title="Reload"
-            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-          >
-            <RotateCw className="w-4 h-4" />
-          </button>
-
-          {kind === "svg" && (
-            <button
-              type="button"
-              onClick={() => setCheckerboard((v) => !v)}
-              title="Toggle checkerboard background"
-              className={`flex items-center gap-1.5 px-2.5 py-1 ml-1 rounded text-[13px] transition-colors cursor-pointer ${
-                checkerboard
-                  ? "bg-[var(--bg-active)] text-[var(--text-heading)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <Grid2x2 className="w-4 h-4" />
-              <span>Grid</span>
-            </button>
-          )}
+    <div
+      className={`h-full w-full relative overflow-hidden ${
+        hidden ? "hidden" : ""
+      } ${kind !== "svg" ? "bg-[var(--bg-base)]" : checkerboard ? "checkerboard-bg" : "bg-white"}`}
+    >
+      {kind === "svg" ? (
+        <div
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setCtxMenu({ kind: "svg", x: e.clientX, y: e.clientY });
+          }}
+          className="w-full h-full flex items-center justify-center p-6 overflow-auto"
+        >
+          <img
+            key={`${reloadNonce}`}
+            src={iframeSrc}
+            alt="SVG preview"
+            className="max-w-full max-h-full object-contain"
+          />
         </div>
-
-        {/* Clean file:/// or https:// address bar */}
-        <form onSubmit={(e) => void handleAddressSubmit(e)} className="flex-1 min-w-0">
-          <div
-            className={`flex items-center gap-2 h-7 px-2.5 rounded bg-[var(--bg-base)] border transition-colors ${
-              navError
-                ? "border-[#dc2626]"
-                : addressFocused
-                  ? "border-[var(--accent)]"
-                  : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-            }`}
-          >
-            {isWebUrl ? (
-              <Globe className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-            ) : isRemoteUrl ? (
-              <Server className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-            ) : (
-              <FileCode className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            )}
-            <input
-              type="text"
-              value={addressFocused ? addressInput : displayUrl}
-              onFocus={(e) => {
-                setAddressFocused(true);
-                setAddressInput(displayUrl);
-                e.currentTarget.select();
-              }}
-              onBlur={() => {
-                setAddressFocused(false);
-                setAddressInput(displayUrl);
-                setNavError(null);
-              }}
-              onChange={(e) => {
-                setAddressInput(e.target.value);
-                if (navError) setNavError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setAddressInput(displayUrl);
-                  setNavError(null);
-                  e.currentTarget.blur();
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setCtxMenu({
-                  kind: "address",
-                  x: e.clientX,
-                  y: e.clientY,
-                  input: e.currentTarget,
-                  hasSelection: hasInputSelection(e.currentTarget),
-                });
-              }}
-              readOnly={kind === "svg"}
-              title={navError || displayUrl}
-              className="w-full bg-transparent font-mono text-xs text-[var(--text-primary)] outline-none truncate"
-            />
-          </div>
-        </form>
-
-        {/* Open in system default browser (or Download Locally for remote files) */}
-        {host && !isWebUrl && onDownloadRemote ? (
-          <button
-            type="button"
-            onClick={onDownloadRemote}
-            title="Download Locally..."
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            <span className="hidden sm:inline">Download</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleOpenInDefaultBrowser}
-            title="Open in Default Browser"
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
-          >
-            <ExternalLink className="w-4 h-4" />
-            <span className="hidden sm:inline">Open</span>
-          </button>
-        )}
-      </div>
-
-      {navError && (
-        <div className="px-3.5 py-1 bg-[#2c161b] border-b border-[#5c2631] text-xs text-[#fca5a5] shrink-0">
-          {navError}
-        </div>
+      ) : (
+        <iframe
+          ref={iframeRef}
+          src={iframeSrc}
+          onLoad={handleIframeLoad}
+          title="HTML Preview"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+          className="html-preview-frame w-full h-full border-0 bg-[var(--bg-base)]"
+        />
       )}
 
-      <div
-        className={`flex-1 relative overflow-hidden ${
-          kind !== "svg" ? "bg-[var(--bg-base)]" : checkerboard ? "checkerboard-bg" : "bg-white"
-        }`}
-      >
-        {kind === "svg" ? (
-          <div
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setCtxMenu({ kind: "svg", x: e.clientX, y: e.clientY });
-            }}
-            className="w-full h-full flex items-center justify-center p-6 overflow-auto"
-          >
-            <img
-              key={`${reloadNonce}-${frameKey}`}
-              src={iframeSrc}
-              alt="SVG preview"
-              className="max-w-full max-h-full object-contain"
-            />
-          </div>
-        ) : (
-          <iframe
-            ref={iframeRef}
-            src={iframeSrc}
-            onLoad={handleIframeLoad}
-            title="HTML Preview"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
-            className="html-preview-frame w-full h-full border-0 bg-[var(--bg-base)]"
-          />
-        )}
-      </div>
-
-      {ctxMenu && (
+      {ctxMenu && !hidden && (
         <MenuPopup
           x={ctxMenu.x}
           y={ctxMenu.y}

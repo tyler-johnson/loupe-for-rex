@@ -3885,3 +3885,96 @@ func TestAgentIntegrationWebLinkRedirectSync(t *testing.T) {
 		t.Fatal("local-only hook must not include web redirect URL when UseWebLinkRedirect is false")
 	}
 }
+
+func TestResolveAssetURLToTarget(t *testing.T) {
+	rootDir := t.TempDir()
+	imgPath := filepath.Join(rootDir, "crops", "hero shot.png")
+	if err := os.MkdirAll(filepath.Dir(imgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(rootDir, "report")
+	indexPath := filepath.Join(subDir, "index.html")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(indexPath, []byte("<h1>hi</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRootRegistry()
+	rootID := reg.RegisterRoot(rootDir)
+	rs := NewRexService(reg, nil, nil)
+	rs.mu.Lock()
+	rs.state.Hosts = []RexHost{
+		{ID: "h1", Label: "workstation", Enabled: true, Connected: true},
+	}
+	rs.mu.Unlock()
+
+	fsSvc := &FileService{
+		registry: reg,
+		rex:      rs,
+	}
+
+	// 1. Local asset URL with origin, encoded spaces, cache-bust query, and hash
+	localURL := "http://wails.localhost/__local__/" + rootID + "/crops/hero%20shot.png?v=123#zoom"
+	gotLocal, err := fsSvc.ResolveAssetURLToTarget(localURL)
+	if err != nil {
+		t.Fatalf("ResolveAssetURLToTarget(local) failed: %v", err)
+	}
+	if gotLocal.Host != "" || gotLocal.Path != imgPath || gotLocal.RootPath != rootDir {
+		t.Fatalf("unexpected local target: %+v (want path=%q root=%q)", gotLocal, imgPath, rootDir)
+	}
+
+	// 2. Local directory URL resolves to index.html
+	dirURL := "/__local__/" + rootID + "/report/"
+	gotDir, err := fsSvc.ResolveAssetURLToTarget(dirURL)
+	if err != nil {
+		t.Fatalf("ResolveAssetURLToTarget(dir) failed: %v", err)
+	}
+	if gotDir.Path != indexPath {
+		t.Fatalf("expected dir target to resolve to %q, got %q", indexPath, gotDir.Path)
+	}
+
+	// 3. Traversal outside registered root must fail
+	if _, err := fsSvc.ResolveAssetURLToTarget("/__local__/" + rootID + "/../outside.txt"); err == nil {
+		t.Fatal("expected traversal outside registered root to fail")
+	}
+
+	// 4. Remote asset URL with spaces and cache-bust query
+	remoteURL := "http://wails.localhost/__remote__/workstation/home/dev/my%20shots/frame.png?v=42"
+	gotRemote, err := fsSvc.ResolveAssetURLToTarget(remoteURL)
+	if err != nil {
+		t.Fatalf("ResolveAssetURLToTarget(remote) failed: %v", err)
+	}
+	if gotRemote.Host != "workstation" || gotRemote.Path != "/home/dev/my shots/frame.png" {
+		t.Fatalf("unexpected remote target: %+v", gotRemote)
+	}
+
+	// 5. Direct rex:// URI
+	gotRex, err := fsSvc.ResolveAssetURLToTarget("rex://workstation/home/dev/report.html#top")
+	if err != nil {
+		t.Fatalf("ResolveAssetURLToTarget(rex) failed: %v", err)
+	}
+	if gotRex.Host != "workstation" || gotRex.Path != "/home/dev/report.html" {
+		t.Fatalf("unexpected rex:// target: %+v", gotRex)
+	}
+
+	// 6. Direct file:// URI
+	gotFile, err := fsSvc.ResolveAssetURLToTarget(pathToFileURI(imgPath) + "#top")
+	if err != nil {
+		t.Fatalf("ResolveAssetURLToTarget(file) failed: %v", err)
+	}
+	if gotFile.Host != "" || gotFile.Path != imgPath {
+		t.Fatalf("unexpected file:// target: %+v (want %q)", gotFile, imgPath)
+	}
+
+	// 7. External HTTP/data URLs must be rejected
+	for _, bad := range []string{"https://example.com/a.png", "mailto:test@example.com", "data:image/png;base64,AAA"} {
+		if _, err := fsSvc.ResolveAssetURLToTarget(bad); err == nil {
+			t.Fatalf("expected error for non-tab URL %q", bad)
+		}
+	}
+}

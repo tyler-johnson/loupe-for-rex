@@ -15,11 +15,13 @@ declare module "@wailsio/runtime" {
             "fs:dir-changed": main$0.DirChangedEvent;
             "fs:file-changed": main$0.FileChangedEvent;
             "rex:state-changed": main$0.RexState;
+            "settings:changed": main$0.AppSettings;
             "ui:app-command": main$0.AppCommandEvent;
             "ui:context-action": main$0.ContextMenuActionEvent;
             "ui:open-target": main$0.OpenTargetRequest;
             "update:available": main$0.UpdateInfo;
             "update:progress": main$0.UpdateProgressEvent;
+            "workspaces:state-changed": main$0.WorkspacesState;
         }
     }
 }

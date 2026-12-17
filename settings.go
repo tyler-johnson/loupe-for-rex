@@ -24,7 +24,10 @@ type AppSettings struct {
 	EditorFontFamily    string `json:"editorFontFamily"`
 
 	// Appearance & UI
-	Theme               string `json:"theme"`           // system | dark | light | catppuccin-mocha | tokyo-night | nord | gruvbox-dark | rose-pine | solarized-light
+	Theme               string `json:"theme"`           // legacy/derived effective theme string
+	ColorScheme         string `json:"colorScheme"`     // system | light | dark
+	DarkTheme           string `json:"darkTheme"`       // any dark ThemeId
+	LightTheme          string `json:"lightTheme"`      // any light ThemeId
 	SidebarPosition     string `json:"sidebarPosition"` // left | right
 	SidebarOpen         bool   `json:"sidebarOpen"`
 	SidebarWidth        int    `json:"sidebarWidth"`
@@ -52,6 +55,9 @@ type AppSettings struct {
 
 	// Updates
 	CheckForUpdates bool `json:"checkForUpdates"`
+
+	// Workspaces
+	RestoreWorkspaceWindows bool `json:"restoreWorkspaceWindows"`
 }
 
 func defaultExcludedFiles() []string {
@@ -70,6 +76,9 @@ func defaultAppSettings() AppSettings {
 		ShowFoldGutter:            true,
 		EditorFontFamily:          `"JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, ui-monospace, monospace`,
 		Theme:                     "dark",
+		ColorScheme:               "system",
+		DarkTheme:                 "dark",
+		LightTheme:                "light",
 		SidebarPosition:           "left",
 		SidebarOpen:               true,
 		SidebarWidth:              290,
@@ -91,6 +100,7 @@ func defaultAppSettings() AppSettings {
 		HiddenRemoteHosts:         []string{},
 		UseWebLinkRedirect:        true,
 		CheckForUpdates:           true,
+		RestoreWorkspaceWindows:   true,
 	}
 }
 
@@ -106,10 +116,22 @@ func sanitizeSettings(s AppSettings) AppSettings {
 	if s.EditorFontFamily == "" {
 		s.EditorFontFamily = def.EditorFontFamily
 	}
-	switch s.Theme {
-	case "system", "dark", "light", "catppuccin-mocha", "tokyo-night", "nord", "gruvbox-dark", "rose-pine", "solarized-light":
+	if !isValidColorScheme(s.ColorScheme) {
+		s.ColorScheme = def.ColorScheme
+	}
+	if !isValidDarkThemeID(s.DarkTheme) {
+		s.DarkTheme = def.DarkTheme
+	}
+	if !isValidLightThemeID(s.LightTheme) {
+		s.LightTheme = def.LightTheme
+	}
+	switch s.ColorScheme {
+	case "light":
+		s.Theme = s.LightTheme
+	case "dark":
+		s.Theme = s.DarkTheme
 	default:
-		s.Theme = def.Theme
+		s.Theme = "system"
 	}
 	switch s.SidebarPosition {
 	case "left", "right":
@@ -199,6 +221,7 @@ type SettingsService struct {
 	app      *application.App
 	demo     *DemoBackend
 	readOnly bool
+	loaded   bool
 	mu       sync.RWMutex
 	settings AppSettings
 }
@@ -228,6 +251,17 @@ func (ss *SettingsService) setReadOnly(readOnly bool) {
 	ss.mu.Unlock()
 }
 
+func (ss *SettingsService) ensureLoaded() {
+	ss.mu.RLock()
+	already := ss.loaded
+	demo := ss.demo
+	ss.mu.RUnlock()
+	if already || demo != nil {
+		return
+	}
+	ss.load()
+}
+
 func (ss *SettingsService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	ss.mu.RLock()
 	demo := ss.demo
@@ -235,10 +269,11 @@ func (ss *SettingsService) ServiceStartup(_ context.Context, _ application.Servi
 	if demo != nil {
 		ss.mu.Lock()
 		ss.settings = demo.InitialSettings()
+		ss.loaded = true
 		ss.mu.Unlock()
 		return nil
 	}
-	ss.load()
+	ss.ensureLoaded()
 	return nil
 }
 
@@ -260,6 +295,12 @@ func (ss *SettingsService) SaveSettings(next AppSettings) (AppSettings, error) {
 
 	if err := ss.persist(cleaned); err != nil {
 		return cleaned, err
+	}
+	ss.mu.RLock()
+	app := ss.app
+	ss.mu.RUnlock()
+	if app != nil {
+		app.Event.Emit("settings:changed", cleaned)
 	}
 	return cleaned, nil
 }
@@ -291,6 +332,23 @@ func settingsFilePath() string {
 	return filepath.Join(dir, "settings.json")
 }
 
+func applyLegacyThemeToSettings(s *AppSettings, rawTheme string) {
+	t := strings.ToLower(strings.TrimSpace(rawTheme))
+	switch {
+	case t == "system":
+		s.ColorScheme = "system"
+		s.Theme = "system"
+	case isValidLightThemeID(t):
+		s.ColorScheme = "light"
+		s.LightTheme = t
+		s.Theme = t
+	case isValidDarkThemeID(t):
+		s.ColorScheme = "dark"
+		s.DarkTheme = t
+		s.Theme = t
+	}
+}
+
 func unmarshalSettingsJSON(raw []byte) (AppSettings, error) {
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawMap); err != nil {
@@ -300,6 +358,13 @@ func unmarshalSettingsJSON(raw []byte) (AppSettings, error) {
 	merged := defaultAppSettings()
 	if err := json.Unmarshal(raw, &merged); err != nil {
 		return defaultAppSettings(), err
+	}
+
+	// Migrate legacy settings.json files that only persisted "theme" (before colorScheme/darkTheme/lightTheme).
+	if _, hasScheme := rawMap["colorScheme"]; !hasScheme {
+		if rawTheme, ok := rawMap["theme"]; ok && strings.TrimSpace(string(rawTheme)) != "null" {
+			applyLegacyThemeToSettings(&merged, merged.Theme)
+		}
 	}
 
 	// Preserve sensible defaults for existing settings.json files that predate "excludedFiles",
@@ -320,10 +385,19 @@ func unmarshalSettingsJSON(raw []byte) (AppSettings, error) {
 		merged.UseWebLinkRedirect = true
 	}
 
+	// Default restoreWorkspaceWindows to true for existing settings.json files that predate the field,
+	// while respecting an explicit false value.
+	if rawRestore, ok := rawMap["restoreWorkspaceWindows"]; !ok || strings.TrimSpace(string(rawRestore)) == "null" {
+		merged.RestoreWorkspaceWindows = true
+	}
+
 	return sanitizeSettings(merged), nil
 }
 
 func (ss *SettingsService) load() {
+	ss.mu.Lock()
+	ss.loaded = true
+	ss.mu.Unlock()
 	p := settingsFilePath()
 	if p == "" {
 		return

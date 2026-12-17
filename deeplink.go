@@ -19,15 +19,16 @@ import (
 // OpenTargetRequest represents a file (local or remote) requested via deep link,
 // CLI arguments, OS file/URL launch, or Rex terminal url_clicked events.
 type OpenTargetRequest struct {
-	Host      string `json:"host"`
-	Path      string `json:"path"`
-	RootPath  string `json:"rootPath"`
-	Mode      string `json:"mode"` // "preview" | "split" | "source" | ""
-	Line      int    `json:"line"`
-	BlockID   string `json:"blockId"`
-	SessionID string `json:"sessionId"`
-	Client    string `json:"client,omitempty"`
-	Routed    bool   `json:"routed,omitempty"`
+	Host           string `json:"host"`
+	Path           string `json:"path"`
+	RootPath       string `json:"rootPath"`
+	Mode           string `json:"mode"` // "preview" | "split" | "source" | ""
+	Line           int    `json:"line"`
+	BlockID        string `json:"blockId"`
+	SessionID      string `json:"sessionId"`
+	Client         string `json:"client,omitempty"`
+	Routed         bool   `json:"routed,omitempty"`
+	TargetWindowID string `json:"targetWindowId,omitempty"`
 }
 
 func normalizeOpenMode(raw string) string {
@@ -507,6 +508,7 @@ type DeepLinkService struct {
 	mainWindow   *application.WebviewWindow
 	ensureWindow func() *application.WebviewWindow
 	rex          *RexService
+	workspaces   *WorkspaceService
 
 	mu                sync.Mutex
 	pending           []OpenTargetRequest
@@ -549,15 +551,49 @@ func (d *DeepLinkService) setWindowFactory(fn func() *application.WebviewWindow)
 	d.mu.Unlock()
 }
 
-// ConsumePendingOpenTargets drains startup/queued open-target requests once the frontend mounts.
-// Requests that depend on initial Rex discovery are resolved asynchronously as soon as Rex state is ready
-// and emitted via the `ui:open-target` event.
+func (d *DeepLinkService) setWorkspaces(ws *WorkspaceService) {
+	d.mu.Lock()
+	d.workspaces = ws
+	d.mu.Unlock()
+}
+
+// ConsumePendingOpenTargets drains startup/queued open-target requests for the Main window.
 func (d *DeepLinkService) ConsumePendingOpenTargets() []OpenTargetRequest {
+	return d.ConsumePendingOpenTargetsForWindow(mainWorkspaceID)
+}
+
+// ConsumePendingOpenTargetsForWindow drains startup/queued open-target requests for a specific window instance.
+// Requests that depend on initial Rex discovery are resolved asynchronously as soon as Rex state is ready
+// and routed to the winning workspace window via `ui:open-target`.
+func (d *DeepLinkService) ConsumePendingOpenTargetsForWindow(windowInstanceId string) []OpenTargetRequest {
 	d.mu.Lock()
 	d.frontendReady = true
 	queued := d.pending
 	d.pending = []OpenTargetRequest{}
+	ws := d.workspaces
 	d.mu.Unlock()
+
+	if ws != nil {
+		var deferred []OpenTargetRequest
+		for _, req := range queued {
+			if d.needsAsyncRexWait(req) {
+				deferred = append(deferred, req)
+				continue
+			}
+			resolved := ResolveOpenTarget(req, d.rex)
+			if resolved.Path != "" {
+				ws.deliverResolvedTarget(resolved, false)
+			}
+		}
+		if len(deferred) > 0 {
+			go d.resolveAndEmitDeferred(deferred, true)
+		}
+		ready := ws.markWindowReadyAndDrainTargets(windowInstanceId)
+		if ready == nil {
+			return []OpenTargetRequest{}
+		}
+		return ready
+	}
 
 	ready := make([]OpenTargetRequest, 0, len(queued))
 	var deferred []OpenTargetRequest
@@ -574,7 +610,7 @@ func (d *DeepLinkService) ConsumePendingOpenTargets() []OpenTargetRequest {
 	}
 
 	if len(deferred) > 0 {
-		go d.resolveAndEmitDeferred(deferred)
+		go d.resolveAndEmitDeferred(deferred, false)
 	}
 
 	return ready
@@ -606,11 +642,26 @@ func (d *DeepLinkService) handleSecondInstance(data application.SecondInstanceDa
 	if len(data.Args) > 1 {
 		cliArgs = data.Args[1:]
 	}
-	reqs := ParseCLIArgs(cliArgs, data.WorkingDir)
-	for _, req := range reqs {
-		d.deliverTarget(req, false)
+
+	flags := ParseDemoFlags(cliArgs, nil)
+	d.mu.Lock()
+	ws := d.workspaces
+	d.mu.Unlock()
+
+	if flags.Workspace != "" && ws != nil {
+		_, _ = ws.OpenWorkspaceByQuery(flags.Workspace)
 	}
-	d.focusMainWindow()
+
+	reqs := ParseCLIArgs(cliArgs, data.WorkingDir)
+	if len(reqs) > 0 {
+		for _, req := range reqs {
+			d.deliverTarget(req, true)
+		}
+		return
+	}
+	if flags.Workspace == "" {
+		d.focusMainWindow()
+	}
 }
 
 // HandleURL parses and delivers a raw `loupe://` URL, focusing the main window.
@@ -682,7 +733,7 @@ func (d *DeepLinkService) needsAsyncRexWait(req OpenTargetRequest) bool {
 	return false
 }
 
-func (d *DeepLinkService) resolveAndEmitDeferred(reqs []OpenTargetRequest) {
+func (d *DeepLinkService) resolveAndEmitDeferred(reqs []OpenTargetRequest, focus bool) {
 	if d.rex != nil && d.rex.isRunning() {
 		if !d.rex.hasCompletedInitialRefresh() {
 			d.rex.waitInitialRefresh(5 * time.Second)
@@ -704,10 +755,18 @@ func (d *DeepLinkService) resolveAndEmitDeferred(reqs []OpenTargetRequest) {
 		}
 	}
 
+	d.mu.Lock()
+	ws := d.workspaces
+	d.mu.Unlock()
+
 	for _, req := range reqs {
 		resolved := ResolveOpenTarget(req, d.rex)
 		if resolved.Path != "" {
-			d.emitOpenTarget(resolved)
+			if ws != nil {
+				ws.deliverResolvedTarget(resolved, focus)
+			} else {
+				d.emitOpenTarget(resolved)
+			}
 		}
 	}
 }
@@ -715,6 +774,7 @@ func (d *DeepLinkService) resolveAndEmitDeferred(reqs []OpenTargetRequest) {
 func (d *DeepLinkService) deliverTarget(req OpenTargetRequest, focus bool) {
 	d.mu.Lock()
 	ready := d.frontendReady
+	ws := d.workspaces
 	if !ready {
 		if !containsSameRequest(d.pending, req) {
 			d.pending = append(d.pending, req)
@@ -727,18 +787,23 @@ func (d *DeepLinkService) deliverTarget(req OpenTargetRequest, focus bool) {
 	}
 	d.mu.Unlock()
 
-	if focus {
-		d.focusMainWindow()
-	}
-
 	if d.needsAsyncRexWait(req) {
-		go d.resolveAndEmitDeferred([]OpenTargetRequest{req})
+		go d.resolveAndEmitDeferred([]OpenTargetRequest{req}, focus)
 		return
 	}
 
 	resolved := ResolveOpenTarget(req, d.rex)
 	if resolved.Path != "" {
+		if ws != nil {
+			ws.deliverResolvedTarget(resolved, focus)
+			return
+		}
+		if focus {
+			d.focusMainWindow()
+		}
 		d.emitOpenTarget(resolved)
+	} else if focus {
+		d.focusMainWindow()
 	}
 }
 

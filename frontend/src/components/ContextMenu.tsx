@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  AppWindow,
   Check,
   ChevronRight,
   Code2,
@@ -9,6 +10,7 @@ import {
   FilePlus,
   FolderOpen,
   FolderPlus,
+  Layers,
   Pencil,
   Pin,
   PinOff,
@@ -36,8 +38,10 @@ interface ContextMenuProps {
   defaultRexSubOpen?: boolean;
   onClose: () => void;
   onOpen: (host: string, path: string, rootPath: string, forceSource: boolean) => void;
+  onOpenInNewWindow?: (host: string, path: string, rootPath: string) => void;
   onSendToRex: (host: string, path: string, rootPath: string, targetBlock: TargetRexBlock) => void;
   onOpenInRex: (host: string, sessionId: string, cwd: string) => void;
+  onOpenFolderWorkspace?: (host: string, dirPath: string, name: string) => void;
   onPinFolder: (path: string) => void;
   onUnpinFolder: (path: string) => void;
   onCopyPath: (path: string, rootPath: string, mode: "at" | "relative" | "absolute") => void;
@@ -63,8 +67,10 @@ export function ContextMenu({
   defaultRexSubOpen = false,
   onClose,
   onOpen,
+  onOpenInNewWindow,
   onSendToRex,
   onOpenInRex,
+  onOpenFolderWorkspace,
   onPinFolder,
   onUnpinFolder,
   onCopyPath,
@@ -254,35 +260,61 @@ export function ContextMenu({
               <Code2 className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
               <span>Open in Source Editor</span>
             </button>
+            {onOpenInNewWindow && (
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  onOpenInNewWindow(host, entry.path, rootPath);
+                  onClose();
+                }}
+              >
+                <AppWindow className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Open in New Window</span>
+              </button>
+            )}
             <div className="my-1 border-t border-[var(--border-subtle)]" />
           </>
         )}
 
         {entry.isDir && (
           <>
+            {onOpenFolderWorkspace && (
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  onOpenFolderWorkspace(host, entry.path, entry.name);
+                  onClose();
+                }}
+              >
+                <Layers className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                <span>Open in Workspace Window</span>
+              </button>
+            )}
             {!isRemote && (
-              <>
-                <button
-                  type="button"
-                  className={itemCls}
-                  onClick={() => {
-                    if (isPinnedFolder) {
-                      onUnpinFolder(entry.path);
-                    } else {
-                      onPinFolder(entry.path);
-                    }
-                    onClose();
-                  }}
-                >
-                  {isPinnedFolder ? (
-                    <PinOff className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-                  ) : (
-                    <Pin className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                  )}
-                  <span>{isPinnedFolder ? "Unpin Folder" : "Pin Folder"}</span>
-                </button>
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
-              </>
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  if (isPinnedFolder) {
+                    onUnpinFolder(entry.path);
+                  } else {
+                    onPinFolder(entry.path);
+                  }
+                  onClose();
+                }}
+              >
+                {isPinnedFolder ? (
+                  <PinOff className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                ) : (
+                  <Pin className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                )}
+                <span>{isPinnedFolder ? "Unpin Folder" : "Pin Folder"}</span>
+              </button>
+            )}
+            {(onOpenFolderWorkspace || !isRemote) && (
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
             )}
 
             {/* Open in Rex submenu (new pane in existing session or new session) */}

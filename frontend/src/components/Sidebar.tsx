@@ -1,17 +1,28 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import {
+  AlertTriangle,
+  ArrowUpRight,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
   CopyMinus,
   Eye,
   EyeOff,
   FolderPlus,
+  Info,
+  Layers,
   Pin,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
-import type { FileEntry, ManualRoot, RexSession } from "../../bindings/loupe-for-rex/models";
+import type {
+  FileEntry,
+  ManualRoot,
+  RexSession,
+  WorkspaceProfile,
+  WorkspaceScope,
+} from "../../bindings/loupe-for-rex/models";
 import { FileIcon } from "../lib/fileIcons";
 import {
   modKeyLabel,
@@ -20,6 +31,16 @@ import {
   sessionTreeScope,
   treeNodeKey,
 } from "../lib/platform";
+import {
+  findFolderWorkspace,
+  findHostWorkspace,
+  findSessionWorkspace,
+  getWorkspaceColorMeta,
+  pathWithinWorkspace,
+  scopeSummaryLabel,
+  sessionMatchesScope,
+  type WorkspaceStatusBanner,
+} from "../lib/workspaces";
 
 interface SidebarProps {
   width: number;
@@ -59,6 +80,22 @@ interface SidebarProps {
   onRemoveManualRoot: (path: string) => void;
   onOpenQuickOpen: () => void;
   onTogglePinnedCollapsed: () => void;
+  windowScope: WorkspaceScope;
+  currentWorkspace?: WorkspaceProfile | null;
+  workspaces: WorkspaceProfile[];
+  openWorkspaceIds: Set<string>;
+  workspaceSwitcherOpen?: boolean;
+  onToggleWorkspaceSwitcher?: (anchor: { left: number; top: number }) => void;
+  statusBanner?: WorkspaceStatusBanner | null;
+  onStatusBannerAction?: () => void;
+  onDissolveCurrentWorkspace?: () => void;
+  onOpenWorkspace: (workspaceId: string) => void;
+  onWorkspacePortalContextMenu: (
+    e: React.MouseEvent,
+    workspace: WorkspaceProfile,
+    isOpen: boolean
+  ) => void;
+  onSessionContextMenu: (e: React.MouseEvent, session: RexSession) => void;
 }
 
 interface UnifiedExplorerRoot {
@@ -71,6 +108,75 @@ interface UnifiedExplorerRoot {
   blockId: string;
   sessionLabels: string[];
   isPinned: boolean;
+  isPrimaryScopedRoot?: boolean;
+  portalWorkspace?: WorkspaceProfile;
+}
+
+function WorkspacePortalRow({
+  workspace,
+  isOpen,
+  indented = false,
+  onOpen,
+  onContextMenu,
+}: {
+  workspace: WorkspaceProfile;
+  isOpen: boolean;
+  indented?: boolean;
+  onOpen: (workspaceId: string) => void;
+  onContextMenu: (e: React.MouseEvent, workspace: WorkspaceProfile, isOpen: boolean) => void;
+}) {
+  const colorMeta = getWorkspaceColorMeta(workspace.color);
+  const dotColor =
+    workspace.color && workspace.color !== "none" ? colorMeta.dot : "var(--accent)";
+
+  return (
+    <div className={indented ? "pl-3 pr-2 py-0.5" : "px-2 py-0.5"}>
+      <button
+        type="button"
+        onClick={() => onOpen(workspace.id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onContextMenu(e, workspace, isOpen);
+        }}
+        title={`${workspace.name} — ${isOpen ? "Focus open workspace window" : "Open dormant workspace window"}\n${scopeSummaryLabel(workspace.scope)}`}
+        style={
+          isOpen && workspace.color && workspace.color !== "none"
+            ? {
+                backgroundColor: colorMeta.soft,
+                borderColor: colorMeta.border,
+              }
+            : undefined
+        }
+        className={`group w-full flex items-center justify-between gap-2 h-[28px] px-2.5 rounded-md border text-left transition-colors cursor-pointer ${
+          isOpen
+            ? workspace.color && workspace.color !== "none"
+              ? "text-[var(--text-heading)] hover:brightness-110"
+              : "bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
+            : "bg-[var(--bg-panel)]/70 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]"
+        }`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <span
+            aria-hidden="true"
+            className="w-2 h-2 rounded-full shrink-0"
+            style={
+              isOpen
+                ? { backgroundColor: dotColor }
+                : { border: `1.5px solid ${dotColor}`, opacity: 0.7 }
+            }
+          />
+          <span className="text-[13px] font-medium truncate">{workspace.name}</span>
+          {workspace.scope.host && (
+            <span className="text-[10px] font-mono leading-[1.3] px-1.5 py-0.2 rounded bg-[var(--bg-base)]/80 border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
+              {workspace.scope.host}
+            </span>
+          )}
+        </span>
+        <ArrowUpRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-heading)] shrink-0 transition-colors" />
+      </button>
+    </div>
+  );
 }
 
 interface TreeNodesProps {
@@ -274,8 +380,23 @@ export function Sidebar({
   onRemoveManualRoot,
   onOpenQuickOpen,
   onTogglePinnedCollapsed,
+  windowScope,
+  currentWorkspace = null,
+  workspaces,
+  openWorkspaceIds,
+  workspaceSwitcherOpen = false,
+  onToggleWorkspaceSwitcher,
+  statusBanner = null,
+  onStatusBannerAction,
+  onDissolveCurrentWorkspace,
+  onOpenWorkspace,
+  onWorkspacePortalContextMenu,
+  onSessionContextMenu,
 }: SidebarProps) {
   const autoExpandedOnceRef = useRef(false);
+  const workspaceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const isMainWindow = windowScope.kind === "all";
+  const currentWsColorMeta = currentWorkspace ? getWorkspaceColorMeta(currentWorkspace.color) : null;
 
   const pinnedPathKeys = useMemo(() => {
     const set = new Set<string>();
@@ -285,16 +406,126 @@ export function Sidebar({
     return set;
   }, [manualRoots, osName]);
 
-  // Unified flat list for default mode (groupBySession === false):
-  // pinned folders first (deduplicated with any matching active Rex folder),
-  // followed by remaining deduplicated active Rex folders.
+  // Filter sessions according to windowScope for scoped windows.
+  const scopedSessions = useMemo<RexSession[]>(() => {
+    if (windowScope.kind === "all") return sessions;
+    if (windowScope.kind === "host") {
+      const targetHost = windowScope.host || "";
+      return sessions.filter((s) => (s.host || "") === targetHost);
+    }
+    if (windowScope.kind === "session") {
+      return sessions.filter((s) => sessionMatchesScope(s, windowScope));
+    }
+    return sessions;
+  }, [sessions, windowScope]);
+
+  // For Main window: compact Workspaces strip of Host/Session portals whose parent header isn't visible.
+  const headerlessPortals = useMemo<WorkspaceProfile[]>(() => {
+    if (!isMainWindow) return [];
+    const list: WorkspaceProfile[] = [];
+    for (const ws of workspaces) {
+      if (ws.scope.kind === "host") {
+        const wsHost = ws.scope.host || "";
+        const hasLiveSessions = sessions.some((s) => (s.host || "") === wsHost);
+        if (openWorkspaceIds.has(ws.id) || hasLiveSessions) {
+          list.push(ws);
+        }
+      } else if (ws.scope.kind === "session" && !groupBySession) {
+        const hasLiveSession = sessions.some((s) => sessionMatchesScope(s, ws.scope));
+        if (openWorkspaceIds.has(ws.id) || hasLiveSession) {
+          list.push(ws);
+        }
+      }
+    }
+    return list;
+  }, [isMainWindow, workspaces, sessions, openWorkspaceIds, groupBySession]);
+
+  // Helper: check if a live session is claimed by a saved Host or Session workspace in Main.
+  const isSessionClaimedInMain = (s: RexSession): WorkspaceProfile | undefined => {
+    if (!isMainWindow) return undefined;
+    const bySession = findSessionWorkspace(workspaces, s);
+    if (bySession) return bySession;
+    return findHostWorkspace(workspaces, s.host || "");
+  };
+
+  // Unified flat list for default mode (groupBySession === false) AND Folder-scoped windows:
   const unifiedRoots = useMemo<UnifiedExplorerRoot[]>(() => {
     const byKey = new Map<string, UnifiedExplorerRoot>();
     const list: UnifiedExplorerRoot[] = [];
 
+    // Folder-scoped window: primary folder root comes first (durable even when no Rex pane is inside it).
+    if (windowScope.kind === "folder" && windowScope.path) {
+      const scopeHost = windowScope.host || "";
+      const scopePath = windowScope.path;
+      const key = scopedPathKey(scopeHost, scopePath, osName);
+      const baseName = scopePath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || scopePath;
+
+      // Find any matching active Rex session/block inside this folder for remote listing & Open-in-Rex.
+      let matchedSessionId = "";
+      let matchedBlockId = "";
+      const matchedLabels: string[] = [];
+      for (const s of sessions) {
+        if ((s.host || "") !== scopeHost) continue;
+        const label = s.label || s.sessionId.slice(0, 12);
+        const rootMatch = (s.roots ?? []).find((r) =>
+          pathWithinWorkspace(scopePath, r.path, scopeHost, osName) ||
+          pathWithinWorkspace(r.path, scopePath, scopeHost, osName)
+        );
+        const blockMatch = (s.blocks ?? []).find(
+          (b) => b.cwd && pathWithinWorkspace(scopePath, b.cwd, scopeHost, osName)
+        );
+        if (rootMatch || blockMatch) {
+          if (!matchedSessionId) matchedSessionId = rootMatch?.sessionId || s.sessionId;
+          if (!matchedBlockId) {
+            matchedBlockId =
+              blockMatch?.blockId || rootMatch?.blockId || rootMatch?.blockIds?.[0] || "";
+          }
+          if (label && !matchedLabels.includes(label)) matchedLabels.push(label);
+        }
+      }
+
+      const primaryEntry: UnifiedExplorerRoot = {
+        key,
+        host: scopeHost,
+        path: scopePath,
+        name: baseName,
+        rootId: `ws-primary:${key}`,
+        sessionId: matchedSessionId,
+        blockId: matchedBlockId,
+        sessionLabels: matchedLabels,
+        isPinned: false,
+        isPrimaryScopedRoot: true,
+      };
+      byKey.set(key, primaryEntry);
+      list.push(primaryEntry);
+
+      // Append workspace-local pinned folders (deduplicated against primary root).
+      for (const m of manualRoots) {
+        const mk = scopedPathKey("", m.path, osName);
+        if (byKey.has(mk)) continue;
+        const entry: UnifiedExplorerRoot = {
+          key: mk,
+          host: "",
+          path: m.path,
+          name: m.name,
+          rootId: m.rootId,
+          sessionId: "",
+          blockId: "",
+          sessionLabels: [],
+          isPinned: true,
+        };
+        byKey.set(mk, entry);
+        list.push(entry);
+      }
+      return list;
+    }
+
     for (const m of manualRoots) {
       const key = scopedPathKey("", m.path, osName);
       if (byKey.has(key)) continue;
+      const portalWorkspace = isMainWindow
+        ? findFolderWorkspace(workspaces, "", m.path, osName)
+        : undefined;
       const entry: UnifiedExplorerRoot = {
         key,
         host: "",
@@ -305,13 +536,22 @@ export function Sidebar({
         blockId: "",
         sessionLabels: [],
         isPinned: true,
+        portalWorkspace,
       };
       byKey.set(key, entry);
       list.push(entry);
     }
 
-    for (const s of sessions) {
+    // Track whether a root belongs exclusively to claimed Host/Session workspaces in Main.
+    const activeSessions = isMainWindow ? sessions : scopedSessions;
+    for (const s of activeSessions) {
       const sessionHost = s.host || "";
+      const sessionClaim = isSessionClaimedInMain(s);
+      if (sessionClaim) {
+        // Roots belonging exclusively to popped-out sessions/hosts are omitted from Main;
+        // if another un-popped session also has the same root, it will be added when iterating that session.
+        continue;
+      }
       const sessionLabel = s.label || s.sessionId.slice(0, 12);
       for (const r of s.roots ?? []) {
         const rootHost = r.host || sessionHost;
@@ -329,6 +569,9 @@ export function Sidebar({
           }
           continue;
         }
+        const portalWorkspace = isMainWindow
+          ? findFolderWorkspace(workspaces, rootHost, r.path, osName)
+          : undefined;
         const merged: UnifiedExplorerRoot = {
           key,
           host: rootHost,
@@ -339,33 +582,40 @@ export function Sidebar({
           blockId: r.blockId || r.blockIds?.[0] || "",
           sessionLabels: sessionLabel ? [sessionLabel] : [],
           isPinned: false,
+          portalWorkspace,
         };
         byKey.set(key, merged);
         list.push(merged);
       }
     }
     return list;
-  }, [manualRoots, sessions, osName]);
+  }, [manualRoots, sessions, scopedSessions, osName, windowScope, isMainWindow, workspaces]);
+
+  const effectiveGroupBySession = groupBySession && windowScope.kind !== "folder";
 
   useEffect(() => {
     if (!treeStateLoaded || hasSavedTreeState || autoExpandedOnceRef.current) {
       return;
     }
     const allRoots: { scope: string; host: string; path: string; sessionId?: string; blockId?: string }[] = [];
-    if (groupBySession) {
+    if (effectiveGroupBySession) {
       if (!pinnedCollapsed) {
         for (const m of manualRoots) {
+          if (isMainWindow && findFolderWorkspace(workspaces, "", m.path, osName)) continue;
           allRoots.push({ scope: PINNED_TREE_SCOPE, host: "", path: m.path });
         }
       }
-      for (const s of sessions) {
+      for (const s of scopedSessions) {
+        if (isSessionClaimedInMain(s)) continue;
         const sessionHost = s.host || "";
         if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
         const scope = sessionTreeScope(sessionHost, s.sessionId);
         for (const r of s.roots ?? []) {
+          const rHost = r.host || sessionHost;
+          if (isMainWindow && findFolderWorkspace(workspaces, rHost, r.path, osName)) continue;
           allRoots.push({
             scope,
-            host: r.host || sessionHost,
+            host: rHost,
             path: r.path,
             sessionId: r.sessionId || s.sessionId,
             blockId: r.blockId || r.blockIds?.[0] || "",
@@ -374,6 +624,7 @@ export function Sidebar({
       }
     } else {
       for (const r of unifiedRoots) {
+        if (r.portalWorkspace) continue;
         allRoots.push({
           scope: "",
           host: r.host,
@@ -394,7 +645,7 @@ export function Sidebar({
       onAutoExpandRoot(first.scope, first.host, first.path, first.sessionId, first.blockId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [treeStateLoaded, hasSavedTreeState, groupBySession, sessions.length, unifiedRoots.length, manualRoots.length]);
+  }, [treeStateLoaded, hasSavedTreeState, effectiveGroupBySession, scopedSessions.length, unifiedRoots.length, manualRoots.length]);
 
   const toggleSession = (sessionKey: string) => {
     onToggleSession(sessionKey);
@@ -416,9 +667,10 @@ export function Sidebar({
 
   // Enable "Collapse Folders" only when at least one currently visible root is expanded.
   let hasExpandedDirs = false;
-  if (groupBySession) {
+  if (effectiveGroupBySession) {
     if (!pinnedCollapsed) {
       for (const m of manualRoots) {
+        if (isMainWindow && findFolderWorkspace(workspaces, "", m.path, osName)) continue;
         if (expandedDirs[treeNodeKey(PINNED_TREE_SCOPE, "", m.path, osName)]) {
           hasExpandedDirs = true;
           break;
@@ -426,12 +678,15 @@ export function Sidebar({
       }
     }
     if (!hasExpandedDirs) {
-      for (const s of sessions) {
+      for (const s of scopedSessions) {
+        if (isSessionClaimedInMain(s)) continue;
         const sessionHost = s.host || "";
         if (collapsedSessions[`${sessionHost}::${s.sessionId}`]) continue;
         const scope = sessionTreeScope(sessionHost, s.sessionId);
         for (const r of s.roots ?? []) {
-          const rootKey = treeNodeKey(scope, r.host || sessionHost, r.path, osName);
+          const rHost = r.host || sessionHost;
+          if (isMainWindow && findFolderWorkspace(workspaces, rHost, r.path, osName)) continue;
+          const rootKey = treeNodeKey(scope, rHost, r.path, osName);
           if (expandedDirs[rootKey]) {
             hasExpandedDirs = true;
             break;
@@ -442,6 +697,7 @@ export function Sidebar({
     }
   } else {
     for (const r of unifiedRoots) {
+      if (r.portalWorkspace) continue;
       const rootKey = treeNodeKey("", r.host, r.path, osName);
       if (expandedDirs[rootKey]) {
         hasExpandedDirs = true;
@@ -450,9 +706,17 @@ export function Sidebar({
     }
   }
 
-  const hasAnyContent = groupBySession
-    ? sessions.length > 0 || manualRoots.length > 0
-    : unifiedRoots.length > 0 || sessions.length > 0;
+  const hasAnyContent = effectiveGroupBySession
+    ? scopedSessions.length > 0 || manualRoots.length > 0 || headerlessPortals.length > 0
+    : unifiedRoots.length > 0 || headerlessPortals.length > 0 || (isMainWindow && sessions.length > 0);
+
+  const handleClickWorkspaceTrigger = () => {
+    if (!onToggleWorkspaceSwitcher) return;
+    const rect = workspaceTriggerRef.current?.getBoundingClientRect();
+    onToggleWorkspaceSwitcher(
+      rect ? { left: Math.round(rect.left), top: Math.round(rect.bottom + 6) } : { left: 12, top: 82 }
+    );
+  };
 
   return (
     <aside
@@ -460,8 +724,73 @@ export function Sidebar({
       style={{ width: `${width}px` }}
       className="h-full shrink-0 bg-[var(--bg-surface)] rounded-lg border border-[var(--border-card)] flex flex-col select-none overflow-hidden"
     >
-      {/* Top sidebar header */}
-      <div className="h-10 px-3 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
+      {/* Top Workspace Switcher header */}
+      {onToggleWorkspaceSwitcher && (
+        <div className="px-2 py-2 border-b border-[var(--border-subtle)] shrink-0">
+          <button
+            ref={workspaceTriggerRef}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleClickWorkspaceTrigger}
+            title={
+              currentWorkspace
+                ? `Workspace: ${currentWorkspace.name} (${mod}+Shift+W to switch or customize)`
+                : `All Workspaces (${mod}+Shift+W to switch or create a workspace)`
+            }
+            style={
+              currentWorkspace && currentWsColorMeta && currentWorkspace.color !== "none"
+                ? {
+                    backgroundColor: currentWsColorMeta.soft,
+                    borderColor: currentWsColorMeta.border,
+                  }
+                : undefined
+            }
+            className={`w-full h-[32px] px-2.5 rounded-md border flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+              currentWorkspace
+                ? currentWorkspace.color && currentWorkspace.color !== "none"
+                  ? "text-[var(--text-heading)] font-medium hover:brightness-110"
+                  : workspaceSwitcherOpen
+                    ? "bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-heading)] font-medium"
+                    : "bg-[var(--bg-panel)] border-[var(--border-card)] text-[var(--text-heading)] font-medium hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]"
+                : workspaceSwitcherOpen
+                  ? "bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-heading)]"
+                  : "bg-[var(--bg-panel)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]"
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              {currentWorkspace ? (
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor:
+                      currentWsColorMeta && currentWorkspace.color !== "none"
+                        ? currentWsColorMeta.dot
+                        : "var(--accent)",
+                  }}
+                />
+              ) : (
+                <Layers className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+              )}
+              <span className="text-[13px] font-medium truncate">
+                {currentWorkspace ? currentWorkspace.name : "All Workspaces"}
+              </span>
+            </span>
+
+            <span className="flex items-center gap-1.5 shrink-0">
+              {!currentWorkspace && workspaces.length > 0 && (
+                <span className="text-[10.5px] font-mono leading-none px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                  {workspaces.length}
+                </span>
+              )}
+              <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Explorer toolbar header */}
+      <div className="h-9 px-3 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-medium tracking-[0.08em] text-[var(--text-secondary)] uppercase">
             Explorer
@@ -522,10 +851,75 @@ export function Sidebar({
         </div>
       </div>
 
+      {/* Calm inline banner for disconnected remote host or ended Rex session */}
+      {statusBanner && (
+        <div
+          className={`mx-2 mt-2 px-2.5 py-2 rounded-md border text-xs space-y-1.5 shrink-0 ${
+            statusBanner.tone === "warning"
+              ? "bg-[#f59e0b]/10 border-[#f59e0b]/35 text-[var(--text-primary)]"
+              : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--text-primary)]"
+          }`}
+        >
+          <div className="flex items-start gap-1.5">
+            {statusBanner.tone === "warning" ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-[#f59e0b] shrink-0 mt-0.5" />
+            ) : (
+              <Info className="w-3.5 h-3.5 text-[var(--accent)] shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <div className="font-medium text-[var(--text-heading)] leading-snug">
+                {statusBanner.title}
+              </div>
+              <div className="text-[11.5px] text-[var(--text-secondary)] leading-snug mt-0.5">
+                {statusBanner.detail}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 pt-0.5">
+            {onStatusBannerAction && (
+              <button
+                type="button"
+                onClick={onStatusBannerAction}
+                className="px-2 py-1 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[11.5px] font-medium text-[var(--accent-text)] hover:brightness-110 cursor-pointer"
+              >
+                {statusBanner.actionLabel}
+              </button>
+            )}
+            {onDissolveCurrentWorkspace && (
+              <button
+                type="button"
+                onClick={onDissolveCurrentWorkspace}
+                className="px-2 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Return to Main
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main scrollable Explorer tree */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 space-y-2.5">
+        {/* Compact Workspaces strip in Main for Host/Session workspaces whose parent header isn't visible */}
+        {isMainWindow && headerlessPortals.length > 0 && (
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              Workspaces
+            </div>
+            {headerlessPortals.map((ws) => (
+              <WorkspacePortalRow
+                key={ws.id}
+                workspace={ws}
+                isOpen={openWorkspaceIds.has(ws.id)}
+                onOpen={onOpenWorkspace}
+                onContextMenu={onWorkspacePortalContextMenu}
+              />
+            ))}
+          </div>
+        )}
+
         {hasAnyContent ? (
-          groupBySession ? (
+          effectiveGroupBySession ? (
             <>
               {manualRoots.length > 0 && (
                 <div className="space-y-0.5">
@@ -562,6 +956,21 @@ export function Sidebar({
                   {!pinnedCollapsed && (
                     <div>
                       {manualRoots.map((root) => {
+                        const portalWs = isMainWindow
+                          ? findFolderWorkspace(workspaces, "", root.path, osName)
+                          : undefined;
+                        if (portalWs) {
+                          return (
+                            <WorkspacePortalRow
+                              key={`portal:${root.rootId}`}
+                              workspace={portalWs}
+                              isOpen={openWorkspaceIds.has(portalWs.id)}
+                              indented
+                              onOpen={onOpenWorkspace}
+                              onContextMenu={onWorkspacePortalContextMenu}
+                            />
+                          );
+                        }
                         const rootKey = treeNodeKey(PINNED_TREE_SCOPE, "", root.path, osName);
                         const isRootExpanded = !!expandedDirs[rootKey];
                         return (
@@ -632,16 +1041,45 @@ export function Sidebar({
                 </div>
               )}
 
-              {sessions.map((session) => {
+              {scopedSessions.map((session) => {
                 const sessionHost = session.host || "";
                 const sessionKey = `${sessionHost}::${session.sessionId}`;
+
+                // In Main: sessions belonging to a Host workspace are represented in the Workspaces strip;
+                // sessions claimed by a Session workspace collapse in-place into a portal button.
+                if (isMainWindow) {
+                  const hostWs = findHostWorkspace(workspaces, sessionHost);
+                  if (hostWs) {
+                    return null;
+                  }
+                  const sessionWs = findSessionWorkspace(workspaces, session);
+                  if (sessionWs) {
+                    return (
+                      <WorkspacePortalRow
+                        key={`portal:${sessionKey}`}
+                        workspace={sessionWs}
+                        isOpen={openWorkspaceIds.has(sessionWs.id)}
+                        onOpen={onOpenWorkspace}
+                        onContextMenu={onWorkspacePortalContextMenu}
+                      />
+                    );
+                  }
+                }
+
                 const scope = sessionTreeScope(sessionHost, session.sessionId);
                 const isSessionCollapsed = !!collapsedSessions[sessionKey];
                 const roots = session.roots ?? [];
 
                 return (
                   <div key={sessionKey} className="space-y-0.5">
-                    <div className="group flex items-center justify-between px-2.5 py-1.5 hover:bg-[var(--bg-hover)] transition-colors">
+                    <div
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onSessionContextMenu(e, session);
+                      }}
+                      className="group flex items-center justify-between px-2.5 py-1.5 hover:bg-[var(--bg-hover)] transition-colors"
+                    >
                       <button
                         type="button"
                         onClick={() => toggleSession(sessionKey)}
@@ -691,6 +1129,22 @@ export function Sidebar({
                         ) : (
                           roots.map((root) => {
                             const rootHost = root.host || sessionHost;
+                            const portalWs = isMainWindow
+                              ? findFolderWorkspace(workspaces, rootHost, root.path, osName)
+                              : undefined;
+                            if (portalWs) {
+                              return (
+                                <WorkspacePortalRow
+                                  key={`portal:${sessionKey}:${root.rootId}`}
+                                  workspace={portalWs}
+                                  isOpen={openWorkspaceIds.has(portalWs.id)}
+                                  indented
+                                  onOpen={onOpenWorkspace}
+                                  onContextMenu={onWorkspacePortalContextMenu}
+                                />
+                              );
+                            }
+
                             const rootSessionId = root.sessionId || session.sessionId;
                             const rootBlockId = root.blockId || root.blockIds?.[0] || "";
                             const rootKey = treeNodeKey(scope, rootHost, root.path, osName);
@@ -770,12 +1224,26 @@ export function Sidebar({
               })}
             </>
           ) : unifiedRoots.length === 0 ? (
-            <div className="px-4 py-1 text-xs text-[var(--text-muted)] italic">
-              No working directory detected
-            </div>
+            headerlessPortals.length === 0 ? (
+              <div className="px-4 py-1 text-xs text-[var(--text-muted)] italic">
+                No working directory detected
+              </div>
+            ) : null
           ) : (
             <div className="space-y-0.5">
               {unifiedRoots.map((root) => {
+                if (root.portalWorkspace) {
+                  return (
+                    <WorkspacePortalRow
+                      key={`portal:${root.key}`}
+                      workspace={root.portalWorkspace}
+                      isOpen={openWorkspaceIds.has(root.portalWorkspace.id)}
+                      onOpen={onOpenWorkspace}
+                      onContextMenu={onWorkspacePortalContextMenu}
+                    />
+                  );
+                }
+
                 const rootKey = treeNodeKey("", root.host, root.path, osName);
                 const isRootExpanded = !!expandedDirs[rootKey];
                 const contextSessionId = root.sessionLabels.length === 1 ? root.sessionId : "";
@@ -844,7 +1312,7 @@ export function Sidebar({
                             <Pin className="w-3 h-3" />
                           </button>
                         )}
-                        {root.host && (
+                        {root.host && isMainWindow && (
                           <button
                             type="button"
                             onClick={(e) => {

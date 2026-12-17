@@ -163,7 +163,7 @@ export function StatusBar({
           <span>{statusText}</span>
         </button>
 
-        {activeTab && (
+        {activeTab && activeTab.kind !== "newtab" && (
           <>
             <span className="text-[var(--border-strong)]">|</span>
             {activeTab.host && (
@@ -177,14 +177,20 @@ export function StatusBar({
             <span
               className="font-mono text-[12.5px] text-[var(--text-primary)] truncate"
               title={
-                activeTab.host
-                  ? `[${activeTab.host}] ${activeTab.path}`
-                  : formatDisplayPath
-                    ? formatDisplayPath(activeTab.path, activeTab.host)
-                    : activeTab.path
+                activeTab.kind === "web"
+                  ? activeTab.webUrl || activeTab.name
+                  : activeTab.host
+                    ? `[${activeTab.host}] ${activeTab.path}`
+                    : formatDisplayPath
+                      ? formatDisplayPath(activeTab.path, activeTab.host)
+                      : activeTab.path
               }
             >
-              {formatDisplayPath ? formatDisplayPath(activeTab.path, activeTab.host) : activeTab.path}
+              {activeTab.kind === "web"
+                ? activeTab.webUrl || activeTab.name
+                : formatDisplayPath
+                  ? formatDisplayPath(activeTab.path, activeTab.host)
+                  : activeTab.path}
             </span>
           </>
         )}
@@ -209,7 +215,7 @@ export function StatusBar({
           </button>
         )}
 
-        {activeTab && (
+        {activeTab && activeTab.kind !== "newtab" && activeTab.kind !== "web" && (
           <div className="flex items-center gap-2 font-mono text-[12.5px] text-[var(--text-muted)]">
             {isEditableKind(activeTab.kind) && (
               <>

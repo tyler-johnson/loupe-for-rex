@@ -24,6 +24,11 @@ export const FsFileChanged = "fs:file-changed";
 export const RexStateChanged = "rex:state-changed";
 
 /**
+ * Name of the custom event "settings:changed".
+ */
+export const SettingsChanged = "settings:changed";
+
+/**
  * Name of the custom event "ui:app-command".
  */
 export const UiAppCommand = "ui:app-command";
@@ -47,4 +52,9 @@ export const UpdateAvailable = "update:available";
  * Name of the custom event "update:progress".
  */
 export const UpdateProgress = "update:progress";
+
+/**
+ * Name of the custom event "workspaces:state-changed".
+ */
+export const WorkspacesStateChanged = "workspaces:state-changed";
 

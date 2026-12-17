@@ -139,32 +139,40 @@ func platformWindowsOptions() application.WindowsOptions {
 	return application.WindowsOptions{}
 }
 
-func configurePlatformMenu(app *application.App, ensureMainWindow func() *application.WebviewWindow) {
+func configurePlatformMenu(app *application.App, workspaces *WorkspaceService) {
 	menu := app.Menu.New()
 	menu.AddRole(application.AppMenu)
 
+	ensureMain := func() *application.WebviewWindow {
+		if workspaces == nil {
+			return nil
+		}
+		return workspaces.ensureMainWindow()
+	}
+
 	emitCmd := func(cmd string) func(*application.Context) {
 		return func(_ *application.Context) {
-			if len(app.Window.GetAll()) == 0 && ensureMainWindow != nil {
-				if win := ensureMainWindow(); win != nil {
+			if len(app.Window.GetAll()) == 0 {
+				if win := ensureMain(); win != nil {
 					win.Show()
 					win.Focus()
 				}
 			}
-			app.Event.Emit("ui:app-command", AppCommandEvent{Command: cmd})
+			targetID := mainWorkspaceID
+			if workspaces != nil {
+				targetID = workspaces.focusedWindowInstanceID()
+			}
+			app.Event.Emit("ui:app-command", AppCommandEvent{
+				Command:        cmd,
+				TargetWindowID: targetID,
+			})
 		}
 	}
 
 	fileMenu := menu.AddSubmenu("File")
 	fileMenu.Add("New Window").SetAccelerator("CmdOrCtrl+N").OnClick(func(_ *application.Context) {
-		if ensureMainWindow != nil {
-			if win := ensureMainWindow(); win != nil {
-				if win.IsMinimised() {
-					win.UnMinimise()
-				}
-				win.Show()
-				win.Focus()
-			}
+		if win := ensureMain(); win != nil {
+			focusWebviewWindow(win)
 		}
 	})
 	fileMenu.Add("Open Folder...").SetAccelerator("CmdOrCtrl+O").OnClick(emitCmd("file.open-folder"))
@@ -204,7 +212,21 @@ func configurePlatformMenu(app *application.App, ensureMainWindow func() *applic
 	viewMenu.AddSeparator()
 	viewMenu.Add("Refresh Rex Sessions").OnClick(emitCmd("rex.refresh"))
 
-	menu.AddRole(application.WindowMenu)
+	windowMenu := menu.AddSubmenu("Window")
+	windowMenu.Add("Workspace Switcher...").SetAccelerator("CmdOrCtrl+Shift+W").OnClick(emitCmd("window.switcher"))
+	windowMenu.Add("Focus Main Window").SetAccelerator("CmdOrCtrl+Shift+M").OnClick(func(_ *application.Context) {
+		if workspaces != nil {
+			_ = workspaces.FocusOrOpenMainWindow()
+		}
+	})
+	windowMenu.Add("Reopen Last Workspace Set").OnClick(func(_ *application.Context) {
+		if workspaces != nil {
+			_ = workspaces.ReopenLastWorkspaceSet()
+		}
+	})
+	windowMenu.AddSeparator()
+	windowMenu.Add("Customize Workspace...").OnClick(emitCmd("window.customize"))
+
 	app.Menu.SetApplicationMenu(menu)
 
 	// Reopen/recreate the main window when clicking the macOS Dock icon after closing all windows.
@@ -214,11 +236,9 @@ func configurePlatformMenu(app *application.App, ensureMainWindow func() *applic
 		}
 		windows := app.Window.GetAll()
 		if len(windows) == 0 {
-			if ensureMainWindow != nil {
-				if win := ensureMainWindow(); win != nil {
-					win.Show()
-					win.Focus()
-				}
+			if win := ensureMain(); win != nil {
+				win.Show()
+				win.Focus()
 			}
 			return
 		}

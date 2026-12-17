@@ -1,7 +1,8 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Window } from "@wailsio/runtime";
 import {
   Check,
+  ChevronDown,
   Copy,
   Minus,
   PanelLeft,
@@ -11,10 +12,12 @@ import {
   Square,
   X,
 } from "lucide-react";
+import type { WorkspaceProfile } from "../../bindings/loupe-for-rex/models";
 import { isMacOS, modKeyLabel } from "../lib/platform";
 import { DISMISS_MENUS_EVENT } from "../lib/editActions";
+import { getWorkspaceColorMeta } from "../lib/workspaces";
 
-type MenuId = "file" | "edit" | "view";
+type MenuId = "file" | "edit" | "view" | "window";
 
 interface MenuEntry {
   type: "item" | "separator";
@@ -42,6 +45,12 @@ interface TitleBarProps {
   wordWrap: boolean;
   updateAvailableVersion?: string;
   hasAgentIntegrationUpdate?: boolean;
+  currentWorkspace?: WorkspaceProfile | null;
+  workspaceCount?: number;
+  mainWindowOpen?: boolean;
+  canReopenLastWorkspaceSet?: boolean;
+  workspaceSwitcherOpen?: boolean;
+  onToggleWorkspaceSwitcher?: (anchor: { left: number; top: number }) => void;
   onCommand: (command: string) => void;
   onOpenQuickOpen: () => void;
   onToggleSidebar: () => void;
@@ -65,6 +74,12 @@ export function TitleBar({
   wordWrap,
   updateAvailableVersion,
   hasAgentIntegrationUpdate,
+  currentWorkspace = null,
+  workspaceCount = 0,
+  mainWindowOpen = true,
+  canReopenLastWorkspaceSet = false,
+  workspaceSwitcherOpen = false,
+  onToggleWorkspaceSwitcher,
   onCommand,
   onOpenQuickOpen,
   onToggleSidebar,
@@ -72,6 +87,7 @@ export function TitleBar({
 }: TitleBarProps) {
   const [isMaximised, setIsMaximised] = useState(false);
   const [openMenu, setOpenMenu] = useState<MenuId | null>(null);
+  const workspacePillRef = useRef<HTMLButtonElement | null>(null);
 
   const mac = isMacOS(osName);
   const isWindows = osName === "windows";
@@ -219,6 +235,37 @@ export function TitleBar({
           { type: "separator" },
           { type: "item", label: "Refresh Rex Sessions", command: "rex.refresh" },
         ];
+      case "window":
+        return [
+          {
+            type: "item",
+            label: "Workspace Switcher...",
+            shortcut: `${mod}+Shift+W`,
+            command: "window.switcher",
+          },
+          {
+            type: "item",
+            label: mainWindowOpen ? "Focus Main Window" : "Reopen Main Window",
+            shortcut: `${mod}+Shift+M`,
+            command: "window.focus-main",
+          },
+          ...(canReopenLastWorkspaceSet
+            ? [
+                {
+                  type: "item" as const,
+                  label: "Reopen Last Workspace Set",
+                  command: "window.reopen-last-set",
+                },
+              ]
+            : []),
+          { type: "separator" },
+          {
+            type: "item",
+            label: "Workspace Settings...",
+            command: "window.customize",
+          },
+          { type: "item", label: "Close Window", command: "window.close" },
+        ];
     }
   };
 
@@ -301,6 +348,24 @@ export function TitleBar({
     handleToggleMaximise();
   };
 
+  const wsColorMeta = currentWorkspace ? getWorkspaceColorMeta(currentWorkspace.color) : null;
+  const quickOpenTitle = currentWorkspace
+    ? activeTabName
+      ? `${activeTabName} — ${currentWorkspace.name}`
+      : currentWorkspace.name
+    : activeTabName
+      ? `${activeTabName} — Loupe for Rex`
+      : "Loupe for Rex";
+
+  const handleClickWorkspacePill = () => {
+    setOpenMenu(null);
+    if (!onToggleWorkspaceSwitcher) return;
+    const rect = workspacePillRef.current?.getBoundingClientRect();
+    onToggleWorkspaceSwitcher(
+      rect ? { left: Math.round(rect.left), top: Math.round(rect.bottom + 6) } : { left: 12, top: 42 }
+    );
+  };
+
   return (
     <>
       {/* Full-screen transparent click shield ABOVE iframes so clicking web browser panes closes top menu */}
@@ -320,7 +385,7 @@ export function TitleBar({
           mac ? "h-[40px] pl-[84px] pr-4" : "h-[38px] pl-2.5 pr-0"
         }`}
       >
-        {/* Left: App icon + File / Edit / View menus */}
+        {/* Left: App icon + File / Edit / View / Window menus + Workspace Pill */}
         <div className="flex items-center gap-1 min-w-0 shrink-0">
           <img
             src="/icon.png"
@@ -334,13 +399,71 @@ export function TitleBar({
               {renderMenuButton("file", "File")}
               {renderMenuButton("edit", "Edit")}
               {renderMenuButton("view", "View")}
+              {renderMenuButton("window", "Window")}
             </nav>
           )}
 
-          {mac && (
+          {mac && sidebarOpen && (
             <span className="text-[13px] font-medium text-[var(--text-secondary)] mr-2">
               Loupe for Rex
             </span>
+          )}
+
+          {/* Fallback workspace pill when sidebar is collapsed so users always know their workspace and can switch */}
+          {!sidebarOpen && onToggleWorkspaceSwitcher && (
+            <button
+              ref={workspacePillRef}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleClickWorkspacePill}
+              title={
+                currentWorkspace
+                  ? `Workspace: ${currentWorkspace.name} (${mod}+Shift+W to switch or customize)`
+                  : `All Workspaces (${mod}+Shift+W for Workspaces)`
+              }
+              style={
+                currentWorkspace && wsColorMeta && currentWorkspace.color !== "none"
+                  ? {
+                      backgroundColor: wsColorMeta.soft,
+                      borderColor: wsColorMeta.border,
+                    }
+                  : undefined
+              }
+              className={`wails-no-drag ml-1 flex items-center gap-1.5 h-[24px] max-w-[180px] px-2 rounded-full border text-[12px] transition-colors cursor-pointer ${
+                currentWorkspace
+                  ? currentWorkspace.color && currentWorkspace.color !== "none"
+                    ? "text-[var(--text-heading)] font-medium hover:brightness-110"
+                    : workspaceSwitcherOpen
+                      ? "bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-heading)] font-medium"
+                      : "bg-[var(--bg-surface)] border-[var(--border-card)] text-[var(--text-heading)] font-medium hover:border-[var(--border-strong)]"
+                  : workspaceSwitcherOpen
+                    ? "bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-heading)]"
+                    : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:border-[var(--border-strong)]"
+              }`}
+            >
+              {currentWorkspace ? (
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    backgroundColor:
+                      wsColorMeta && currentWorkspace.color !== "none"
+                        ? wsColorMeta.dot
+                        : "var(--accent)",
+                  }}
+                />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]/80 shrink-0" />
+              )}
+              <span className="truncate">
+                {currentWorkspace ? currentWorkspace.name : "All Workspaces"}
+              </span>
+              {!currentWorkspace && workspaceCount > 0 && (
+                <span className="text-[10px] font-mono opacity-75 shrink-0">
+                  {workspaceCount}
+                </span>
+              )}
+              <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+            </button>
           )}
         </div>
 
@@ -355,7 +478,7 @@ export function TitleBar({
             <span className="flex items-center gap-2 min-w-0">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
               <span className="text-[12.5px] leading-[1.35] truncate">
-                {activeTabName ? `${activeTabName} — Loupe for Rex` : "Loupe for Rex"}
+                {quickOpenTitle}
               </span>
             </span>
             <kbd className="inline-flex items-center justify-center h-[18px] px-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-mono leading-none text-[var(--text-muted)] shrink-0">

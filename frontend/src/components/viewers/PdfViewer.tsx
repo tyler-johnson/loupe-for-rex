@@ -12,7 +12,7 @@ interface PdfViewerProps {
   reloadNonce: number;
   defaultRenderer: "pdfjs" | "native";
   isRemote?: boolean;
-  onOpenExternal: () => void;
+  onOpenExternal?: () => void;
   onDownloadRemote?: () => void;
 }
 
@@ -197,7 +197,9 @@ export function PdfViewer({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <span className="text-xs font-mono text-[var(--text-muted)]">{formatBytes(size)}</span>
+          {size > 0 && (
+            <span className="text-xs font-mono text-[var(--text-muted)]">{formatBytes(size)}</span>
+          )}
           <button
             type="button"
             onClick={() => setManualNonce((n) => n + 1)}
@@ -215,7 +217,7 @@ export function PdfViewer({
               <Download className="w-4 h-4" />
               <span>Download Locally</span>
             </button>
-          ) : (
+          ) : onOpenExternal ? (
             <button
               type="button"
               onClick={onOpenExternal}
@@ -224,7 +226,7 @@ export function PdfViewer({
               <ExternalLink className="w-4 h-4" />
               <span>Open in Default App</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 

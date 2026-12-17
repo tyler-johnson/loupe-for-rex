@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Layers,
   Monitor,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   Server,
   Sparkles,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { UpdateProgress } from "../../bindings/events";
@@ -27,6 +29,8 @@ import type {
   RexHost,
   UpdateInfo,
   UpdateProgressEvent,
+  UpdateWorkspaceRequest,
+  WorkspaceProfile,
 } from "../../bindings/loupe-for-rex/models";
 import {
   GetSnippets,
@@ -46,9 +50,27 @@ import {
 import { OpenWithDefaultApp } from "../../bindings/loupe-for-rex/fileservice";
 import { writeClipboardText } from "../lib/clipboard";
 import { formatBytes } from "../lib/platform";
-import { THEMES } from "../lib/themes";
+import {
+  colorSchemeLabel,
+  DARK_THEMES,
+  LIGHT_THEMES,
+  themeLabelById,
+  type ThemeMeta,
+} from "../lib/themes";
+import {
+  getWorkspaceColorMeta,
+  scopeSummaryLabel,
+  WORKSPACE_COLORS,
+  workspaceScopeDisplayKind,
+} from "../lib/workspaces";
 
-export type SettingsCategory = "editor" | "appearance" | "viewers" | "rex" | "updates";
+export type SettingsCategory =
+  | "workspace"
+  | "editor"
+  | "appearance"
+  | "viewers"
+  | "rex"
+  | "updates";
 
 interface SettingsModalProps {
   open: boolean;
@@ -60,6 +82,9 @@ interface SettingsModalProps {
   hasAgentIntegrationUpdate?: boolean;
   agentSyncNonce?: number;
   onAgentStatusChanged?: (status: AgentIntegrationStatus) => void;
+  workspace?: WorkspaceProfile | null;
+  onUpdateWorkspace?: (req: UpdateWorkspaceRequest) => void;
+  onRemoveWorkspace?: (workspaceId: string) => void;
   onClose: () => void;
   onUpdate: (patch: Partial<AppSettings>) => void;
   onToggleRemoteHost: (hostLabel: string, enabled: boolean) => void;
@@ -155,12 +180,16 @@ export function SettingsModal({
   hasAgentIntegrationUpdate,
   agentSyncNonce = 0,
   onAgentStatusChanged,
+  workspace = null,
+  onUpdateWorkspace,
+  onRemoveWorkspace,
   onClose,
   onUpdate,
   onToggleRemoteHost,
   onReset,
 }: SettingsModalProps) {
   const [category, setCategory] = useState<Category>(initialTab ?? "editor");
+  const [draftWorkspaceName, setDraftWorkspaceName] = useState(workspace?.name ?? "");
   const releaseNotesComponents = useMemo<Components>(
     () => ({
       a: ({ href, children, ...props }) => (
@@ -204,6 +233,10 @@ export function SettingsModal({
       setCategory(initialTab);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    setDraftWorkspaceName(workspace?.name ?? "");
+  }, [workspace?.id, workspace?.name]);
 
   useEffect(() => {
     if (!open) {
@@ -424,6 +457,27 @@ export function SettingsModal({
           {/* Left Category Sidebar */}
           <aside className="w-[200px] shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] p-3 flex flex-col justify-between">
             <div className="space-y-1">
+              {navItem(
+                "workspace",
+                "Workspace",
+                workspace && workspace.color && workspace.color !== "none" ? (
+                  <svg
+                    className="w-4 h-4 shrink-0"
+                    viewBox="0 0 16 16"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="5"
+                      fill={getWorkspaceColorMeta(workspace.color).dot}
+                    />
+                  </svg>
+                ) : (
+                  <Layers className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                ),
+              )}
+              <div className="my-2 border-t border-[var(--border-subtle)]" />
               {navItem("editor", "Source Editor", <Code2 className="w-4 h-4 text-[var(--accent)]" />)}
               {navItem("appearance", "Appearance", <Monitor className="w-4 h-4 text-[#a78bfa]" />)}
               {navItem("viewers", "Viewers & Preview", <Eye className="w-4 h-4 text-[#34d399]" />)}
@@ -459,6 +513,329 @@ export function SettingsModal({
 
           {/* Right Settings List */}
           <div className="flex-1 overflow-y-auto px-6 py-4">
+            {category === "workspace" && (() => {
+              const renderThemeGrid = (
+                list: ThemeMeta[],
+                selectedId: string,
+                onSelect: (themeId: string) => void
+              ) => (
+                <div className="grid grid-cols-3 gap-2">
+                  {list.map((t) => {
+                    const active = selectedId === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onSelect(t.id)}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-base)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="flex items-center -space-x-1 shrink-0">
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/25"
+                              style={{ backgroundColor: t.swatches[0] }}
+                            />
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/25"
+                              style={{ backgroundColor: t.swatches[1] }}
+                            />
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/25"
+                              style={{ backgroundColor: t.swatches[2] }}
+                            />
+                          </span>
+                          <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                            {t.label}
+                          </span>
+                        </div>
+                        {active && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+
+              if (!workspace || !onUpdateWorkspace) {
+                return (
+                  <div>
+                    <div className="pb-3 border-b border-[var(--border-subtle)] space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14px] font-semibold text-[var(--text-heading)]">
+                          Main Window
+                        </span>
+                        <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                          Default Workspace
+                        </span>
+                      </div>
+                      <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        Applies to the Main window and serves as the default for workspaces set to Inherit.
+                      </div>
+                    </div>
+
+                    <Segmented
+                      value={settings.colorScheme || "system"}
+                      options={[
+                        { value: "system", label: "System" },
+                        { value: "light", label: "Light" },
+                        { value: "dark", label: "Dark" },
+                      ]}
+                      onChange={(v) => onUpdate({ colorScheme: v })}
+                      label="Color Scheme"
+                      description="Automatically switch between your Light and Dark themes as your OS appearance changes, or lock to one."
+                    />
+
+                    <div className="py-3 border-b border-[var(--border-subtle)] space-y-3">
+                      <div className="space-y-0.5">
+                        <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                          Light Theme
+                        </div>
+                        <div className="text-[12.5px] text-[var(--text-secondary)]">
+                          Palette used whenever the active color scheme is Light.
+                        </div>
+                      </div>
+                      {renderThemeGrid(LIGHT_THEMES, settings.lightTheme || "light", (id) =>
+                        onUpdate({ lightTheme: id })
+                      )}
+                    </div>
+
+                    <div className="py-3 space-y-3">
+                      <div className="space-y-0.5">
+                        <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                          Dark Theme
+                        </div>
+                        <div className="text-[12.5px] text-[var(--text-secondary)]">
+                          Palette used whenever the active color scheme is Dark.
+                        </div>
+                      </div>
+                      {renderThemeGrid(DARK_THEMES, settings.darkTheme || "dark", (id) =>
+                        onUpdate({ darkTheme: id })
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              const patchWorkspace = (patch: Partial<UpdateWorkspaceRequest>) => {
+                onUpdateWorkspace({
+                  id: workspace.id,
+                  name: draftWorkspaceName.trim() || workspace.name,
+                  color: workspace.color,
+                  colorScheme: workspace.colorScheme || "",
+                  darkTheme: workspace.darkTheme || "",
+                  lightTheme: workspace.lightTheme || "",
+                  ...patch,
+                });
+              };
+
+              return (
+                <div>
+                  {/* Workspace header / scope info */}
+                  <div className="pb-3 border-b border-[var(--border-subtle)] space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] font-semibold text-[var(--text-heading)]">
+                        {workspace.name}
+                      </span>
+                      <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                        {workspaceScopeDisplayKind(workspace.scope)}
+                      </span>
+                    </div>
+                    <div
+                      className="text-xs font-mono text-[var(--text-muted)] truncate"
+                      title={scopeSummaryLabel(workspace.scope)}
+                    >
+                      {scopeSummaryLabel(workspace.scope)}
+                    </div>
+                  </div>
+
+                  {/* Display Name */}
+                  <div className="py-3 border-b border-[var(--border-subtle)] space-y-2">
+                    <div className="space-y-0.5">
+                      <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                        Display Name
+                      </div>
+                      <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        Shown in the workspace switcher, Main portal button, and OS window title.
+                      </div>
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = draftWorkspaceName.trim();
+                        if (trimmed && trimmed !== workspace.name) {
+                          patchWorkspace({ name: trimmed });
+                        }
+                      }}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={draftWorkspaceName}
+                        onChange={(e) => setDraftWorkspaceName(e.target.value)}
+                        onBlur={() => {
+                          const trimmed = draftWorkspaceName.trim();
+                          if (trimmed && trimmed !== workspace.name) {
+                            patchWorkspace({ name: trimmed });
+                          }
+                        }}
+                        placeholder="Workspace name"
+                        className="flex-1 px-3 py-1.5 rounded-md bg-[var(--bg-base)] border border-[var(--border-strong)] text-[13px] text-[var(--text-heading)] outline-none focus:border-[var(--accent)]"
+                      />
+                      {draftWorkspaceName.trim() !== workspace.name &&
+                        draftWorkspaceName.trim() !== "" && (
+                          <button
+                            type="submit"
+                            className="px-3 py-1.5 rounded-md bg-[var(--accent)] text-white text-xs font-medium hover:brightness-110 cursor-pointer shrink-0"
+                          >
+                            Save
+                          </button>
+                        )}
+                    </form>
+                  </div>
+
+                  {/* Accent Color */}
+                  <div className="py-3 border-b border-[var(--border-subtle)] space-y-2.5">
+                    <div className="space-y-0.5">
+                      <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                        Accent Color
+                      </div>
+                      <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        Tints the workspace badge and portal dot so this window is easy to spot at a glance.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      {WORKSPACE_COLORS.map((c) => {
+                        const selected = (workspace.color || "none") === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            title={c.label}
+                            onClick={() => patchWorkspace({ color: c.id })}
+                            className={`w-7 h-7 aspect-square shrink-0 p-0 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                              selected
+                                ? "border-[var(--text-heading)] ring-2 ring-[var(--accent)]/40 scale-105"
+                                : "border-[var(--border-strong)] hover:scale-105"
+                            }`}
+                            style={{
+                              backgroundColor: c.id === "none" ? "var(--bg-elevated)" : c.dot,
+                            }}
+                          >
+                            {c.id === "none" ? (
+                              <span className="text-[11px] font-mono text-[var(--text-muted)]">∅</span>
+                            ) : selected ? (
+                              <Check className="w-3.5 h-3.5 text-white drop-shadow" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Color Scheme Override */}
+                  <Segmented
+                    value={workspace.colorScheme || ""}
+                    options={[
+                      { value: "", label: "Inherit" },
+                      { value: "system", label: "System" },
+                      { value: "light", label: "Light" },
+                      { value: "dark", label: "Dark" },
+                    ]}
+                    onChange={(v) => patchWorkspace({ colorScheme: v })}
+                    label="Color Scheme"
+                    description={`Inherit Main (${colorSchemeLabel(settings.colorScheme || "system")}), follow OS light/dark schedule, or lock this workspace.`}
+                  />
+
+                  {/* Light Theme Override */}
+                  <div className="py-3 border-b border-[var(--border-subtle)] space-y-3">
+                    <div className="space-y-0.5">
+                      <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                        Light Theme
+                      </div>
+                      <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        Palette used when this workspace is in Light mode.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => patchWorkspace({ lightTheme: "" })}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-left text-xs transition-colors cursor-pointer ${
+                        !workspace.lightTheme
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-heading)] font-medium"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <span>
+                        Inherit Main light theme ({themeLabelById(settings.lightTheme || "light")})
+                      </span>
+                      {!workspace.lightTheme && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
+                    </button>
+                    {renderThemeGrid(LIGHT_THEMES, workspace.lightTheme || "", (id) =>
+                      patchWorkspace({ lightTheme: id })
+                    )}
+                  </div>
+
+                  {/* Dark Theme Override */}
+                  <div className="py-3 border-b border-[var(--border-subtle)] space-y-3">
+                    <div className="space-y-0.5">
+                      <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                        Dark Theme
+                      </div>
+                      <div className="text-[12.5px] text-[var(--text-secondary)]">
+                        Palette used when this workspace is in Dark mode.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => patchWorkspace({ darkTheme: "" })}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-left text-xs transition-colors cursor-pointer ${
+                        !workspace.darkTheme
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-heading)] font-medium"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      <span>
+                        Inherit Main dark theme ({themeLabelById(settings.darkTheme || "dark")})
+                      </span>
+                      {!workspace.darkTheme && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
+                    </button>
+                    {renderThemeGrid(DARK_THEMES, workspace.darkTheme || "", (id) =>
+                      patchWorkspace({ darkTheme: id })
+                    )}
+                  </div>
+
+                  {/* Remove Workspace */}
+                  {onRemoveWorkspace && (
+                    <div className="py-3 flex items-center justify-between gap-4">
+                      <div className="space-y-0.5">
+                        <div className="text-[13.5px] font-medium text-[var(--text-heading)]">
+                          Remove Workspace
+                        </div>
+                        <div className="text-[12.5px] text-[var(--text-secondary)]">
+                          Deletes this workspace profile and restores its folder or session to the Main window.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const id = workspace.id;
+                          onClose();
+                          onRemoveWorkspace(id);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 text-xs font-medium text-[#f87171] hover:bg-[#ef4444]/20 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Return to Main</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {category === "editor" && (
               <div>
                 <Toggle
@@ -549,54 +926,6 @@ export function SettingsModal({
 
             {category === "appearance" && (
               <div>
-                {/* Color Theme Grid */}
-                <div className="py-3 border-b border-[var(--border-subtle)] space-y-3">
-                  <div className="space-y-0.5">
-                    <div className="text-[13.5px] font-medium text-[var(--text-heading)]">Color Theme</div>
-                    <div className="text-[12.5px] text-[var(--text-secondary)]">
-                      Follow your OS appearance or pick a curated dark or light palette.
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {THEMES.map((t) => {
-                      const active = settings.theme === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => onUpdate({ theme: t.id })}
-                          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
-                            active
-                              ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-base)] hover:border-[var(--border-strong)]"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="flex items-center -space-x-1 shrink-0">
-                              <span
-                                className="w-3.5 h-3.5 rounded-full border border-black/25"
-                                style={{ backgroundColor: t.swatches[0] }}
-                              />
-                              <span
-                                className="w-3.5 h-3.5 rounded-full border border-black/25"
-                                style={{ backgroundColor: t.swatches[1] }}
-                              />
-                              <span
-                                className="w-3.5 h-3.5 rounded-full border border-black/25"
-                                style={{ backgroundColor: t.swatches[2] }}
-                              />
-                            </span>
-                            <span className="text-xs font-medium text-[var(--text-primary)] truncate">
-                              {t.label}
-                            </span>
-                          </div>
-                          {active && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
                 <Segmented
                   value={settings.sidebarPosition}
                   options={[
@@ -639,6 +968,13 @@ export function SettingsModal({
                   onChange={(v) => onUpdate({ groupBySession: v })}
                   label="Group Folders by Rex Session"
                   description="Show separate folder trees under each Rex session header instead of merging duplicate workspaces."
+                />
+
+                <Toggle
+                  checked={settings.restoreWorkspaceWindows}
+                  onChange={(v) => onUpdate({ restoreWorkspaceWindows: v })}
+                  label="Restore Workspace Windows on Startup"
+                  description="Reopen all workspace windows and their remembered positions that were open when Loupe for Rex was last quit."
                 />
 
                 {/* Excluded System Files */}

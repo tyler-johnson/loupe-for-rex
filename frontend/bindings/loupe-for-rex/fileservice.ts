@@ -13,6 +13,10 @@ export function AddManualRoot(dirPath: string): $CancellablePromise<$models.Manu
     return $Call.ByID(3457878632, dirPath);
 }
 
+export function AddManualRootForWorkspace(workspaceId: string, dirPath: string): $CancellablePromise<$models.ManualRoot | null> {
+    return $Call.ByID(1948055948, workspaceId, dirPath);
+}
+
 export function CreateFile(parentDir: string, name: string): $CancellablePromise<$models.FileEntry | null> {
     return $Call.ByID(3338955221, parentDir, name);
 }
@@ -37,8 +41,16 @@ export function GetExplorerTreeState(): $CancellablePromise<$models.ExplorerTree
     return $Call.ByID(3458030939);
 }
 
+export function GetExplorerTreeStateForWorkspace(workspaceId: string): $CancellablePromise<$models.ExplorerTreeState> {
+    return $Call.ByID(3420232143, workspaceId);
+}
+
 export function GetManualRoots(): $CancellablePromise<$models.ManualRoot[] | null> {
     return $Call.ByID(2067087044);
+}
+
+export function GetManualRootsForWorkspace(workspaceId: string): $CancellablePromise<$models.ManualRoot[] | null> {
+    return $Call.ByID(2063558928, workspaceId);
 }
 
 export function ListDir(dirPath: string, showIgnored: boolean): $CancellablePromise<$models.FileEntry[] | null> {
@@ -57,6 +69,14 @@ export function PickAndAddFolder(): $CancellablePromise<$models.ManualRoot | nul
     return $Call.ByID(1891439450);
 }
 
+export function PickAndAddFolderForWorkspace(workspaceId: string): $CancellablePromise<$models.ManualRoot | null> {
+    return $Call.ByID(3571526842, workspaceId);
+}
+
+export function PickFolderPath(title: string): $CancellablePromise<string> {
+    return $Call.ByID(4090573573, title);
+}
+
 export function ReadFile(filePath: string): $CancellablePromise<$models.FileContent | null> {
     return $Call.ByID(88318641, filePath);
 }
@@ -69,8 +89,21 @@ export function RemoveManualRoot(dirPath: string): $CancellablePromise<void> {
     return $Call.ByID(3213627393, dirPath);
 }
 
+export function RemoveManualRootForWorkspace(workspaceId: string, dirPath: string): $CancellablePromise<void> {
+    return $Call.ByID(1168568529, workspaceId, dirPath);
+}
+
 export function RenamePath(oldPath: string, newName: string): $CancellablePromise<string> {
     return $Call.ByID(3935535546, oldPath, newName);
+}
+
+/**
+ * ResolveAssetURLToTarget resolves an internal preview URL (`/__local__/<rootId>/...`,
+ * `/__remote__/<host>/...`), `file://...` URI, or `rex://<host>/...` URI into an
+ * OpenTargetRequest suitable for opening in a new Loupe tab.
+ */
+export function ResolveAssetURLToTarget(rawURL: string): $CancellablePromise<$models.OpenTargetRequest | null> {
+    return $Call.ByID(3013588008, rawURL);
 }
 
 /**
@@ -104,6 +137,10 @@ export function RevealInFileManager(targetPath: string): $CancellablePromise<voi
 
 export function SaveExplorerTreeState(state: $models.ExplorerTreeState): $CancellablePromise<void> {
     return $Call.ByID(175632154, state);
+}
+
+export function SaveExplorerTreeStateForWorkspace(workspaceId: string, state: $models.ExplorerTreeState): $CancellablePromise<void> {
+    return $Call.ByID(1497609338, workspaceId, state);
 }
 
 export function SearchFiles(rootPaths: string[] | null, query: string, showIgnored: boolean, limit: number): $CancellablePromise<$models.QuickOpenItem[] | null> {

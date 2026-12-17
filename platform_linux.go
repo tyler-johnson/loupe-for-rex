@@ -111,7 +111,7 @@ func platformWindowsOptions() application.WindowsOptions {
 	return application.WindowsOptions{}
 }
 
-func configurePlatformMenu(_ *application.App, _ func() *application.WebviewWindow) {
+func configurePlatformMenu(_ *application.App, _ *WorkspaceService) {
 	// No macOS menu needed on Linux.
 }
 

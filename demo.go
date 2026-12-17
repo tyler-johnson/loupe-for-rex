@@ -43,6 +43,7 @@ type CLIFlags struct {
 	DemoTheme     string
 	SessionFilter string
 	NoRemotes     bool
+	Workspace     string
 }
 
 // DemoExpandedDir describes a sidebar tree directory to pre-expand on demo startup.
@@ -82,7 +83,7 @@ type DemoPresetState struct {
 // isCLIFlagWithValue returns true for Loupe startup flags whose value is passed as the next CLI argument.
 func isCLIFlagWithValue(arg string) bool {
 	switch strings.ToLower(strings.TrimSpace(arg)) {
-	case "--size", "--demo-preset", "--demo-theme", "--session":
+	case "--size", "--demo-preset", "--demo-theme", "--session", "--workspace":
 		return true
 	default:
 		return false
@@ -154,6 +155,13 @@ func ParseDemoFlags(args []string, envLookup func(string) string) CLIFlags {
 			}
 		case strings.HasPrefix(lower, "--session="):
 			flags.SessionFilter = strings.TrimSpace(trimmed[len("--session="):])
+		case lower == "--workspace":
+			if i+1 < len(args) {
+				i++
+				flags.Workspace = strings.TrimSpace(args[i])
+			}
+		case strings.HasPrefix(lower, "--workspace="):
+			flags.Workspace = strings.TrimSpace(trimmed[len("--workspace="):])
 		case lower == "--no-remotes":
 			flags.NoRemotes = true
 		case strings.HasPrefix(lower, "--no-remotes="):
@@ -205,13 +213,58 @@ func normalizeDemoPreset(raw string) string {
 	}
 }
 
-func isValidThemeID(raw string) bool {
+func isValidColorScheme(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "system", "dark", "light", "catppuccin-mocha", "tokyo-night", "nord", "gruvbox-dark", "rose-pine", "solarized-light":
+	case "system", "light", "dark":
 		return true
 	default:
 		return false
 	}
+}
+
+func isValidDarkThemeID(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "dark",
+		"catppuccin-mocha",
+		"tokyo-night",
+		"nord",
+		"gruvbox-dark",
+		"rose-pine",
+		"dracula",
+		"one-dark",
+		"kanagawa",
+		"everforest-dark",
+		"solarized-dark",
+		"monokai-pro":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidLightThemeID(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "light",
+		"solarized-light",
+		"catppuccin-latte",
+		"rose-pine-dawn",
+		"github-light",
+		"tokyo-night-day",
+		"nord-light",
+		"gruvbox-light",
+		"one-light",
+		"kanagawa-lotus",
+		"everforest-light",
+		"ayu-light":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidThemeID(raw string) bool {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	return t == "system" || isValidDarkThemeID(t) || isValidLightThemeID(t)
 }
 
 // DemoBackend manages an isolated temporary workspace and synthetic Rex state
@@ -278,7 +331,7 @@ func (d *DemoBackend) Cleanup() {
 // InitialSettings returns clean in-memory settings tuned for the active demo preset.
 func (d *DemoBackend) InitialSettings() AppSettings {
 	s := defaultAppSettings()
-	s.Theme = d.theme
+	applyLegacyThemeToSettings(&s, d.theme)
 	s.PinnedCollapsed = true
 	s.SidebarWidth = 270
 	s.CheckForUpdates = false

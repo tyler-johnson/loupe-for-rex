@@ -22,6 +22,7 @@ export interface AgentSnippets {
 
 export interface AppCommandEvent {
     "command": string;
+    "targetWindowId"?: string;
 }
 
 export interface AppSettings {
@@ -40,9 +41,24 @@ export interface AppSettings {
 
     /**
      * Appearance & UI
-     * system | dark | light | catppuccin-mocha | tokyo-night | nord | gruvbox-dark | rose-pine | solarized-light
+     * legacy/derived effective theme string
      */
     "theme": string;
+
+    /**
+     * system | light | dark
+     */
+    "colorScheme": string;
+
+    /**
+     * any dark ThemeId
+     */
+    "darkTheme": string;
+
+    /**
+     * any light ThemeId
+     */
+    "lightTheme": string;
 
     /**
      * left | right
@@ -97,6 +113,11 @@ export interface AppSettings {
      * Updates
      */
     "checkForUpdates": boolean;
+
+    /**
+     * Workspaces
+     */
+    "restoreWorkspaceWindows": boolean;
 }
 
 export interface ContextMenuActionEvent {
@@ -105,6 +126,19 @@ export interface ContextMenuActionEvent {
     "rootPath": string;
     "name": string;
     "isDir": boolean;
+}
+
+/**
+ * CreateWorkspaceRequest creates (or focuses/opens if it already exists) a workspace for Scope.
+ */
+export interface CreateWorkspaceRequest {
+    "scope": WorkspaceScope;
+    "name": string;
+    "color": string;
+    "theme"?: string;
+    "colorScheme"?: string;
+    "darkTheme"?: string;
+    "lightTheme"?: string;
 }
 
 /**
@@ -164,6 +198,7 @@ export interface DetachTabRequest {
     "content": string;
     "screenX": number;
     "screenY": number;
+    "workspaceId"?: string;
 }
 
 export interface DirChangedEvent {
@@ -246,6 +281,7 @@ export interface OpenTargetRequest {
     "sessionId": string;
     "client"?: string;
     "routed"?: boolean;
+    "targetWindowId"?: string;
 }
 
 export interface QuickOpenItem {
@@ -381,6 +417,41 @@ export interface UpdateProgressEvent {
 }
 
 /**
+ * UpdateWorkspaceRequest updates a saved workspace's visual identity.
+ */
+export interface UpdateWorkspaceRequest {
+    "id": string;
+    "name": string;
+    "color": string;
+    "theme"?: string;
+    "colorScheme"?: string;
+    "darkTheme"?: string;
+    "lightTheme"?: string;
+}
+
+/**
+ * WindowBounds stores remembered window position, dimensions, and maximised state.
+ */
+export interface WindowBounds {
+    "x": number;
+    "y": number;
+    "width": number;
+    "height": number;
+    "maximised"?: boolean;
+}
+
+/**
+ * WindowContext describes the scope and identity of a specific Loupe window instance.
+ */
+export interface WindowContext {
+    "windowInstanceId": string;
+    "workspaceId": string;
+    "isDetached": boolean;
+    "scope": WorkspaceScope;
+    "profile"?: WorkspaceProfile | null;
+}
+
+/**
  * WindowInitTab holds the initial tab state transferred to a newly detached Loupe window.
  */
 export interface WindowInitTab {
@@ -391,4 +462,81 @@ export interface WindowInitTab {
     "line": number;
     "dirty": boolean;
     "content": string;
+}
+
+/**
+ * WorkspaceProfile is a persisted workspace entry stored in state.json.
+ */
+export interface WorkspaceProfile {
+    "id": string;
+    "scope": WorkspaceScope;
+    "name": string;
+
+    /**
+     * none | blue | purple | green | amber | rose | teal
+     */
+    "color": string;
+
+    /**
+     * legacy single theme override (migrated on load)
+     */
+    "theme"?: string;
+
+    /**
+     * "" (inherit) | system | light | dark
+     */
+    "colorScheme"?: string;
+
+    /**
+     * "" (inherit) | any dark ThemeId
+     */
+    "darkTheme"?: string;
+
+    /**
+     * "" (inherit) | any light ThemeId
+     */
+    "lightTheme"?: string;
+    "pinnedFolders": string[] | null;
+    "treeState": ExplorerTreeState;
+    "bounds"?: WindowBounds | null;
+}
+
+/**
+ * WorkspaceScope defines what roots and Rex blocks a Loupe window isolates.
+ */
+export interface WorkspaceScope {
+    /**
+     * "all" | "folder" | "host" | "session"
+     */
+    "kind": string;
+
+    /**
+     * "" for local, host label for remote Rex machine
+     */
+    "host"?: string;
+
+    /**
+     * folder path for kind == "folder"
+     */
+    "path"?: string;
+
+    /**
+     * session ID for kind == "session"
+     */
+    "sessionId"?: string;
+
+    /**
+     * human label / fallback match for kind == "session"
+     */
+    "sessionLabel"?: string;
+}
+
+/**
+ * WorkspacesState is broadcast to all open windows whenever saved workspaces or open-window state changes.
+ */
+export interface WorkspacesState {
+    "workspaces": WorkspaceProfile[] | null;
+    "openWorkspaceIds": string[] | null;
+    "mainOpen": boolean;
+    "lastMultiWindowSet": string[] | null;
 }

@@ -309,7 +309,7 @@ func fileManagerLabel() string {
 	return "Reveal in Explorer"
 }
 
-func configurePlatformMenu(_ *application.App, _ func() *application.WebviewWindow) {
+func configurePlatformMenu(_ *application.App, _ *WorkspaceService) {
 	// Keep Windows window chrome clean without a classic Win32 menu bar.
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, Code2, Columns2, Eye, Save, X } from "lucide-react";
+import { AppWindow, Code2, Columns2, Eye, Globe, Plus, Save, X } from "lucide-react";
 import type { TabItem, ViewMode } from "../types";
 import { FileIcon } from "../lib/fileIcons";
 import { modKeyLabel } from "../lib/platform";
@@ -9,6 +9,7 @@ interface TabBarProps {
   activeTabId: string | null;
   osName: string;
   onSelectTab: (tabId: string) => void;
+  onNewTab: () => void;
   onPinTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onReorderTab: (fromIndex: number, toIndex: number) => void;
@@ -44,6 +45,7 @@ export function TabBar({
   activeTabId,
   osName,
   onSelectTab,
+  onNewTab,
   onPinTab,
   onCloseTab,
   onReorderTab,
@@ -255,7 +257,14 @@ export function TabBar({
         {tabs.map((tab, idx) => {
           const isActive = tab.id === activeTabId;
           const isDraggingThis = dragState?.tab.id === tab.id;
-          const baseTitle = tab.host ? `[${tab.host}] ${tab.path}` : tab.path;
+          const baseTitle =
+            tab.kind === "newtab"
+              ? "New Tab"
+              : tab.kind === "web"
+                ? tab.webUrl || tab.name
+                : tab.host
+                  ? `[${tab.host}] ${tab.path}`
+                  : tab.path;
           const tabTitle = tab.preview
             ? `${baseTitle} (Preview — double-click to keep open)`
             : baseTitle;
@@ -291,7 +300,11 @@ export function TabBar({
               {isActive && (
                 <span className="absolute top-0 left-0 right-0 h-[2px] bg-[var(--accent)]" />
               )}
-              <FileIcon name={tab.name} ext={tab.ext} className="w-4 h-4 shrink-0" />
+              {tab.kind === "newtab" || tab.kind === "web" ? (
+                <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              ) : (
+                <FileIcon name={tab.name} ext={tab.ext} className="w-4 h-4 shrink-0" />
+              )}
               <span
                 className={`text-[13.5px] truncate ${tab.preview ? "italic" : "not-italic"}`}
               >
@@ -326,6 +339,16 @@ export function TabBar({
             </div>
           );
         })}
+
+        <button
+          type="button"
+          onClick={onNewTab}
+          title={`New Tab (${mod}+T)`}
+          aria-label="New Tab"
+          className="flex items-center justify-center w-8 h-8 mx-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
       </div>
 
       {/* Right contextual controls for active tab */}

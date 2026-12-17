@@ -96,7 +96,8 @@ type TopBarMenuRequest struct {
 }
 
 type AppCommandEvent struct {
-	Command string `json:"command"`
+	Command        string `json:"command"`
+	TargetWindowID string `json:"targetWindowId,omitempty"`
 }
 
 // ExpandedDirEntry records an expanded directory in the Explorer sidebar so
@@ -115,10 +116,14 @@ type ExplorerTreeState struct {
 }
 
 type persistedState struct {
-	ManualRoots       []string           `json:"manualRoots"`
-	HasTreeState      bool               `json:"hasTreeState,omitempty"`
-	ExpandedDirs      []ExpandedDirEntry `json:"expandedDirs,omitempty"`
-	CollapsedSessions []string           `json:"collapsedSessions,omitempty"`
+	ManualRoots        []string                    `json:"manualRoots"`
+	HasTreeState       bool                        `json:"hasTreeState,omitempty"`
+	ExpandedDirs       []ExpandedDirEntry          `json:"expandedDirs,omitempty"`
+	CollapsedSessions  []string                    `json:"collapsedSessions,omitempty"`
+	Workspaces         map[string]WorkspaceProfile `json:"workspaces,omitempty"`
+	MainBounds         *WindowBounds               `json:"mainBounds,omitempty"`
+	LastOpenWindows    []string                    `json:"lastOpenWindows,omitempty"`
+	LastMultiWindowSet []string                    `json:"lastMultiWindowSet,omitempty"`
 }
 
 const (
@@ -133,10 +138,12 @@ type FileService struct {
 	rex         *RexService
 	remoteCache *RemoteCache
 	settings    *SettingsService
+	workspaces  *WorkspaceService
 	demo        *DemoBackend
 
 	mu                sync.RWMutex
 	readOnly          bool
+	stateLoaded       bool
 	statePathOverride string
 	manualRoots       []ManualRoot
 	treeState         ExplorerTreeState
@@ -180,22 +187,61 @@ func (fsSvc *FileService) setDemo(demo *DemoBackend) {
 	fsSvc.demo = demo
 }
 
+func (fsSvc *FileService) setWorkspaceService(ws *WorkspaceService) {
+	fsSvc.mu.Lock()
+	fsSvc.workspaces = ws
+	fsSvc.mu.Unlock()
+}
+
 func (fsSvc *FileService) setReadOnly(readOnly bool) {
 	fsSvc.mu.Lock()
 	fsSvc.readOnly = readOnly
 	fsSvc.mu.Unlock()
 }
 
+func (fsSvc *FileService) ensureStateLoaded() {
+	if fsSvc.demo != nil {
+		return
+	}
+	fsSvc.mu.RLock()
+	already := fsSvc.stateLoaded
+	fsSvc.mu.RUnlock()
+	if already {
+		return
+	}
+	fsSvc.loadPersistedState()
+}
+
 func (fsSvc *FileService) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	if fsSvc.demo != nil {
 		return nil
 	}
-	fsSvc.loadPersistedState()
+	fsSvc.ensureStateLoaded()
 	return nil
 }
 
 func (fsSvc *FileService) GetExplorerTreeState() ExplorerTreeState {
+	return fsSvc.GetExplorerTreeStateForWorkspace(mainWorkspaceID)
+}
+
+func (fsSvc *FileService) GetExplorerTreeStateForWorkspace(workspaceId string) ExplorerTreeState {
 	if fsSvc.demo != nil {
+		return ExplorerTreeState{
+			HasSavedState:     false,
+			ExpandedDirs:      []ExpandedDirEntry{},
+			CollapsedSessions: []string{},
+		}
+	}
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if ws != nil {
+			if st, ok := ws.getWorkspaceTreeState(wsID); ok {
+				return st
+			}
+		}
 		return ExplorerTreeState{
 			HasSavedState:     false,
 			ExpandedDirs:      []ExpandedDirEntry{},
@@ -208,9 +254,26 @@ func (fsSvc *FileService) GetExplorerTreeState() ExplorerTreeState {
 }
 
 func (fsSvc *FileService) SaveExplorerTreeState(state ExplorerTreeState) error {
+	return fsSvc.SaveExplorerTreeStateForWorkspace(mainWorkspaceID, state)
+}
+
+func (fsSvc *FileService) SaveExplorerTreeStateForWorkspace(workspaceId string, state ExplorerTreeState) error {
 	if fsSvc.demo != nil {
 		return nil
 	}
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		readOnly := fsSvc.readOnly
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if readOnly || ws == nil {
+			return nil
+		}
+		ws.saveWorkspaceTreeState(wsID, state)
+		return nil
+	}
+
 	sanitized := sanitizeExplorerTreeState(state)
 	sanitized.HasSavedState = true
 
@@ -226,6 +289,33 @@ func (fsSvc *FileService) SaveExplorerTreeState(state ExplorerTreeState) error {
 }
 
 func (fsSvc *FileService) GetManualRoots() []ManualRoot {
+	return fsSvc.GetManualRootsForWorkspace(mainWorkspaceID)
+}
+
+func (fsSvc *FileService) GetManualRootsForWorkspace(workspaceId string) []ManualRoot {
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if ws == nil {
+			return []ManualRoot{}
+		}
+		paths, ok := ws.getWorkspacePinnedPaths(wsID)
+		if !ok || len(paths) == 0 {
+			return []ManualRoot{}
+		}
+		out := make([]ManualRoot, 0, len(paths))
+		for _, p := range paths {
+			root, err := fsSvc.registerLocalDirWithoutPersist(p)
+			if err != nil {
+				continue
+			}
+			out = append(out, root)
+		}
+		return out
+	}
+
 	fsSvc.mu.RLock()
 	defer fsSvc.mu.RUnlock()
 	out := make([]ManualRoot, len(fsSvc.manualRoots))
@@ -233,13 +323,27 @@ func (fsSvc *FileService) GetManualRoots() []ManualRoot {
 	return out
 }
 
-func (fsSvc *FileService) PickAndAddFolder() (*ManualRoot, error) {
+func isDialogCancelledError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "cancelled by user") ||
+		strings.Contains(msg, "canceled by user") ||
+		msg == "cancelled" ||
+		msg == "canceled"
+}
+
+func (fsSvc *FileService) PickFolderPath(title string) (string, error) {
 	if fsSvc.app == nil {
-		return nil, errors.New("application not initialized")
+		return "", errors.New("application not initialized")
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "Open Folder in Loupe"
 	}
 
 	dlg := fsSvc.app.Dialog.OpenFile().
-		SetTitle("Open Folder in Loupe").
+		SetTitle(title).
 		CanChooseDirectories(true).
 		CanChooseFiles(false)
 
@@ -249,29 +353,42 @@ func (fsSvc *FileService) PickAndAddFolder() (*ManualRoot, error) {
 
 	selected, err := dlg.PromptForSingleSelection()
 	if err != nil {
-		return nil, err
+		if isDialogCancelledError(err) {
+			return "", nil
+		}
+		return "", err
 	}
-	if strings.TrimSpace(selected) == "" {
-		return nil, nil
-	}
-
-	return fsSvc.AddManualRoot(selected)
+	return strings.TrimSpace(selected), nil
 }
 
-func (fsSvc *FileService) AddManualRoot(dirPath string) (*ManualRoot, error) {
-	absPath, err := filepath.Abs(filepath.Clean(dirPath))
+func (fsSvc *FileService) PickAndAddFolder() (*ManualRoot, error) {
+	return fsSvc.PickAndAddFolderForWorkspace(mainWorkspaceID)
+}
+
+func (fsSvc *FileService) PickAndAddFolderForWorkspace(workspaceId string) (*ManualRoot, error) {
+	selected, err := fsSvc.PickFolderPath("Open Folder in Loupe")
 	if err != nil {
 		return nil, err
+	}
+	if selected == "" {
+		return nil, nil
+	}
+	return fsSvc.AddManualRootForWorkspace(workspaceId, selected)
+}
+
+func (fsSvc *FileService) registerLocalDirWithoutPersist(dirPath string) (ManualRoot, error) {
+	absPath, err := filepath.Abs(filepath.Clean(dirPath))
+	if err != nil {
+		return ManualRoot{}, err
 	}
 	info, err := os.Stat(absPath)
 	if err != nil {
-		return nil, err
+		return ManualRoot{}, err
 	}
 	if !info.IsDir() {
-		return nil, errors.New("selected path is not a directory")
+		return ManualRoot{}, errors.New("selected path is not a directory")
 	}
 
-	norm := normalizePathForCompare(absPath)
 	rootID := fsSvc.registry.RegisterRoot(absPath)
 	if fsSvc.watcher != nil {
 		fsSvc.watcher.WatchDir(absPath)
@@ -281,13 +398,38 @@ func (fsSvc *FileService) AddManualRoot(dirPath string) (*ManualRoot, error) {
 	if name == "" || name == "." || name == string(filepath.Separator) {
 		name = absPath
 	}
-
-	root := ManualRoot{
+	return ManualRoot{
 		RootID: rootID,
 		Path:   absPath,
 		Name:   name,
+	}, nil
+}
+
+func (fsSvc *FileService) AddManualRoot(dirPath string) (*ManualRoot, error) {
+	return fsSvc.AddManualRootForWorkspace(mainWorkspaceID, dirPath)
+}
+
+func (fsSvc *FileService) AddManualRootForWorkspace(workspaceId string, dirPath string) (*ManualRoot, error) {
+	root, err := fsSvc.registerLocalDirWithoutPersist(dirPath)
+	if err != nil {
+		return nil, err
 	}
 
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if ws == nil {
+			return nil, errors.New("workspace service not initialized")
+		}
+		if !ws.addWorkspacePinnedPath(wsID, root.Path) {
+			return nil, fmt.Errorf("workspace %q not found", wsID)
+		}
+		return &root, nil
+	}
+
+	norm := normalizePathForCompare(root.Path)
 	fsSvc.mu.Lock()
 	exists := false
 	for _, r := range fsSvc.manualRoots {
@@ -307,6 +449,21 @@ func (fsSvc *FileService) AddManualRoot(dirPath string) (*ManualRoot, error) {
 }
 
 func (fsSvc *FileService) RemoveManualRoot(dirPath string) error {
+	return fsSvc.RemoveManualRootForWorkspace(mainWorkspaceID, dirPath)
+}
+
+func (fsSvc *FileService) RemoveManualRootForWorkspace(workspaceId string, dirPath string) error {
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if ws != nil {
+			ws.removeWorkspacePinnedPath(wsID, dirPath)
+		}
+		return nil
+	}
+
 	norm := normalizePathForCompare(dirPath)
 	fsSvc.mu.Lock()
 	filtered := make([]ManualRoot, 0, len(fsSvc.manualRoots))
@@ -691,6 +848,9 @@ func (fsSvc *FileService) DownloadRemoteFile(host string, remotePath string) (st
 
 	destPath, err := dlg.PromptForSingleSelection()
 	if err != nil {
+		if isDialogCancelledError(err) {
+			return "", nil
+		}
 		return "", err
 	}
 	if strings.TrimSpace(destPath) == "" {
@@ -1014,6 +1174,170 @@ func (fsSvc *FileService) ResolveNavigationTarget(input string) (string, error) 
 		}
 	}
 	return localURL + hash, nil
+}
+
+// ResolveAssetURLToTarget resolves an internal preview URL (`/__local__/<rootId>/...`,
+// `/__remote__/<host>/...`), `file://...` URI, or `rex://<host>/...` URI into an
+// OpenTargetRequest suitable for opening in a new Loupe tab.
+func (fsSvc *FileService) ResolveAssetURLToTarget(rawURL string) (*OpenTargetRequest, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil, errors.New("empty URL")
+	}
+
+	// Remote asset URL `/__remote__/<host>/<rel>` (with optional origin prefix, query, or hash).
+	if idx := strings.Index(trimmed, remoteAssetPrefix); idx >= 0 {
+		pathPart := trimmed[idx:]
+		if sIdx := strings.IndexAny(pathPart, "?#"); sIdx >= 0 {
+			pathPart = pathPart[:sIdx]
+		}
+		rest := strings.TrimPrefix(pathPart, remoteAssetPrefix)
+		slashIdx := strings.IndexByte(rest, '/')
+		if slashIdx <= 0 || slashIdx == len(rest)-1 {
+			return nil, errors.New("invalid remote asset URL")
+		}
+		hostEnc := rest[:slashIdx]
+		relEnc := rest[slashIdx+1:]
+		host := hostEnc
+		if decHost, err := url.PathUnescape(hostEnc); err == nil {
+			host = decHost
+		}
+		if fsSvc.rex != nil && !fsSvc.rex.IsRemoteHostAllowed(host) {
+			return nil, fmt.Errorf("remote host %q is disabled or unknown", host)
+		}
+		segs := strings.Split(relEnc, "/")
+		for i, s := range segs {
+			if dec, err := url.PathUnescape(s); err == nil {
+				segs[i] = dec
+			}
+		}
+		remotePath := reconstructRemotePathFromURLRel(strings.Join(segs, "/"))
+		if remotePath == "" {
+			return nil, errors.New("invalid remote asset path")
+		}
+		return &OpenTargetRequest{
+			Host: host,
+			Path: remotePath,
+		}, nil
+	}
+
+	// Local asset URL `/__local__/<rootId>/<rel>` (with optional origin prefix, query, or hash).
+	if idx := strings.Index(trimmed, localAssetPrefix); idx >= 0 {
+		pathPart := trimmed[idx:]
+		if sIdx := strings.IndexAny(pathPart, "?#"); sIdx >= 0 {
+			pathPart = pathPart[:sIdx]
+		}
+		rest := strings.TrimPrefix(pathPart, localAssetPrefix)
+		slashIdx := strings.IndexByte(rest, '/')
+		if slashIdx <= 0 || slashIdx == len(rest)-1 {
+			return nil, errors.New("invalid local asset URL")
+		}
+		rootID := rest[:slashIdx]
+		relEnc := rest[slashIdx+1:]
+		rootPath, ok := fsSvc.registry.GetRootPath(rootID)
+		if !ok {
+			return nil, errors.New("unknown local asset root")
+		}
+		segs := strings.Split(relEnc, "/")
+		for i, s := range segs {
+			if dec, err := url.PathUnescape(s); err == nil {
+				segs[i] = dec
+			}
+		}
+		fullPath := filepath.Clean(filepath.Join(rootPath, filepath.FromSlash(strings.Join(segs, "/"))))
+		if !isPathWithinRoot(rootPath, fullPath) {
+			return nil, errors.New("asset path escapes workspace root")
+		}
+		resolvedPath, err := resolveOpenableLocalTargetFile(fullPath)
+		if err != nil {
+			return nil, err
+		}
+		return &OpenTargetRequest{
+			Host:     "",
+			Path:     resolvedPath,
+			RootPath: rootPath,
+		}, nil
+	}
+
+	// Strip query/hash for direct `rex://` or `file://` URIs.
+	clean := trimmed
+	if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	lower := strings.ToLower(clean)
+
+	if strings.HasPrefix(lower, "rex://") {
+		rest := clean[len("rex://"):]
+		slashIdx := strings.IndexByte(rest, '/')
+		if slashIdx <= 0 || slashIdx == len(rest)-1 {
+			return nil, errors.New("invalid rex:// URL")
+		}
+		hostEnc := rest[:slashIdx]
+		rawRel := rest[slashIdx+1:]
+		host := hostEnc
+		if decHost, err := url.PathUnescape(hostEnc); err == nil {
+			host = decHost
+		}
+		if fsSvc.rex != nil && !fsSvc.rex.IsRemoteHostAllowed(host) {
+			return nil, fmt.Errorf("remote host %q is disabled or unknown", host)
+		}
+		segs := strings.Split(rawRel, "/")
+		for i, s := range segs {
+			if dec, err := url.PathUnescape(s); err == nil {
+				segs[i] = dec
+			}
+		}
+		remotePath := reconstructRemotePathFromURLRel(strings.Join(segs, "/"))
+		if remotePath == "" {
+			return nil, errors.New("invalid remote path")
+		}
+		return &OpenTargetRequest{
+			Host: host,
+			Path: remotePath,
+		}, nil
+	}
+
+	if strings.HasPrefix(lower, "file://") {
+		var localPath string
+		if fsSvc.demo != nil {
+			if mapped, ok := fsSvc.demo.ResolveSanitizedFileURI(clean); ok {
+				localPath = mapped
+			}
+		}
+		if localPath == "" {
+			localPath = parseRexPWD(clean)
+		}
+		absPath, err := filepath.Abs(filepath.Clean(localPath))
+		if err != nil {
+			return nil, err
+		}
+		resolvedPath, err := resolveOpenableLocalTargetFile(absPath)
+		if err != nil {
+			return nil, err
+		}
+		return &OpenTargetRequest{
+			Host:     "",
+			Path:     resolvedPath,
+			RootPath: filepath.Dir(resolvedPath),
+		}, nil
+	}
+
+	return nil, errors.New("URL cannot be opened in a Loupe tab")
+}
+
+func resolveOpenableLocalTargetFile(absPath string) (string, error) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("file not found: %s", absPath)
+	}
+	if info.IsDir() {
+		indexPath := filepath.Join(absPath, "index.html")
+		if idxInfo, idxErr := os.Stat(indexPath); idxErr == nil && !idxInfo.IsDir() {
+			return indexPath, nil
+		}
+		return "", fmt.Errorf("target is a directory: %s", absPath)
+	}
+	return absPath, nil
 }
 
 func pathToFileURI(absPath string) string {
@@ -1577,6 +1901,9 @@ func sanitizeExplorerTreeState(st ExplorerTreeState) ExplorerTreeState {
 }
 
 func (fsSvc *FileService) loadPersistedState() {
+	fsSvc.mu.Lock()
+	fsSvc.stateLoaded = true
+	fsSvc.mu.Unlock()
 	p := fsSvc.resolvedStateFilePath()
 	if p == "" {
 		return
@@ -1599,6 +1926,7 @@ func (fsSvc *FileService) loadPersistedState() {
 
 	fsSvc.mu.Lock()
 	fsSvc.treeState = loadedTree
+	ws := fsSvc.workspaces
 	prevReadOnly := fsSvc.readOnly
 	// Avoid rewriting state.json on every AddManualRoot call while hydrating startup state.
 	fsSvc.readOnly = true
@@ -1606,6 +1934,14 @@ func (fsSvc *FileService) loadPersistedState() {
 
 	for _, dirPath := range st.ManualRoots {
 		_, _ = fsSvc.AddManualRoot(dirPath)
+	}
+	if ws != nil {
+		ws.importPersistedData(workspacePersistedData{
+			Workspaces:         st.Workspaces,
+			MainBounds:         st.MainBounds,
+			LastOpenWindows:    st.LastOpenWindows,
+			LastMultiWindowSet: st.LastMultiWindowSet,
+		})
 	}
 
 	fsSvc.mu.Lock()
@@ -1635,6 +1971,7 @@ func (fsSvc *FileService) savePersistedState() error {
 		paths = append(paths, r.Path)
 	}
 	tree := cloneExplorerTreeState(fsSvc.treeState)
+	ws := fsSvc.workspaces
 	fsSvc.mu.RUnlock()
 
 	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
@@ -1645,6 +1982,19 @@ func (fsSvc *FileService) savePersistedState() error {
 		HasTreeState:      tree.HasSavedState,
 		ExpandedDirs:      tree.ExpandedDirs,
 		CollapsedSessions: tree.CollapsedSessions,
+	}
+	if ws != nil {
+		wsData := ws.exportPersistedData()
+		if len(wsData.Workspaces) > 0 {
+			payload.Workspaces = wsData.Workspaces
+		}
+		payload.MainBounds = wsData.MainBounds
+		if len(wsData.LastOpenWindows) > 0 {
+			payload.LastOpenWindows = wsData.LastOpenWindows
+		}
+		if len(wsData.LastMultiWindowSet) > 0 {
+			payload.LastMultiWindowSet = wsData.LastMultiWindowSet
+		}
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {

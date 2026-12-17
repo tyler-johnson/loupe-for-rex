@@ -146,6 +146,8 @@ export function TabContextMenu({
   if (!menu) return null;
 
   const { tab, tabIndex, totalTabs, hasCleanTabs } = menu;
+  const hasFilePath = Boolean(tab.path) && tab.kind !== "newtab" && tab.kind !== "web";
+  const isWebTab = tab.kind === "web";
   const isRemote = !!tab.host;
   const isWindowsPath =
     /^[a-zA-Z]:[\\/]/.test(tab.path) || (!isRemote && osName === "windows");
@@ -300,24 +302,30 @@ export function TabContextMenu({
 
         <div className="my-1 border-t border-[var(--border-subtle)]" />
 
-        <button
-          type="button"
-          className={itemCls}
-          onClick={() => {
-            onMoveToNewWindow(tab.id);
-            onClose();
-          }}
-        >
-          <span className="flex items-center gap-2.5">
-            <AppWindow className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-            <span>Move to New Window</span>
-          </span>
-        </button>
+        {hasFilePath && (
+          <>
+            <button
+              type="button"
+              className={itemCls}
+              onClick={() => {
+                onMoveToNewWindow(tab.id);
+                onClose();
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <AppWindow className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                <span>Move to New Window</span>
+              </span>
+            </button>
 
-        <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+          </>
+        )}
 
         {/* Send to Rex submenu (lists open sessions, highlights bottom-right target) */}
-        <div
+        {hasFilePath && (
+          <>
+            <div
           className="relative"
           onMouseEnter={() => canSendToRex && openSubmenu("send")}
           onMouseLeave={scheduleCloseSubmenu}
@@ -499,20 +507,42 @@ export function TabContextMenu({
             </button>
           </>
         )}
+        </>
+        )}
 
-        <button
-          type="button"
-          className={itemCls}
-          onClick={() => {
-            onReload(tab.id);
-            onClose();
-          }}
-        >
-          <span className="flex items-center gap-2.5">
-            <RotateCw className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-            <span>{isRemote ? "Reload from Remote" : "Reload from Disk"}</span>
-          </span>
-        </button>
+        {isWebTab && tab.webUrl && (
+          <button
+            type="button"
+            className={itemCls}
+            onClick={() => {
+              onOpenDefault(tab.webUrl!);
+              onClose();
+            }}
+          >
+            <span className="flex items-center gap-2.5">
+              <ExternalLink className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>Open in Default Browser</span>
+            </span>
+          </button>
+        )}
+
+        {tab.kind !== "newtab" && (
+          <button
+            type="button"
+            className={itemCls}
+            onClick={() => {
+              onReload(tab.id);
+              onClose();
+            }}
+          >
+            <span className="flex items-center gap-2.5">
+              <RotateCw className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+              <span>
+                {isWebTab ? "Reload" : isRemote ? "Reload from Remote" : "Reload from Disk"}
+              </span>
+            </span>
+          </button>
+        )}
       </div>
     </>
   );

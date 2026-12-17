@@ -25,15 +25,16 @@ type WindowInitTab struct {
 
 // DetachTabRequest describes a tab to open in a new Loupe window along with optional drop coordinates.
 type DetachTabRequest struct {
-	Host     string `json:"host"`
-	Path     string `json:"path"`
-	RootPath string `json:"rootPath"`
-	ViewMode string `json:"viewMode"`
-	Line     int    `json:"line"`
-	Dirty    bool   `json:"dirty"`
-	Content  string `json:"content"`
-	ScreenX  int    `json:"screenX"`
-	ScreenY  int    `json:"screenY"`
+	Host        string `json:"host"`
+	Path        string `json:"path"`
+	RootPath    string `json:"rootPath"`
+	ViewMode    string `json:"viewMode"`
+	Line        int    `json:"line"`
+	Dirty       bool   `json:"dirty"`
+	Content     string `json:"content"`
+	ScreenX     int    `json:"screenX"`
+	ScreenY     int    `json:"screenY"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
 }
 
 // macTitleBarHiddenCompact is MacTitleBarHiddenInset with a unified-compact toolbar.
@@ -76,8 +77,9 @@ func defaultWindowOptions(name, title, targetURL string, width, height int) appl
 		Height:           height,
 		MinWidth:         760,
 		MinHeight:        500,
-		Frameless:        runtime.GOOS == "windows",
-		BackgroundColour: application.NewRGB(15, 17, 21),
+		Frameless:                  runtime.GOOS == "windows",
+		DefaultContextMenuDisabled: true,
+		BackgroundColour:           application.NewRGB(15, 17, 21),
 		URL:              targetURL,
 		InitialPosition:  application.WindowCentered,
 		Windows: application.WindowsWindow{
@@ -95,7 +97,8 @@ func defaultWindowOptions(name, title, targetURL string, width, height int) appl
 
 // WindowService manages creating detached secondary windows and passing initial tab state to them.
 type WindowService struct {
-	app *application.App
+	app        *application.App
+	workspaces *WorkspaceService
 
 	mu          sync.Mutex
 	seq         uint64
@@ -111,6 +114,12 @@ func NewWindowService() *WindowService {
 func (w *WindowService) setApp(app *application.App) {
 	w.mu.Lock()
 	w.app = app
+	w.mu.Unlock()
+}
+
+func (w *WindowService) setWorkspaces(ws *WorkspaceService) {
+	w.mu.Lock()
+	w.workspaces = ws
 	w.mu.Unlock()
 }
 
@@ -175,16 +184,45 @@ func (w *WindowService) OpenTabInNewWindow(req DetachTabRequest) error {
 	}
 
 	windowID := w.storePendingInit(initTab)
+	instID := "loupe-win-" + windowID
 
-	title := "Loupe for Rex"
+	parentWorkspaceID := strings.TrimSpace(req.WorkspaceID)
+	if parentWorkspaceID == "" {
+		parentWorkspaceID = mainWorkspaceID
+	}
+	inheritedScope := WorkspaceScope{Kind: "all"}
+	workspaceTitleSuffix := "Loupe for Rex"
+
+	w.mu.Lock()
+	ws := w.workspaces
+	w.mu.Unlock()
+	if ws != nil && parentWorkspaceID != mainWorkspaceID {
+		ws.mu.RLock()
+		if prof, ok := ws.workspaces[parentWorkspaceID]; ok {
+			inheritedScope = prof.Scope
+			if strings.TrimSpace(prof.Name) != "" {
+				workspaceTitleSuffix = prof.Name + " — Loupe for Rex"
+			}
+		} else {
+			parentWorkspaceID = mainWorkspaceID
+		}
+		ws.mu.RUnlock()
+	}
+
+	title := workspaceTitleSuffix
 	if base := detachedWindowBaseName(filePath); base != "" {
-		title = base + " — Loupe for Rex"
+		title = base + " — " + workspaceTitleSuffix
+	}
+
+	targetURL := "/?windowId=" + url.QueryEscape(windowID) + "&windowInstanceId=" + url.QueryEscape(instID)
+	if parentWorkspaceID != mainWorkspaceID {
+		targetURL += "&workspaceId=" + url.QueryEscape(parentWorkspaceID)
 	}
 
 	opts := defaultWindowOptions(
-		"loupe-win-"+windowID,
+		instID,
 		title,
-		"/?windowId="+url.QueryEscape(windowID),
+		targetURL,
 		1120,
 		760,
 	)
@@ -228,6 +266,10 @@ func (w *WindowService) OpenTabInNewWindow(req DetachTabRequest) error {
 		delete(w.pendingInit, windowID)
 		w.mu.Unlock()
 		return errors.New("failed to create new window")
+	}
+
+	if ws != nil {
+		ws.registerLiveWindow(instID, parentWorkspaceID, true, inheritedScope, win)
 	}
 
 	win.Focus()

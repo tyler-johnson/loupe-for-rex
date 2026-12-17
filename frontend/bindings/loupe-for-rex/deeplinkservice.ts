@@ -16,12 +16,19 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * ConsumePendingOpenTargets drains startup/queued open-target requests once the frontend mounts.
- * Requests that depend on initial Rex discovery are resolved asynchronously as soon as Rex state is ready
- * and emitted via the `ui:open-target` event.
+ * ConsumePendingOpenTargets drains startup/queued open-target requests for the Main window.
  */
 export function ConsumePendingOpenTargets(): $CancellablePromise<$models.OpenTargetRequest[] | null> {
     return $Call.ByID(149954188);
+}
+
+/**
+ * ConsumePendingOpenTargetsForWindow drains startup/queued open-target requests for a specific window instance.
+ * Requests that depend on initial Rex discovery are resolved asynchronously as soon as Rex state is ready
+ * and routed to the winning workspace window via `ui:open-target`.
+ */
+export function ConsumePendingOpenTargetsForWindow(windowInstanceId: string): $CancellablePromise<$models.OpenTargetRequest[] | null> {
+    return $Call.ByID(1754652283, windowInstanceId);
 }
 
 /**
