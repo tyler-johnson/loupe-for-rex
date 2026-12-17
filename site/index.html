@@ -12,7 +12,7 @@
   <meta property="og:title" content="Loupe for Rex — Visual Workspace for Rex. Zero Electron." />
   <meta
     property="og:description"
-    content="Inspect AI-generated Markdown, HTML, PDFs, media, and code across local and remote Rex hosts in a ~18 MB native desktop app."
+    content="Review Git worktree diffs, send selections &amp; inline comments to coding agents, and inspect Markdown, HTML, PDFs, media, and code across local and remote Rex hosts in a ~18 MB native app."
   />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tyler-johnson.github.io/loupe-for-rex/" />
@@ -22,7 +22,7 @@
   <meta name="twitter:title" content="Loupe for Rex — Visual Workspace for Rex. Zero Electron." />
   <meta
     name="twitter:description"
-    content="Inspect AI-generated Markdown, HTML, PDFs, media, and code across local and remote Rex hosts in a ~18 MB native desktop app."
+    content="Review Git worktree diffs, send selections &amp; inline comments to coding agents, and inspect Markdown, HTML, PDFs, media, and code across local and remote Rex hosts in a ~18 MB native app."
   />
   <meta name="twitter:image" content="https://tyler-johnson.github.io/loupe-for-rex/assets/screenshots/hero-windows.png" />
 
@@ -131,8 +131,8 @@
         <p class="hero-subtitle reveal">
           Built for <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>OpenCode</strong>,
           <strong>Pi</strong>, <strong>Antigravity</strong>, &amp; more inside <a href="https://www.superlogical.com/rex" target="_blank" rel="noopener noreferrer">Rex</a>.<br class="desktop-break" />
-          Inspect local &amp; remote Markdown, HTML reports, PDFs, media, and source files in a razor-fast
-          native desktop companion.
+          Review Git worktree diffs, send inline feedback back to agents, and inspect local &amp; remote Markdown,
+          HTML reports, PDFs, media, and source files in a razor-fast native desktop companion.
         </p>
 
         <!-- OS-Aware Download CTAs -->
@@ -431,7 +431,7 @@
           <h2 class="section-title">Everything your terminal can’t render.<br />Nothing you don’t need.</h2>
           <p class="section-subtitle">
             Keep your AI coding agents flying in Rex while Loupe handles live workspace browsing,
-            rich previews, instant edits, and round-trip file references.
+            Git worktree diffs, rich previews, instant edits, and inline review feedback.
           </p>
         </div>
 
@@ -450,11 +450,12 @@
               </div>
               <span class="bento-pill">Live Rex Sync</span>
             </div>
-            <h3>Persistent Workspaces, Live Rex Sync &amp; First-Class Pins</h3>
+            <h3>Persistent Workspaces, Session Memory &amp; Live Rex Sync</h3>
             <p>
               Automatically tracks every active local and remote Rex workspace via <code>rex hosts</code>,
-              merges shared folders cleanly, lets you spin out persistent scoped windows for any folder, host, or session
-              with independent themes and saved window positions, and right-click any folder → <strong>Open in Rex</strong>.
+              merges shared folders cleanly, and lets you spin out persistent scoped windows for any folder, host, or session.
+              Every workspace remembers its open tabs, scroll positions, diff &amp; Explorer state, target Rex pane, queued reviews,
+              independent themes, and window bounds across restarts — plus right-click any folder → <strong>Open in Rex</strong>.
             </p>
             <div class="mini-rex-panel" aria-hidden="true">
               <div class="mini-rex-row">
@@ -478,7 +479,7 @@
             </div>
           </article>
 
-          <!-- Card 2: Send Context Back to Rex (Narrow) -->
+          <!-- Card 2: Send Selections, Reviews & Files to Rex (Narrow) -->
           <article class="bento-card bento-span-5 spotlight-card reveal">
             <div class="bento-top">
               <div class="bento-icon bento-icon-indigo">
@@ -489,17 +490,18 @@
               </div>
               <span class="bento-pill">Zero Auto-Submit</span>
             </div>
-            <h3>Send Context Back to Any Rex Session</h3>
+            <h3>Send Selections, Reviews &amp; Files to Any Rex Pane</h3>
             <p>
-              Right-click any file, folder, or tab → <strong>Send to Rex</strong> to pick from your open sessions
-              (with your active bottom-right target highlighted) and inject paths in your preferred format — <em>without</em> pressing Enter.
-              Or use <strong>Copy Path</strong> for <code>@relative/path</code>, <code>relative/path</code>, or absolute paths.
+              Highlight lines in Code, Diffs, Markdown, HTML, or PDFs to send structured <code>@path:Lstart-Lend</code> quotes
+              via the floating pill or <kbd data-kbd-win="Ctrl+Shift+L" data-kbd-mac="⌘⇧L">Ctrl+Shift+L</kbd>, or queue multi-file
+              inline comments from the gutter <code>+</code> button. Unified pane-level <strong>Send to Rex</strong> injects straight
+              into any open pane — <em>without</em> pressing Enter.
             </p>
             <div class="mini-context-menu" aria-hidden="true">
-              <div class="ctx-header">Send to Rex · Open Sessions</div>
+              <div class="ctx-header">Send Selection · @router.ts:L42-58</div>
               <div class="ctx-item ctx-active">
                 <span>api-service · claude-code</span>
-                <span class="ctx-key">✓</span>
+                <span class="ctx-key">pane 1 ✓</span>
               </div>
               <div class="ctx-item">
                 <span>frontend-ui · codex</span>
@@ -512,7 +514,69 @@
             </div>
           </article>
 
-          <!-- Card 3: Open Files Straight from AI Agents (Full Width Feature Callout) -->
+          <!-- Card 3: Built-In Diff Viewer & Git Worktree Review (Full Width) -->
+          <article class="bento-card bento-span-12 spotlight-card bento-diff-card reveal">
+            <div class="bento-diff-copy">
+              <div class="bento-top">
+                <div class="bento-icon bento-icon-emerald">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="18" cy="18" r="3" />
+                    <circle cx="6" cy="6" r="3" />
+                    <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+                    <line x1="6" y1="9" x2="6" y2="21" />
+                  </svg>
+                </div>
+                <span class="bento-pill">Git &amp; Worktree Diffs</span>
+              </div>
+              <h3>Visual Diff Viewer &amp; Git Worktree Review</h3>
+              <p>
+                Flip between VS Code-style <strong>Files</strong> and <strong>Changes</strong> sidebar tabs to inspect
+                <strong>Working vs HEAD</strong>, <strong>Staged</strong>, or <strong>Branch / Worktree vs merge-base</strong>
+                (with automatic <code>main</code> detection, manual ref picker, and linked <code>git worktree</code> support) —
+                or compare any two files with <strong>Select for Compare</strong>.
+              </p>
+              <div class="agent-chips">
+                <span class="chip">Split &amp; Unified CodeMirror 6</span>
+                <span class="chip">Rendered Markdown Rich Diff</span>
+                <span class="chip">Image Wipe / Onion-Skin / Diff</span>
+                <span class="chip">HTML &amp; SVG Iframe Compare</span>
+              </div>
+            </div>
+
+            <div class="mini-diff-panel" aria-hidden="true">
+              <div class="mini-diff-header">
+                <span class="mini-diff-title">
+                  <span>Changes (3)</span>
+                  <span class="mini-diff-wt">WT</span>
+                </span>
+                <span class="mini-diff-base">Branch vs origin/main</span>
+              </div>
+              <div class="mini-diff-files">
+                <div class="mini-diff-file is-active">
+                  <span class="diff-badge-m">M</span>
+                  <span>src/server/router.ts</span>
+                  <span class="mini-diff-stat"><span class="stat-add">+42</span><span class="stat-del">-11</span></span>
+                </div>
+                <div class="mini-diff-file">
+                  <span class="diff-badge-m">M</span>
+                  <span>docs/architecture.md</span>
+                  <span class="mini-diff-stat"><span class="stat-mode">Rendered Diff</span></span>
+                </div>
+                <div class="mini-diff-file">
+                  <span class="diff-badge-a">A</span>
+                  <span>captures/hero-pass.png</span>
+                  <span class="mini-diff-stat"><span class="stat-mode">Wipe · Onion</span></span>
+                </div>
+              </div>
+              <div class="mini-diff-hunk">
+                <div class="diff-line diff-line-del"><span class="diff-ln">41</span><span>- const target = resolveSession(req);</span></div>
+                <div class="diff-line diff-line-add"><span class="diff-ln">42</span><span>+ const target = resolvePane(req, activeBlock);</span><span class="diff-comment-pill">+ Comment</span></div>
+                <div class="diff-line"><span class="diff-ln">43</span><span>&nbsp; return dispatchWithoutSubmit(target, payload);</span></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 4: Open Files Straight from AI Agents (Full Width Feature Callout) -->
           <article class="bento-card bento-span-12 spotlight-card bento-agent-card reveal">
             <div class="bento-agent-copy">
               <div class="bento-top">
@@ -524,11 +588,12 @@
                 </div>
                 <span class="bento-pill">loupe:// Deep Links</span>
               </div>
-              <h3>Open Files Straight from AI Agents — Local &amp; Remote</h3>
+              <h3>Open Files &amp; Diffs Straight from AI Agents — Local &amp; Remote</h3>
               <p>
                 Loupe registers the <code>loupe://</code> URL scheme and pairs it with a built-in HTTPS link redirector
-                and automatic Rex client routing. Your AI agent or shell opens files directly via the OS handler — or prints clickable links from <strong>any local or remote Rex pane</strong>
-                with zero remote software installed. Loupe resolves <code>$REX_BLOCK</code>, routes to the active Rex client, opens the tab, and jumps straight to the line.
+                and automatic Rex client routing. Your AI agent or shell opens files, branch diffs (<code>mode=diff</code>),
+                or the <code>loupe://changes</code> panel directly via the OS handler — or prints clickable links from
+                <strong>any local or remote Rex pane</strong> with zero remote software installed.
               </p>
             </div>
             <div class="bento-agent-code">
@@ -539,7 +604,7 @@
                   <button
                     type="button"
                     class="copy-btn"
-                    data-copy='open "loupe://open?block=$REX_BLOCK&path=report.html&line=42"'
+                    data-copy='open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=diff&base=main"'
                   >
                     <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
@@ -548,17 +613,17 @@
                     <span>Copy</span>
                   </button>
                 </div>
-                <pre><code><span class="tok-prompt">$</span> <span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html&amp;line=42"</span></code></pre>
+                <pre><code><span class="tok-prompt">$</span> <span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=diff&amp;base=main"</span></code></pre>
               </div>
               <div class="agent-chips">
                 <span class="chip">Single-instance focus</span>
                 <span class="chip">Auto-routes to active Rex client</span>
-                <span class="chip">HTTPS redirector &amp; <code>loupe://</code> links</span>
+                <span class="chip"><code>loupe://open</code> &amp; <code>loupe://changes</code></span>
               </div>
             </div>
           </article>
 
-          <!-- Card 4: All Your Dev Artifacts in One Tabbed Window (Wide) -->
+          <!-- Card 5: All Your Dev Artifacts in One Tabbed Window (Wide) -->
           <article class="bento-card bento-span-8 spotlight-card reveal">
             <div class="bento-top">
               <div class="bento-icon bento-icon-cyan">
@@ -571,37 +636,37 @@
             </div>
             <h3>All Your Dev Artifacts in One Tabbed Window</h3>
             <p>
-              No more juggling browser tabs, PDF windows, and heavy editors every time an agent outputs a report or asset.
+              No more juggling browser tabs, diff tools, PDF windows, and heavy editors every time an agent outputs a report or asset.
             </p>
             <div class="viewer-matrix">
               <div class="viewer-chip">
                 <strong>Markdown (GFM)</strong>
-                <span>Preview · Split · Source, tables, callouts, GitHub HTML &amp; relative links</span>
+                <span>Rendered Diff · Preview · Split · Source, callouts, source-mapped selections &amp; relative links</span>
               </div>
               <div class="viewer-chip">
                 <strong>Unified Preview Browser</strong>
-                <span>Back/Forward + scroll memory, New Tab (<code>Mod+T</code>), address bar &amp; in-tab links across HTML, media, PDF &amp; Markdown</span>
+                <span>Back/Forward + scroll memory, New Tab (<code>Mod+T</code>), address bar &amp; HTML/SVG iframe diffing via <code>/__git__/</code></span>
               </div>
               <div class="viewer-chip">
                 <strong>Inline PDF</strong>
-                <span>Bundled <code>pdfjs-dist</code> page/zoom controls + native fallback</span>
+                <span>Bundled <code>pdfjs-dist</code> viewer with selectable text, page anchors, zoom &amp; native fallback</span>
               </div>
               <div class="viewer-chip">
-                <strong>Images</strong>
-                <span>Magnifier zoom, <code>Ctrl</code>+click zoom out, <code>Space</code>+drag pan &amp; checkerboard grid</span>
+                <strong>Images &amp; Image Diffs</strong>
+                <span>Magnifier zoom, <code>Space</code>+drag pan, checkerboard, plus Wipe Slider, Onion-Skin &amp; Difference modes</span>
               </div>
               <div class="viewer-chip">
                 <strong>Video &amp; Audio</strong>
                 <span>HTTP <code>206 Partial Content</code> Range scrubbing &amp; speed controls</span>
               </div>
               <div class="viewer-chip">
-                <strong>CodeMirror 6 Editor</strong>
-                <span>100+ languages, <code>Mod+F</code> find, line jump &amp; <code>Mod+S</code> save</span>
+                <strong>CodeMirror 6 &amp; Merge</strong>
+                <span>100+ languages, Split/Unified diffs, <code>.patch</code> highlighting, gutter reviews &amp; <code>Mod+S</code> save</span>
               </div>
             </div>
           </article>
 
-          <!-- Card 5: Live Disk Watching & Quick Open (Narrow) -->
+          <!-- Card 6: Live Disk Watching & Quick Open (Narrow) -->
           <article class="bento-card bento-span-4 spotlight-card reveal">
             <div class="bento-top">
               <div class="bento-icon bento-icon-indigo">
@@ -614,7 +679,7 @@
             </div>
             <h3>Instant Disk Sync &amp; Quick Open</h3>
             <p>
-              Watch agent edits appear live via <code>fsnotify</code>. Dirty editor buffers surface a
+              Watch agent edits and Git changes update live via <code>fsnotify</code>. Dirty editor buffers surface a
               non-intrusive reload banner so you never lose unsaved changes.
             </p>
             <div class="shortcut-stack">
@@ -623,12 +688,12 @@
                 <span class="kbd-pair"><kbd data-kbd-win="Ctrl+P" data-kbd-mac="⌘P">Ctrl+P</kbd></span>
               </div>
               <div class="shortcut-row">
-                <span class="shortcut-label">Workspace Switcher</span>
-                <span class="kbd-pair"><kbd data-kbd-win="Ctrl+Shift+W" data-kbd-mac="⌘⇧W">Ctrl+Shift+W</kbd></span>
+                <span class="shortcut-label">Send Selection to Rex</span>
+                <span class="kbd-pair"><kbd data-kbd-win="Ctrl+Shift+L" data-kbd-mac="⌘⇧L">Ctrl+Shift+L</kbd></span>
               </div>
               <div class="shortcut-row">
-                <span class="shortcut-label">New Browser Tab</span>
-                <span class="kbd-pair"><kbd data-kbd-win="Ctrl+T" data-kbd-mac="⌘T">Ctrl+T</kbd></span>
+                <span class="shortcut-label">Workspace Switcher</span>
+                <span class="kbd-pair"><kbd data-kbd-win="Ctrl+Shift+W" data-kbd-mac="⌘⇧W">Ctrl+Shift+W</kbd></span>
               </div>
               <div class="shortcut-row">
                 <span class="shortcut-label">24 Themes &amp; Workspace Settings</span>
@@ -736,7 +801,7 @@
             <figcaption class="gallery-caption">
               <div>
                 <strong>Remote Rex Host Explorer &amp; Send to Rex</strong>
-                <span>Browse remote SSH machines managed by Rex, open panes in any folder, and send file references straight to any session.</span>
+                <span>Browse remote SSH machines managed by Rex, open panes in any folder, and send file references or selections straight to any pane.</span>
               </div>
               <span class="os-badge os-badge-win">Windows</span>
             </figcaption>
@@ -808,41 +873,47 @@
             <div class="code-box">
               <div class="code-box-header">
                 <span class="code-box-title">macOS / Windows / Linux · loupe:// deep links</span>
-                <button
-                  type="button"
-                  class="copy-btn"
-                  data-copy='# macOS: open a file relative to the current Rex terminal block
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy='# macOS: open a file relative to the current Rex terminal block
 open "loupe://open?block=$REX_BLOCK&path=report.html"
 
-# Windows (PowerShell): jump directly to line 42 in source mode
-Start-Process "loupe://open?block=$env:REX_BLOCK&path=src/app.ts&mode=source&line=42"
+# Open a file in diff mode against main (or mode=rich-diff for Markdown)
+open "loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=diff&base=main"
 
-# Open a file on a specific remote Rex host in split Markdown view
-open "loupe://open?host=workstation&path=/home/dev/project/README.md&mode=split"'
-                >
-                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                  <span>Copy</span>
-                </button>
-              </div>
-              <pre><code><span class="tok-comment"># macOS: open a file relative to the current Rex terminal block</span>
+# Open the Explorer Changes view for the current repo or git worktree
+open "loupe://changes?block=$REX_BLOCK&base=main"
+
+# Windows (PowerShell): jump directly to line 42 in source mode
+Start-Process "loupe://open?block=$env:REX_BLOCK&path=src/app.ts&mode=source&line=42"'
+                  >
+                    <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre><code><span class="tok-comment"># macOS: open a file relative to the current Rex terminal block</span>
 <span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=report.html"</span>
 
-<span class="tok-comment"># Windows (PowerShell): jump directly to line 42 in source mode</span>
-<span class="tok-cmd">Start-Process</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$env:REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=source&amp;line=42"</span>
+<span class="tok-comment"># Open a file in diff mode against main (or mode=rich-diff for Markdown)</span>
+<span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=diff&amp;base=main"</span>
 
-<span class="tok-comment"># Open a file on a specific remote Rex host in split Markdown view</span>
-<span class="tok-cmd">open</span> <span class="tok-str">"loupe://open?host=workstation&amp;path=/home/dev/project/README.md&amp;mode=split"</span></code></pre>
+<span class="tok-comment"># Open the Explorer Changes view for the current repo or git worktree</span>
+<span class="tok-cmd">open</span> <span class="tok-str">"loupe://changes?block=<span class="tok-var">$REX_BLOCK</span>&amp;base=main"</span>
+
+<span class="tok-comment"># Windows (PowerShell): jump directly to line 42 in source mode</span>
+<span class="tok-cmd">Start-Process</span> <span class="tok-str">"loupe://open?block=<span class="tok-var">$env:REX_BLOCK</span>&amp;path=src/app.ts&amp;mode=source&amp;line=42"</span></code></pre>
             </div>
             <div class="param-strip">
               <span><code>path</code> file path</span>
               <span><code>block</code> <code>$REX_BLOCK</code> CWD &amp; host</span>
-              <span><code>session</code> <code>$REX_SESSION</code></span>
               <span><code>host</code> explicit remote host</span>
               <span><code>client</code> target Rex device</span>
-              <span><code>mode</code> preview | split | source</span>
+              <span><code>mode</code> preview | split | source | diff | rich-diff</span>
+              <span><code>base</code> head | staged | branch | &lt;ref&gt;</span>
               <span><code>line</code> 1-based line jump</span>
             </div>
           </div>

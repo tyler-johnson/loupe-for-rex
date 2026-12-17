@@ -204,7 +204,7 @@
 
   <script>
     (function () {
-      const ALLOWED_KEYS = ["block", "session", "host", "path", "line", "mode", "base", "routed"];
+      const ALLOWED_KEYS = ["action", "block", "session", "host", "path", "line", "mode", "base", "routed"];
 
       function parseParams() {
         const hashRaw = (window.location.hash || "").replace(/^#/, "").replace(/^\?/, "");
@@ -213,13 +213,16 @@
         if (!raw) return null;
 
         const incoming = new URLSearchParams(raw);
+        const rawAction = (incoming.get("action") || "").trim().toLowerCase();
+        const action = rawAction === "changes" ? "changes" : "open";
         const filtered = new URLSearchParams();
         for (const key of ALLOWED_KEYS) {
+          if (key === "action") continue;
           const val = (incoming.get(key) || "").trim();
           if (val) filtered.set(key, val);
         }
-        if (!filtered.get("path")) return null;
-        return filtered;
+        if (action !== "changes" && !filtered.get("path")) return null;
+        return { action, params: filtered };
       }
 
       const titleEl = document.getElementById("title");
@@ -232,8 +235,8 @@
       const openBtn = document.getElementById("open-btn");
       const copyBtn = document.getElementById("copy-btn");
 
-      const params = parseParams();
-      if (!params) {
+      const parsed = parseParams();
+      if (!parsed) {
         titleEl.textContent = "Loupe for Rex Link Opener";
         subtitleEl.textContent = "Redirects terminal-friendly HTTPS links to loupe://";
         errorEl.textContent = "Missing required path parameter. Example: #block=$REX_BLOCK&path=README.md&line=12";
@@ -241,12 +244,19 @@
         return;
       }
 
-      const loupeUrl = "loupe://open?" + params.toString();
-      const pathVal = params.get("path");
-      const lineVal = params.get("line");
-      targetPathEl.textContent = lineVal ? pathVal + ":" + lineVal : pathVal;
+      const { action, params } = parsed;
+      const query = params.toString();
+      const loupeUrl = "loupe://" + action + (query ? "?" + query : "");
+      if (action === "changes") {
+        targetPathEl.textContent = params.get("path") || "Git Changes";
+      } else {
+        const pathVal = params.get("path");
+        const lineVal = params.get("line");
+        targetPathEl.textContent = lineVal ? pathVal + ":" + lineVal : pathVal;
+      }
 
       const pills = [];
+      if (action === "changes") pills.push("view: changes");
       if (params.get("host")) pills.push("host: " + params.get("host"));
       if (params.get("mode")) pills.push("mode: " + params.get("mode"));
       if (params.get("base")) pills.push("base: " + params.get("base"));

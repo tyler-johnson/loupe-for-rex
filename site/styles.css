@@ -1292,6 +1292,12 @@ kbd {
   border-color: rgba(217, 167, 126, 0.3);
 }
 
+.bento-icon-emerald {
+  background: rgba(52, 211, 153, 0.12);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.28);
+}
+
 .bento-pill {
   font-family: var(--font-mono);
   font-size: 0.72rem;
@@ -1414,6 +1420,160 @@ kbd {
   font-family: var(--font-mono);
   font-size: 0.7rem;
   color: #8bb8ff;
+}
+
+/* Full-width Diff Viewer & Worktree Review Card */
+.bento-diff-card {
+  display: grid;
+  grid-template-columns: 1fr 1.12fr;
+  align-items: center;
+  gap: 28px;
+}
+
+.bento-diff-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mini-diff-panel {
+  border-radius: 13px;
+  background: #0a0d14;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.mini-diff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.mini-diff-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-heading);
+  font-weight: 600;
+}
+
+.mini-diff-wt {
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(34, 211, 238, 0.14);
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  color: #67e8f9;
+}
+
+.mini-diff-base {
+  font-size: 0.69rem;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mini-diff-files {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.mini-diff-file {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  color: #c8d3e6;
+}
+
+.mini-diff-file.is-active {
+  background: rgba(59, 130, 246, 0.15);
+  color: var(--text-heading);
+}
+
+.diff-badge-m {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #fbbf24;
+  width: 14px;
+  text-align: center;
+}
+
+.diff-badge-a {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #34d399;
+  width: 14px;
+  text-align: center;
+}
+
+.mini-diff-stat {
+  margin-left: auto;
+  font-size: 0.69rem;
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.stat-add { color: #34d399; }
+.stat-del { color: #f87171; }
+.stat-mode { color: #8bb8ff; }
+
+.mini-diff-hunk {
+  padding: 9px 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
+.diff-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 1px 13px;
+  color: #b7c4dc;
+}
+
+.diff-line-del {
+  background: rgba(248, 113, 113, 0.12);
+  color: #fca5a5;
+}
+
+.diff-line-add {
+  background: rgba(52, 211, 153, 0.12);
+  color: #a7f3d0;
+}
+
+.diff-ln {
+  color: var(--text-muted);
+  min-width: 18px;
+  text-align: right;
+  user-select: none;
+}
+
+.diff-comment-pill {
+  margin-left: auto;
+  font-size: 0.64rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(91, 138, 245, 0.22);
+  border: 1px solid rgba(139, 184, 255, 0.35);
+  color: #cfe1ff;
 }
 
 /* Full-width Agent Deep Link Card */
@@ -2578,7 +2738,8 @@ kbd {
   .bento-span-4 {
     grid-column: span 12;
   }
-  .bento-agent-card {
+  .bento-agent-card,
+  .bento-diff-card {
     grid-template-columns: 1fr;
   }
   .viewer-matrix {
