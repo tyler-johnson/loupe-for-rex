@@ -804,6 +804,21 @@
   background: var(--scrollbar-hover);
 }
 
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 /* An iframe's styles also apply to its page's scrollbars. WebKit paints white behind a transparent
    track, so fill it with the canvas color (set in lib/previewCanvas.ts). */
 .html-preview-frame::-webkit-scrollbar-track {

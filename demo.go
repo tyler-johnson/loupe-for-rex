@@ -741,11 +741,11 @@ func (d *DemoBackend) populateWorkspace() error {
 			return cmd.Run()
 		}
 
-		if runGit("init", "-q") == nil && d.preset == "diff" {
+		if runGit("init", "-q") == nil {
 			_ = runGit("config", "user.name", "Loupe Demo")
 			_ = runGit("config", "user.email", "demo@loupe.local")
 			_ = runGit("add", "-A")
-			if runGit("commit", "-q", "-m", "Initial edge gateway baseline") == nil {
+			if runGit("commit", "-q", "-m", "Initial edge gateway baseline") == nil && d.preset == "diff" {
 				diffEdits := map[string]string{
 					filepath.Join(d.localRootDir, "internal", "router.go"): demoRouterGoDiff,
 					filepath.Join(d.localRootDir, "ARCHITECTURE.md"):       demoArchitectureMDDiff,

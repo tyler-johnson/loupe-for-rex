@@ -29,7 +29,7 @@ export function DiffBaseBar({
   rightSlot,
 }: DiffBaseBarProps) {
   return (
-    <div className="flex items-center justify-between gap-2 h-10 px-3 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] shrink-0 select-none overflow-x-auto no-scrollbar">
+    <div className="flex items-center justify-between gap-2 h-10 px-3 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] shrink-0 select-none overflow-x-auto overflow-y-hidden no-scrollbar">
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         {mode === "compare" ? (
           <div className="flex items-center gap-1.5 text-xs text-[var(--text-primary)]">

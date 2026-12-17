@@ -283,7 +283,14 @@ export function TabBar({
     <div className="h-10 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0 select-none">
       <div
         ref={tabStripRef}
-        className="flex items-center min-w-0 flex-1 h-full overflow-x-auto no-scrollbar"
+        onWheel={(e) => {
+          const el = tabStripRef.current;
+          if (!el || el.scrollWidth <= el.clientWidth) return;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            el.scrollLeft += e.deltaY;
+          }
+        }}
+        className="flex items-center min-w-0 flex-1 h-full overflow-x-auto overflow-y-hidden no-scrollbar"
       >
         {tabs.map((tab, idx) => {
           const isActive = tab.id === activeTabId;
