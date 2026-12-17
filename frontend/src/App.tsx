@@ -2918,16 +2918,32 @@ export default function App() {
         );
         if (cancelled) return;
 
+        if (!cancelled && preset.explorerViewMode === "changes") {
+          setExplorerViewMode("changes");
+          if (preset.localRootPath) {
+            await refreshGitChangesForRoot(preset.localRootPath, "working");
+          }
+        }
+        if (cancelled) return;
+
         const tabSpecs = preset.tabs ?? [];
         const openedKeys: string[] = [];
         for (const spec of tabSpecs) {
           if (cancelled) return;
-          const mode: ViewMode | undefined =
-            spec.viewMode === "preview" || spec.viewMode === "split" || spec.viewMode === "source"
-              ? spec.viewMode
-              : undefined;
           openedKeys.push(scopedPathKey(spec.host || "", spec.path, effectiveOs));
-          await openFile(spec.host || "", spec.path, spec.rootPath || "", false, { mode });
+          if ((spec.viewMode === "diff" || spec.viewMode === "rich-diff") && !spec.host) {
+            await openFileDiff(spec.path, spec.rootPath || preset.localRootPath || "", {
+              gitMode: "working",
+              preferredViewMode: spec.viewMode,
+              preview: false,
+            });
+          } else {
+            const mode: ViewMode | undefined =
+              spec.viewMode === "preview" || spec.viewMode === "split" || spec.viewMode === "source"
+                ? spec.viewMode
+                : undefined;
+            await openFile(spec.host || "", spec.path, spec.rootPath || "", false, { mode });
+          }
         }
 
         if (!cancelled && openedKeys.length > 0) {
@@ -2947,6 +2963,22 @@ export default function App() {
         ) {
           setSettingsInitialTab(preset.openSettingsTab);
           setSettingsOpen(true);
+        }
+
+        if (!cancelled && preset.openWorkspaceSwitcher) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+          if (cancelled) return;
+          const trigger = document.querySelector<HTMLElement>("[data-workspace-switcher-trigger]");
+          if (trigger) {
+            const rect = trigger.getBoundingClientRect();
+            setWorkspaceSwitcherAnchor({
+              left: Math.round(rect.left),
+              top: Math.round(rect.bottom + 6),
+            });
+          } else {
+            setWorkspaceSwitcherAnchor({ left: 16, top: 82 });
+          }
+          setWorkspaceSwitcherOpen(true);
         }
 
         if (!cancelled && preset.openContextMenuPath) {
@@ -3031,7 +3063,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [windowId, expandDir, openFile]);
+  }, [windowId, expandDir, openFile, openFileDiff, refreshGitChangesForRoot]);
 
   const formatStatusBarPath = useCallback(
     (filePath: string, host: string) => {

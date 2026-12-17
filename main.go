@@ -95,6 +95,7 @@ func main() {
 		agentIntegrationService.setSettings(settingsService)
 		updateService.setDemo(demoBackend)
 		workspaceService.setDemo(true)
+		workspaceService.seedDemoWorkspaces(demoBackend.DemoWorkspaces())
 	}
 
 	isolatedSession := cliFlags.SessionFilter != ""

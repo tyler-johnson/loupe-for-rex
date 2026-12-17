@@ -18,12 +18,13 @@
     Seconds to wait after the window is visible and focused before capturing. Defaults to 3.2.
 
 .PARAMETER Only
-    Optional list of presets to capture (e.g. -Only hero,markdown or -Only remote).
-    Valid preset names: hero, markdown, remote, html, settings.
+    Optional list of presets to capture (e.g. -Only hero,markdown or -Only diff).
+    Valid preset names: hero, markdown, remote, diff, html, settings, workspaces.
 
 .PARAMETER IncludeAll
-    Also capture html (html-browser-windows.png) and settings (themes-settings-windows.png)
-    in addition to the 3 default Windows shots (hero, markdown, remote).
+    Also capture html (html-browser-windows.png), settings (themes-settings-windows.png),
+    and workspaces (workspaces-windows.png) in addition to the 4 default Windows shots
+    (hero, markdown, remote, diff).
 
 .EXAMPLE
     .\scripts\capture-screenshots.ps1
@@ -70,11 +71,13 @@ if (-not (Test-Path -LiteralPath $OutDir -PathType Container)) {
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 
 $AllShots = @(
-    [PSCustomObject]@{ Preset = "hero";     Size = "1360x820"; Filename = "hero-windows.png";            Default = $true;  Crop = $null },
-    [PSCustomObject]@{ Preset = "markdown"; Size = "1120x700"; Filename = "markdown-split-windows.png";  Default = $true;  Crop = $null },
-    [PSCustomObject]@{ Preset = "remote";   Size = "1120x700"; Filename = "remote-rex-windows.png";      Default = $true;  Crop = @{ X = 0.0; Y = 0.28; W = 0.66; H = 0.66 } },
-    [PSCustomObject]@{ Preset = "html";     Size = "1120x700"; Filename = "html-browser-windows.png";    Default = $false; Crop = $null },
-    [PSCustomObject]@{ Preset = "settings"; Size = "1120x700"; Filename = "themes-settings-windows.png"; Default = $false; Crop = $null }
+    [PSCustomObject]@{ Preset = "hero";       Size = "1360x820"; Filename = "hero-windows.png";            Default = $true;  Crop = $null },
+    [PSCustomObject]@{ Preset = "markdown";   Size = "1120x700"; Filename = "markdown-split-windows.png";  Default = $true;  Crop = $null },
+    [PSCustomObject]@{ Preset = "remote";     Size = "1120x700"; Filename = "remote-rex-windows.png";      Default = $true;  Crop = @{ X = 0.0; Y = 0.28; W = 0.66; H = 0.66 } },
+    [PSCustomObject]@{ Preset = "diff";       Size = "1120x700"; Filename = "diff-viewer-windows.png";     Default = $true;  Crop = $null },
+    [PSCustomObject]@{ Preset = "html";       Size = "1120x700"; Filename = "html-browser-windows.png";    Default = $false; Crop = $null },
+    [PSCustomObject]@{ Preset = "settings";   Size = "1120x700"; Filename = "themes-settings-windows.png"; Default = $false; Crop = $null },
+    [PSCustomObject]@{ Preset = "workspaces"; Size = "1120x700"; Filename = "workspaces-windows.png";      Default = $false; Crop = @{ X = 0.0; Y = 0.0; W = 0.72; H = 0.72 } }
 )
 
 $SelectedShots = @()

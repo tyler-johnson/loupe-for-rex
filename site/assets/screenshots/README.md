@@ -10,11 +10,11 @@ Loupe for Rex ships with automated screenshot capture scripts backed by **`--dem
 ### Windows (PowerShell)
 
 ```powershell
-# Capture all 3 Windows screenshots (hero-windows.png, markdown-split-windows.png, remote-rex-windows.png)
+# Capture all 4 Windows screenshots (hero-windows.png, markdown-split-windows.png, remote-rex-windows.png, diff-viewer-windows.png)
 .\scripts\capture-screenshots.ps1
 
-# Optional: capture a subset, adjust settle delay, or capture all 5 presets
-.\scripts\capture-screenshots.ps1 -Only hero,remote
+# Optional: capture a subset, adjust settle delay, or capture all 7 presets
+.\scripts\capture-screenshots.ps1 -Only hero,diff
 .\scripts\capture-screenshots.ps1 -WaitSeconds 4.0
 .\scripts\capture-screenshots.ps1 -IncludeAll
 ```
@@ -25,11 +25,11 @@ Loupe for Rex ships with automated screenshot capture scripts backed by **`--dem
 ### macOS (Terminal)
 
 ```bash
-# Capture all 3 macOS screenshots (hero-macos.png, html-browser-macos.png, themes-settings-macos.png)
+# Capture all 4 macOS screenshots (hero-macos.png, html-browser-macos.png, themes-settings-macos.png, workspaces-macos.png)
 ./scripts/capture-screenshots.sh
 
 # Optional: capture a subset, adjust settle delay, or point at a specific .app bundle
-./scripts/capture-screenshots.sh --only hero,html
+./scripts/capture-screenshots.sh --only hero,workspaces
 ./scripts/capture-screenshots.sh --wait 4.0
 ./scripts/capture-screenshots.sh --app "/Applications/Loupe for Rex.app"
 ```
@@ -50,8 +50,10 @@ Loupe for Rex ships with automated screenshot capture scripts backed by **`--dem
 | --- | --- | --- | --- |
 | `markdown-split-windows.png` | Windows | `1600×1000` | Markdown file open in **Split** mode (CodeMirror 6 source on the left, rendered GFM with tables/callouts/code blocks on the right). |
 | `html-browser-macos.png` | macOS | `1600×1000` | Built-in **HTML / SVG Browser** preview showing an AI-generated interactive HTML report with the Back/Forward buttons and sanitized `file:///` location bar visible. |
-| `remote-rex-windows.png` | Windows | `1600×1000` | Expanded **remote Rex host** (`build-box`) in the sidebar with the right-click context menu automatically open on `eval_metrics.py` showing **Send to Rex** (`@relative/path`, `relative/path`, `absolute/path`). |
-| `themes-settings-macos.png` | macOS | `1600×1000` | **Settings modal** open over **Tokyo Night** showing the 9 built-in theme swatches and editor preferences. |
+| `remote-rex-windows.png` | Windows | `1120×700` (zoomed crop) | Expanded **remote Rex host** (`build-box`) in the sidebar with the right-click context menu automatically open on `eval_metrics.py` showing **Send to Rex**. |
+| `themes-settings-macos.png` | macOS | `1120×700` | **Settings modal** open over **Tokyo Night** showing the 24 built-in themes and editor preferences. |
+| `diff-viewer-windows.png` | Windows | `1120×700` | Explorer **Changes** tab active with modified/added files and `internal/router.go` open in **Split Diff** mode. |
+| `workspaces-macos.png` | macOS | `1120×700` (zoomed crop) | Open **Workspace Switcher** popover showing color-coded folder, remote host, and Rex session workspaces. |
 
 ## Manual Per-Preset Reference (`--demo` Flags)
 
@@ -59,7 +61,7 @@ If you want to launch a single preset interactively (for tweaking or manual capt
 
 - `--demo` (or `LOUPE_DEMO=1`): enables isolated demo mode and cleans up the temp workspace on exit.
 - `--size <W>x<H>`: sets the exact initial window size (e.g. `1600x920` or `1600x1000`).
-- `--demo-preset <hero|markdown|html|remote|settings>`: selects the pre-opened tabs, expanded tree, context menu, and modal state (default: `hero`).
+- `--demo-preset <hero|markdown|html|remote|settings|diff|workspaces>`: selects the pre-opened tabs, expanded tree, diff view, workspace switcher, context menu, and modal state (default: `hero`).
 - `--demo-theme <themeId>`: overrides the preset theme (`dark`, `tokyo-night`, `catppuccin-mocha`, `nord`, `gruvbox-dark`, `rose-pine`, `light`, `solarized-light`).
 
 ### Windows (Manual)
@@ -72,20 +74,26 @@ If you want to launch a single preset interactively (for tweaking or manual capt
 .\bin\loupe.exe --demo --size 1600x1000 --demo-preset markdown
 
 # 3. remote-rex-windows.png (Expanded build-box remote host + Send to Rex submenu on eval_metrics.py)
-.\bin\loupe.exe --demo --size 1600x1000 --demo-preset remote
+.\bin\loupe.exe --demo --size 1120x700 --demo-preset remote
+
+# 4. diff-viewer-windows.png (Explorer Changes tab + Split Diff viewer on internal/router.go)
+.\bin\loupe.exe --demo --size 1120x700 --demo-preset diff
 ```
 
 ### macOS (Manual)
 
 ```bash
-# 4. hero-macos.png (Obsidian Dark · native traffic lights · local + remote sessions)
-open -n -a "Loupe for Rex" --args --demo --size 1600x920 --demo-preset hero
+# 5. hero-macos.png (Obsidian Dark · native traffic lights · local + remote sessions)
+open -n -a "Loupe for Rex" --args --demo --size 1360x820 --demo-preset hero
 
-# 5. html-browser-macos.png (Interactive HTML benchmark dashboard + sanitized file:/// bar)
-open -n -a "Loupe for Rex" --args --demo --size 1600x1000 --demo-preset html
+# 6. html-browser-macos.png (Interactive HTML benchmark dashboard + sanitized file:/// bar)
+open -n -a "Loupe for Rex" --args --demo --size 1120x700 --demo-preset html
 
-# 6. themes-settings-macos.png (Settings → Appearance over Tokyo Night; swap --demo-theme to taste)
-open -n -a "Loupe for Rex" --args --demo --size 1600x1000 --demo-preset settings --demo-theme tokyo-night
+# 7. themes-settings-macos.png (Settings → Appearance over Tokyo Night; swap --demo-theme to taste)
+open -n -a "Loupe for Rex" --args --demo --size 1120x700 --demo-preset settings --demo-theme tokyo-night
+
+# 8. workspaces-macos.png (Open Workspace Switcher popover with scoped folder, host & session workspaces)
+open -n -a "Loupe for Rex" --args --demo --size 1120x700 --demo-preset workspaces
 ```
 
 *(If running an unpacked macOS app bundle directly, replace `open -n -a "Loupe for Rex" --args` with `./bin/Loupe\ for\ Rex.app/Contents/MacOS/loupe`.)*

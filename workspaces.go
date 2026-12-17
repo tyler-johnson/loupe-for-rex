@@ -161,6 +161,19 @@ func (ws *WorkspaceService) setDemo(demo bool) {
 	ws.mu.Unlock()
 }
 
+func (ws *WorkspaceService) seedDemoWorkspaces(profiles []WorkspaceProfile) {
+	if len(profiles) == 0 {
+		return
+	}
+	ws.mu.Lock()
+	for _, p := range profiles {
+		if p.ID != "" {
+			ws.workspaces[p.ID] = cloneWorkspaceProfile(p)
+		}
+	}
+	ws.mu.Unlock()
+}
+
 func (ws *WorkspaceService) setReadOnly(readOnly bool) {
 	ws.mu.Lock()
 	ws.readOnly = readOnly

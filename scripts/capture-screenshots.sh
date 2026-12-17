@@ -28,8 +28,8 @@ Options:
   --app <path>       Path to Loupe .app bundle or binary (auto-discovered if omitted)
   --out <dir>        Output directory (default: site/assets/screenshots)
   --wait <seconds>   Seconds to wait for WKWebView & fonts to settle (default: 3.5)
-  --only <presets>   Comma-separated or repeated preset filter (hero, html, settings, markdown, remote)
-  --include-all      Also capture markdown & remote shots on macOS
+  --only <presets>   Comma-separated or repeated preset filter (hero, html, settings, workspaces, markdown, remote, diff)
+  --include-all      Also capture markdown, remote & diff shots on macOS
   -h, --help         Show this help message
 EOF
 }
@@ -169,13 +169,15 @@ APP_BIN="$(resolve_app_binary "$APP_ARG")"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
-# Shot catalog: preset|size|filename|is_default
+# Shot catalog: preset|size|filename|is_default|crop(x,y,w,h)
 ALL_SHOTS=(
-    "hero|1360x820|hero-macos.png|1"
-    "html|1120x700|html-browser-macos.png|1"
-    "settings|1120x700|themes-settings-macos.png|1"
-    "markdown|1120x700|markdown-split-macos.png|0"
-    "remote|1120x700|remote-rex-macos.png|0"
+    "hero|1360x820|hero-macos.png|1|"
+    "html|1120x700|html-browser-macos.png|1|"
+    "settings|1120x700|themes-settings-macos.png|1|"
+    "workspaces|1120x700|workspaces-macos.png|1|0.0,0.0,0.72,0.72"
+    "markdown|1120x700|markdown-split-macos.png|0|"
+    "remote|1120x700|remote-rex-macos.png|0|0.0,0.28,0.66,0.66"
+    "diff|1120x700|diff-viewer-macos.png|0|"
 )
 
 is_valid_preset() {
@@ -194,7 +196,7 @@ SELECTED_SHOTS=()
 if [[ ${#ONLY_LIST[@]} -gt 0 ]]; then
     for req in "${ONLY_LIST[@]}"; do
         if ! is_valid_preset "$req"; then
-            echo "Error: Unknown preset '$req'. Valid presets: hero, html, settings, markdown, remote" >&2
+            echo "Error: Unknown preset '$req'. Valid presets: hero, html, settings, workspaces, markdown, remote, diff" >&2
             exit 1
         fi
     done
@@ -211,7 +213,7 @@ elif [[ "$INCLUDE_ALL" -eq 1 ]]; then
     SELECTED_SHOTS=("${ALL_SHOTS[@]}")
 else
     for entry in "${ALL_SHOTS[@]}"; do
-        IFS='|' read -r _p _s _f is_def <<< "$entry"
+        IFS='|' read -r _p _s _f is_def _crop <<< "$entry"
         if [[ "$is_def" == "1" ]]; then
             SELECTED_SHOTS+=("$entry")
         fi
@@ -305,7 +307,7 @@ echo ""
 SUMMARY_ROWS=()
 
 for entry in "${SELECTED_SHOTS[@]}"; do
-    IFS='|' read -r preset size filename _is_def <<< "$entry"
+    IFS='|' read -r preset size filename _is_def crop_spec <<< "$entry"
     out_file="$OUT_DIR/$filename"
 
     echo "[$preset] Launching --demo --size $size --demo-preset $preset..."
@@ -369,6 +371,20 @@ EOF
 
     px_w="$(sips -g pixelWidth "$out_file" 2>/dev/null | awk '/pixelWidth:/{print $2}')"
     px_h="$(sips -g pixelHeight "$out_file" 2>/dev/null | awk '/pixelHeight:/{print $2}')"
+
+    if [[ -n "$crop_spec" && -n "$px_w" && -n "$px_h" ]]; then
+        IFS=',' read -r cx cy cw ch <<< "$crop_spec"
+        crop_x="$(awk -v w="$px_w" -v f="$cx" 'BEGIN { v = int(w * f + 0.5); if (v < 0) v = 0; print v }')"
+        crop_y="$(awk -v h="$px_h" -v f="$cy" 'BEGIN { v = int(h * f + 0.5); if (v < 0) v = 0; print v }')"
+        crop_w="$(awk -v w="$px_w" -v f="$cw" -v x="$crop_x" 'BEGIN { v = int(w * f + 0.5); if (x + v > w) v = w - x; print v }')"
+        crop_h="$(awk -v h="$px_h" -v f="$ch" -v y="$crop_y" 'BEGIN { v = int(h * f + 0.5); if (y + v > h) v = h - y; print v }')"
+        if [[ "$crop_w" -gt 0 && "$crop_h" -gt 0 ]]; then
+            sips --cropOffset "$crop_y" "$crop_x" -c "$crop_h" "$crop_w" "$out_file" >/dev/null 2>&1
+            px_w="$(sips -g pixelWidth "$out_file" 2>/dev/null | awk '/pixelWidth:/{print $2}')"
+            px_h="$(sips -g pixelHeight "$out_file" 2>/dev/null | awk '/pixelHeight:/{print $2}')"
+        fi
+    fi
+
     bytes="$(stat -f%z "$out_file" 2>/dev/null || wc -c < "$out_file" | tr -d '[:space:]')"
     size_kb="$(awk -v b="$bytes" 'BEGIN { printf "%.1f KB", b / 1024.0 }')"
     dims="${px_w:-?}x${px_h:-?}"

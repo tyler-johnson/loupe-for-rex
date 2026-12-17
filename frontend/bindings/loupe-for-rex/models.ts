@@ -164,7 +164,9 @@ export interface DemoPresetState {
     "expandedDirs": DemoExpandedDir[] | null;
     "tabs": DemoTabSpec[] | null;
     "activeTabIndex": number;
+    "explorerViewMode": string;
     "openSettingsTab": string;
+    "openWorkspaceSwitcher": boolean;
     "openContextMenuHost": string;
     "openContextMenuPath": string;
     "openContextMenuRootPath": string;

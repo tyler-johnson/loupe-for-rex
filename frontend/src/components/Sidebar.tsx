@@ -886,6 +886,7 @@ export function Sidebar({
         <div className="px-2 py-2 border-b border-[var(--border-subtle)] shrink-0">
           <button
             ref={workspaceTriggerRef}
+            data-workspace-switcher-trigger="true"
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleClickWorkspaceTrigger}

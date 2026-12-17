@@ -73,7 +73,9 @@ type DemoPresetState struct {
 	ExpandedDirs            []DemoExpandedDir `json:"expandedDirs"`
 	Tabs                    []DemoTabSpec     `json:"tabs"`
 	ActiveTabIndex          int               `json:"activeTabIndex"`
+	ExplorerViewMode        string            `json:"explorerViewMode"`
 	OpenSettingsTab         string            `json:"openSettingsTab"`
+	OpenWorkspaceSwitcher   bool              `json:"openWorkspaceSwitcher"`
 	OpenContextMenuHost     string            `json:"openContextMenuHost"`
 	OpenContextMenuPath     string            `json:"openContextMenuPath"`
 	OpenContextMenuRootPath string            `json:"openContextMenuRootPath"`
@@ -206,7 +208,7 @@ func parseWindowSize(raw string) (int, int, bool) {
 
 func normalizeDemoPreset(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "hero", "markdown", "html", "remote", "settings":
+	case "hero", "markdown", "html", "remote", "settings", "diff", "workspaces":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "hero"
@@ -519,6 +521,7 @@ func (d *DemoBackend) PresetState() *DemoPresetState {
 	archMD := filepath.Join(d.localRootDir, "ARCHITECTURE.md")
 	benchHTML := filepath.Join(d.localRootDir, "benchmark-report.html")
 	routerGo := filepath.Join(d.localRootDir, "internal", "router.go")
+	middlewareTS := filepath.Join(d.localRootDir, "web", "middleware.ts")
 	internalDir := filepath.Join(d.localRootDir, "internal")
 	assetsDir := filepath.Join(d.localRootDir, "assets")
 
@@ -590,6 +593,22 @@ func (d *DemoBackend) PresetState() *DemoPresetState {
 			{Host: "", Path: archMD, RootPath: d.localRootDir, ViewMode: "split"},
 		}
 		state.OpenSettingsTab = "appearance"
+	case "diff":
+		state.ExplorerViewMode = "changes"
+		state.ExpandedDirs = []DemoExpandedDir{localRootExpand, localInternalExpand}
+		state.Tabs = []DemoTabSpec{
+			{Host: "", Path: routerGo, RootPath: d.localRootDir, ViewMode: "diff"},
+			{Host: "", Path: archMD, RootPath: d.localRootDir, ViewMode: "rich-diff"},
+			{Host: "", Path: middlewareTS, RootPath: d.localRootDir, ViewMode: "diff"},
+		}
+	case "workspaces":
+		state.ExpandedDirs = []DemoExpandedDir{localRootExpand, remoteRootExpand}
+		state.Tabs = []DemoTabSpec{
+			{Host: "", Path: archMD, RootPath: d.localRootDir, ViewMode: "split"},
+			{Host: "", Path: routerGo, RootPath: d.localRootDir, ViewMode: "source"},
+			{Host: demoRemoteHostLabel, Path: remoteEval, RootPath: demoRemoteRootPath, ViewMode: "source"},
+		}
+		state.OpenWorkspaceSwitcher = true
 	default: // "hero"
 		state.ExpandedDirs = []DemoExpandedDir{localRootExpand, localInternalExpand, remoteRootExpand}
 		state.Tabs = []DemoTabSpec{
@@ -710,16 +729,77 @@ func (d *DemoBackend) populateWorkspace() error {
 	}
 
 	// Optionally run `git init` so `.gitignore` dimming works on dist/ and debug.log.
+	// For the "diff" preset, also commit the baseline and apply clean working-tree edits
+	// so the Explorer Changes view and Diff Viewer display realistic real-git diffs.
 	if gitBin, err := exec.LookPath("git"); err == nil && gitBin != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		cmd := exec.CommandContext(ctx, gitBin, "init", "-q")
-		cmd.Dir = d.localRootDir
-		hideCmdWindow(cmd)
-		_ = cmd.Run()
-		cancel()
+		runGit := func(args ...string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, gitBin, args...)
+			cmd.Dir = d.localRootDir
+			hideCmdWindow(cmd)
+			return cmd.Run()
+		}
+
+		if runGit("init", "-q") == nil && d.preset == "diff" {
+			_ = runGit("config", "user.name", "Loupe Demo")
+			_ = runGit("config", "user.email", "demo@loupe.local")
+			_ = runGit("add", "-A")
+			if runGit("commit", "-q", "-m", "Initial edge gateway baseline") == nil {
+				diffEdits := map[string]string{
+					filepath.Join(d.localRootDir, "internal", "router.go"): demoRouterGoDiff,
+					filepath.Join(d.localRootDir, "ARCHITECTURE.md"):       demoArchitectureMDDiff,
+					filepath.Join(d.localRootDir, "web", "middleware.ts"):  demoMiddlewareTSDiff,
+					filepath.Join(d.localRootDir, "internal", "health.go"): demoHealthGoDiff,
+				}
+				for fullPath, content := range diffEdits {
+					_ = os.MkdirAll(filepath.Dir(fullPath), 0755)
+					_ = os.WriteFile(fullPath, []byte(content), 0644)
+				}
+			}
+		}
 	}
 
 	return nil
+}
+
+// DemoWorkspaces returns sanitized sample workspaces for the "workspaces" demo preset.
+func (d *DemoBackend) DemoWorkspaces() []WorkspaceProfile {
+	if d == nil || d.preset != "workspaces" {
+		return nil
+	}
+	return []WorkspaceProfile{
+		{
+			ID: "ws-demo-api-session",
+			Scope: WorkspaceScope{
+				Kind:         "session",
+				Host:         "",
+				SessionID:    demoLocalSessionID,
+				SessionLabel: "api-gateway",
+			},
+			Name:  "api-gateway",
+			Color: "blue",
+		},
+		{
+			ID: "ws-demo-gpu-folder",
+			Scope: WorkspaceScope{
+				Kind: "folder",
+				Host: demoRemoteHostLabel,
+				Path: demoRemoteRootPath,
+			},
+			Name:  "gpu-train",
+			Color: "purple",
+		},
+		{
+			ID: "ws-demo-build-host",
+			Scope: WorkspaceScope{
+				Kind: "host",
+				Host: demoRemoteHostLabel,
+			},
+			Name:  demoRemoteHostLabel,
+			Color: "teal",
+		},
+	}
 }
 
 const demoArchitectureMD = `# API Gateway — Edge Routing & Observability
@@ -832,6 +912,188 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 		"error":  msg,
 		"status": status,
 	})
+}
+`
+
+const demoRouterGoDiff = `package internal
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"sync/atomic"
+	"time"
+)
+
+// RouteConfig defines timeout, retry, and concurrency limits for an upstream route.
+type RouteConfig struct {
+	Pattern       string
+	UpstreamPool  string
+	Timeout       time.Duration
+	MaxInFlight   int64
+	RetryAfterSec int
+}
+
+// GatewayRouter multiplexes edge requests with deadline enforcement and telemetry.
+type GatewayRouter struct {
+	mux      *http.ServeMux
+	routes   map[string]RouteConfig
+	inFlight atomic.Int64
+}
+
+func NewGatewayRouter() *GatewayRouter {
+	return &GatewayRouter{
+		mux:    http.NewServeMux(),
+		routes: make(map[string]RouteConfig),
+	}
+}
+
+func (g *GatewayRouter) Register(cfg RouteConfig, handler http.Handler) {
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 120 * time.Millisecond
+	}
+	if cfg.RetryAfterSec <= 0 {
+		cfg.RetryAfterSec = 2
+	}
+	g.routes[cfg.Pattern] = cfg
+
+	g.mux.Handle(cfg.Pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		current := g.inFlight.Add(1)
+		defer g.inFlight.Add(-1)
+
+		if cfg.MaxInFlight > 0 && current > cfg.MaxInFlight {
+			w.Header().Set("Retry-After", strconv.Itoa(cfg.RetryAfterSec))
+			writeJSONError(w, http.StatusTooManyRequests, "edge concurrency budget exceeded")
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), cfg.Timeout)
+		defer cancel()
+
+		start := time.Now()
+		w.Header().Set("X-Gateway-Pool", cfg.UpstreamPool)
+		w.Header().Set("X-Gateway-Inflight", strconv.FormatInt(current, 10))
+		handler.ServeHTTP(w, r.WithContext(ctx))
+		w.Header().Set("X-Gateway-Duration-Ms", strconv.FormatInt(time.Since(start).Milliseconds(), 10))
+	}))
+}
+
+func (g *GatewayRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mux.ServeHTTP(w, r)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":  msg,
+		"status": status,
+	})
+}
+`
+
+const demoArchitectureMDDiff = `# API Gateway — Edge Routing & Observability
+
+Zero-copy HTTP/2 edge gateway handling token verification, adaptive rate limiting, circuit-breaker shedding, and upstream connection pooling across regional PoPs.
+
+> [!NOTE]
+> Launch live artifacts directly from any Rex terminal pane with ` + "`loupe://`" + ` deep links — Loupe for Rex resolves ` + "`$REX_BLOCK`" + ` automatically across both local and remote sessions.
+
+## Endpoint Latency Budget
+
+| Endpoint | Route Pool | Latency p95 | Status |
+| --- | --- | ---: | --- |
+| ` + "`POST /v2/tokens/verify`" + ` | Edge Auth | 3.8 ms | Healthy |
+| ` + "`GET /v2/streams/events`" + ` | SSE Fan-out | 10.4 ms | Healthy |
+| ` + "`POST /v2/inference/batch`" + ` | GPU Upstream | 31.2 ms | Healthy |
+| ` + "`GET /v2/assets/manifest`" + ` | Edge Cache | 1.9 ms | Healthy |
+
+## Rollout Checklist
+
+- [x] Enable sliding-window token bucket per tenant in ` + "`internal/router.go`" + `
+- [x] Emit ` + "`Retry-After`" + ` and ` + "`X-Gateway-Inflight`" + ` backpressure telemetry headers
+- [x] Propagate W3C ` + "`traceparent`" + ` headers through ` + "`web/middleware.ts`" + `
+- [x] Verify p99 tail latency below 50 ms in [benchmark-report.html](./benchmark-report.html)
+- [x] Promote canary pool from 15% to 50% traffic in ` + "`us-west-2`" + `
+`
+
+const demoMiddlewareTSDiff = `export interface EdgeRequestContext {
+  requestId: string;
+  tenantId: string;
+  region: string;
+  startedAt: number;
+  retryBudget?: number;
+}
+
+export interface EdgeResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+type NextHandler = (ctx: EdgeRequestContext) => Promise<EdgeResponse>;
+
+export function withTraceTiming(next: NextHandler): NextHandler {
+  return async (ctx: EdgeRequestContext): Promise<EdgeResponse> => {
+    const start = performance.now();
+    const traceHeader = ` + "`00-${ctx.requestId.replace(/-/g, '')}-01`" + `;
+
+    try {
+      const response = await next(ctx);
+      const elapsedMs = (performance.now() - start).toFixed(2);
+
+      return {
+        ...response,
+        headers: {
+          ...response.headers,
+          "traceparent": traceHeader,
+          "x-edge-region": ctx.region,
+          "x-tenant-id": ctx.tenantId,
+          "server-timing": ` + "`edge;dur=${elapsedMs}`" + `,
+        },
+      };
+    } catch (err) {
+      return {
+        status: 503,
+        headers: {
+          "traceparent": traceHeader,
+          "x-edge-region": ctx.region,
+          "retry-after": String(ctx.retryBudget ?? 2),
+        },
+        body: { error: err instanceof Error ? err.message : "upstream unavailable" },
+      };
+    }
+  };
+}
+`
+
+const demoHealthGoDiff = `package internal
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+// HealthStatus reports live PoP readiness and active request depth.
+type HealthStatus struct {
+	Status    string ` + "`json:\"status\"`" + `
+	Region    string ` + "`json:\"region\"`" + `
+	InFlight  int64  ` + "`json:\"inFlight\"`" + `
+	Timestamp string ` + "`json:\"timestamp\"`" + `
+}
+
+func (g *GatewayRouter) HandleHealth(region string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(HealthStatus{
+			Status:    "ok",
+			Region:    region,
+			InFlight:  g.inFlight.Load(),
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+		})
+	}
 }
 `
 
