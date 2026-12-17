@@ -22,6 +22,7 @@ import (
 
 const (
 	defaultGitHubAPIBaseURL      = "https://api.github.com"
+	defaultGitHubWebBaseURL      = "https://github.com"
 	defaultGitHubReleasesPageURL = "https://github.com/" + GitHubRepo + "/releases"
 	updateCheckTimeout           = 10 * time.Second
 	updateDownloadTimeout        = 10 * time.Minute
@@ -443,26 +444,30 @@ type UpdateService struct {
 	demo              *DemoBackend
 	disableAutoChecks bool
 	apiBaseURL        string
-	versionOverride string
-	httpClient      *http.Client
-	exePathFn       func() (string, error)
-	goos            string
-	goarch          string
-	checkInterval   time.Duration
-	initialDelay    time.Duration
+	webBaseURL        string
+	versionOverride   string
+	httpClient        *http.Client
+	exePathFn         func() (string, error)
+	goos              string
+	goarch            string
+	checkInterval     time.Duration
+	initialDelay      time.Duration
 
-	mu        sync.Mutex
-	lastInfo  *UpdateInfo
-	updating  bool
-	runCtx    context.Context
-	runCancel context.CancelFunc
-	loopDone  chan struct{}
+	mu          sync.Mutex
+	lastInfo    *UpdateInfo
+	lastETag    string
+	lastRelease *githubRelease
+	updating    bool
+	runCtx      context.Context
+	runCancel   context.CancelFunc
+	loopDone    chan struct{}
 }
 
 func NewUpdateService(settings *SettingsService) *UpdateService {
 	return &UpdateService{
 		settings:      settings,
 		apiBaseURL:    defaultGitHubAPIBaseURL,
+		webBaseURL:    defaultGitHubWebBaseURL,
 		exePathFn:     os.Executable,
 		goos:          runtime.GOOS,
 		goarch:        runtime.GOARCH,
@@ -703,6 +708,19 @@ func (u *UpdateService) checkForUpdates(parentCtx context.Context, manual bool) 
 	req.Header.Set("User-Agent", u.userAgent())
 	req.Header.Set("Accept", "application/vnd.github+json")
 
+	u.mu.Lock()
+	cachedETag := u.lastETag
+	var cachedRel *githubRelease
+	if u.lastRelease != nil {
+		cp := *u.lastRelease
+		cp.Assets = append([]githubReleaseAsset(nil), u.lastRelease.Assets...)
+		cachedRel = &cp
+	}
+	u.mu.Unlock()
+	if cachedETag != "" && cachedRel != nil {
+		req.Header.Set("If-None-Match", cachedETag)
+	}
+
 	resp, err := u.clientFor(updateCheckTimeout).Do(req)
 	if err != nil {
 		info.Error = fmt.Sprintf("Unable to reach GitHub Releases: %v", err)
@@ -710,20 +728,39 @@ func (u *UpdateService) checkForUpdates(parentCtx context.Context, manual bool) 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
+	var rel githubRelease
+	switch {
+	case resp.StatusCode == http.StatusNotModified && cachedRel != nil:
+		rel = *cachedRel
+	case resp.StatusCode == http.StatusNotFound:
 		info.Error = "No published releases found yet."
 		u.storeLastInfo(info)
 		return info
-	}
-	if resp.StatusCode != http.StatusOK {
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+		// Unauthenticated api.github.com requests share a 60 req/hr per-IP limit.
+		// Fall back to github.com's unthrottled /releases/latest redirect + SHA256SUMS.txt.
+		fallbackRel, fbErr := u.fetchLatestReleaseViaWebFallback(ctx)
+		if fbErr != nil {
+			info.Error = formatGitHubAPIError(resp)
+			return info
+		}
+		rel = fallbackRel
+	case resp.StatusCode != http.StatusOK:
 		info.Error = fmt.Sprintf("GitHub Releases returned HTTP %d.", resp.StatusCode)
 		return info
-	}
-
-	var rel githubRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
-		info.Error = fmt.Sprintf("Failed to parse release metadata: %v", err)
-		return info
+	default:
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
+			info.Error = fmt.Sprintf("Failed to parse release metadata: %v", err)
+			return info
+		}
+		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+			cp := rel
+			cp.Assets = append([]githubReleaseAsset(nil), rel.Assets...)
+			u.mu.Lock()
+			u.lastETag = etag
+			u.lastRelease = &cp
+			u.mu.Unlock()
+		}
 	}
 
 	latestVer := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v"), "V")
@@ -759,6 +796,118 @@ func (u *UpdateService) checkForUpdates(parentCtx context.Context, manual bool) 
 
 	u.storeLastInfo(info)
 	return info
+}
+
+func formatGitHubAPIError(resp *http.Response) string {
+	if resp == nil {
+		return "GitHub Releases request failed."
+	}
+	if strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0" {
+		if resetRaw := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")); resetRaw != "" {
+			if unixSec, err := strconv.ParseInt(resetRaw, 10, 64); err == nil && unixSec > 0 {
+				resetAt := time.Unix(unixSec, 0).Local().Format("3:04 PM")
+				return fmt.Sprintf("GitHub API rate limit reached (HTTP %d); resets around %s. Check GitHub Releases directly or try again later.", resp.StatusCode, resetAt)
+			}
+		}
+		return fmt.Sprintf("GitHub API rate limit reached (HTTP %d). Check GitHub Releases directly or try again later.", resp.StatusCode)
+	}
+	return fmt.Sprintf("GitHub Releases returned HTTP %d.", resp.StatusCode)
+}
+
+func extractReleaseTagFromLocation(loc string) string {
+	trimmed := strings.TrimSpace(loc)
+	if trimmed == "" {
+		return ""
+	}
+	if qIdx := strings.IndexAny(trimmed, "?#"); qIdx >= 0 {
+		trimmed = trimmed[:qIdx]
+	}
+	const marker = "/releases/tag/"
+	idx := strings.Index(trimmed, marker)
+	if idx < 0 {
+		return ""
+	}
+	tag := strings.Trim(trimmed[idx+len(marker):], "/")
+	if tag == "" || strings.Contains(tag, "/") {
+		return ""
+	}
+	return tag
+}
+
+// fetchLatestReleaseViaWebFallback resolves the latest release tag via github.com's
+// /releases/latest 302 redirect and discovers release assets via SHA256SUMS.txt,
+// avoiding api.github.com's 60 req/hr unauthenticated IP rate limit.
+func (u *UpdateService) fetchLatestReleaseViaWebFallback(ctx context.Context) (githubRelease, error) {
+	webBase := strings.TrimRight(strings.TrimSpace(u.webBaseURL), "/")
+	if webBase == "" {
+		webBase = defaultGitHubWebBaseURL
+	}
+	latestURL := fmt.Sprintf("%s/%s/releases/latest", webBase, GitHubRepo)
+
+	baseClient := u.clientFor(updateCheckTimeout)
+	noRedirectClient := *baseClient
+	noRedirectClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	req.Header.Set("User-Agent", u.userAgent())
+
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return githubRelease{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return githubRelease{}, fmt.Errorf("releases/latest web fallback returned HTTP %d", resp.StatusCode)
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	tag := extractReleaseTagFromLocation(loc)
+	if tag == "" {
+		return githubRelease{}, fmt.Errorf("could not extract release tag from redirect %q", loc)
+	}
+
+	releasePageURL := fmt.Sprintf("%s/%s/releases/tag/%s", webBase, GitHubRepo, tag)
+	downloadBase := fmt.Sprintf("%s/%s/releases/download/%s", webBase, GitHubRepo, tag)
+	checksumsURL := downloadBase + "/SHA256SUMS.txt"
+
+	rel := githubRelease{
+		TagName: tag,
+		HTMLURL: releasePageURL,
+		Assets:  []githubReleaseAsset{},
+	}
+
+	// Fetch SHA256SUMS.txt to populate all platform assets and keep SHA-256 verification working.
+	sumReq, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+	if err == nil {
+		sumReq.Header.Set("User-Agent", u.userAgent())
+		if sumResp, sumErr := baseClient.Do(sumReq); sumErr == nil {
+			defer sumResp.Body.Close()
+			if sumResp.StatusCode == http.StatusOK {
+				if body, readErr := io.ReadAll(io.LimitReader(sumResp.Body, 512<<10)); readErr == nil {
+					manifest := parseSHA256Sums(string(body))
+					if len(manifest) > 0 {
+						rel.Assets = append(rel.Assets, githubReleaseAsset{
+							Name:               "SHA256SUMS.txt",
+							BrowserDownloadURL: checksumsURL,
+						})
+						for name := range manifest {
+							rel.Assets = append(rel.Assets, githubReleaseAsset{
+								Name:               name,
+								BrowserDownloadURL: downloadBase + "/" + name,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return rel, nil
 }
 
 func (u *UpdateService) storeLastInfo(info UpdateInfo) {

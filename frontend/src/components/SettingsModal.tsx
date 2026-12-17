@@ -950,10 +950,10 @@ export function SettingsModal({
                 />
 
                 <Toggle
-                  checked={settings.showHiddenByDefault}
-                  onChange={(v) => onUpdate({ showHiddenByDefault: v })}
-                  label="Show Git-Ignored Files by Default"
-                  description="Show files and folders matched by .gitignore (grayed out) in the file tree on startup."
+                  checked={!settings.showHiddenByDefault}
+                  onChange={(hide) => onUpdate({ showHiddenByDefault: !hide })}
+                  label="Hide Git-Ignored Files"
+                  description="Hide files and folders matched by .gitignore from the file tree and Quick Open (shown grayed out when off)."
                 />
 
                 <Toggle

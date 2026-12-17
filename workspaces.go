@@ -48,9 +48,10 @@ type WorkspaceProfile struct {
 	ColorScheme   string            `json:"colorScheme,omitempty"` // "" (inherit) | system | light | dark
 	DarkTheme     string            `json:"darkTheme,omitempty"`   // "" (inherit) | any dark ThemeId
 	LightTheme    string            `json:"lightTheme,omitempty"`  // "" (inherit) | any light ThemeId
-	PinnedFolders []string          `json:"pinnedFolders"`
-	TreeState     ExplorerTreeState `json:"treeState"`
-	Bounds        *WindowBounds     `json:"bounds,omitempty"`
+	PinnedFolders []string               `json:"pinnedFolders"`
+	TreeState     ExplorerTreeState      `json:"treeState"`
+	SessionState  *WorkspaceSessionState `json:"sessionState,omitempty"`
+	Bounds        *WindowBounds          `json:"bounds,omitempty"`
 }
 
 // WorkspacesState is broadcast to all open windows whenever saved workspaces or open-window state changes.
@@ -283,6 +284,10 @@ func cloneWorkspaceProfile(p WorkspaceProfile) WorkspaceProfile {
 	cp := p
 	cp.PinnedFolders = append([]string{}, p.PinnedFolders...)
 	cp.TreeState = cloneExplorerTreeState(p.TreeState)
+	if p.SessionState != nil {
+		ss := cloneWorkspaceSessionState(*p.SessionState)
+		cp.SessionState = &ss
+	}
 	if p.Bounds != nil {
 		b := *p.Bounds
 		cp.Bounds = &b
@@ -550,6 +555,14 @@ func sanitizeWorkspaceProfile(raw WorkspaceProfile) (WorkspaceProfile, bool) {
 		b := *raw.Bounds
 		bounds = &b
 	}
+	var sessionSt *WorkspaceSessionState
+	if raw.SessionState != nil {
+		san := sanitizeWorkspaceSessionState(*raw.SessionState)
+		if san.HasSavedState || len(san.Tabs) > 0 || san.ExplorerViewMode == "changes" || len(san.ReviewComments) > 0 {
+			san.HasSavedState = true
+			sessionSt = &san
+		}
+	}
 	cs, dt, lt := normalizeWorkspaceThemeFields(raw.Theme, raw.ColorScheme, raw.DarkTheme, raw.LightTheme)
 	return WorkspaceProfile{
 		ID:            id,
@@ -561,6 +574,7 @@ func sanitizeWorkspaceProfile(raw WorkspaceProfile) (WorkspaceProfile, bool) {
 		LightTheme:    lt,
 		PinnedFolders: pinned,
 		TreeState:     sanitizeExplorerTreeState(raw.TreeState),
+		SessionState:  sessionSt,
 		Bounds:        bounds,
 	}, true
 }
@@ -1749,6 +1763,33 @@ func (ws *WorkspaceService) saveWorkspaceTreeState(workspaceID string, state Exp
 	sanitized := sanitizeExplorerTreeState(state)
 	sanitized.HasSavedState = true
 	prof.TreeState = sanitized
+	ws.workspaces[workspaceID] = prof
+	ws.mu.Unlock()
+
+	ws.persistState()
+	return true
+}
+
+func (ws *WorkspaceService) getWorkspaceSessionState(workspaceID string) (WorkspaceSessionState, bool) {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+	prof, ok := ws.workspaces[workspaceID]
+	if !ok || prof.SessionState == nil {
+		return emptyWorkspaceSessionState(), false
+	}
+	return cloneWorkspaceSessionState(*prof.SessionState), true
+}
+
+func (ws *WorkspaceService) saveWorkspaceSessionState(workspaceID string, state WorkspaceSessionState) bool {
+	ws.mu.Lock()
+	prof, ok := ws.workspaces[workspaceID]
+	if !ok {
+		ws.mu.Unlock()
+		return false
+	}
+	sanitized := sanitizeWorkspaceSessionState(state)
+	sanitized.HasSavedState = true
+	prof.SessionState = &sanitized
 	ws.workspaces[workspaceID] = prof
 	ws.mu.Unlock()
 

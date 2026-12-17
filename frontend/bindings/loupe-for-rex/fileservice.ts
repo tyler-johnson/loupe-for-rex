@@ -53,6 +53,10 @@ export function GetManualRootsForWorkspace(workspaceId: string): $CancellablePro
     return $Call.ByID(2063558928, workspaceId);
 }
 
+export function GetWorkspaceSessionState(workspaceId: string): $CancellablePromise<$models.WorkspaceSessionState> {
+    return $Call.ByID(4217243263, workspaceId);
+}
+
 export function ListDir(dirPath: string, showIgnored: boolean): $CancellablePromise<$models.FileEntry[] | null> {
     return $Call.ByID(168987282, dirPath, showIgnored);
 }
@@ -141,6 +145,10 @@ export function SaveExplorerTreeState(state: $models.ExplorerTreeState): $Cancel
 
 export function SaveExplorerTreeStateForWorkspace(workspaceId: string, state: $models.ExplorerTreeState): $CancellablePromise<void> {
     return $Call.ByID(1497609338, workspaceId, state);
+}
+
+export function SaveWorkspaceSessionState(workspaceId: string, state: $models.WorkspaceSessionState): $CancellablePromise<void> {
+    return $Call.ByID(547747138, workspaceId, state);
 }
 
 export function SearchFiles(rootPaths: string[] | null, query: string, showIgnored: boolean, limit: number): $CancellablePromise<$models.QuickOpenItem[] | null> {

@@ -2752,6 +2752,96 @@ func TestUpdateServicePeriodicCheckRespectsToggle(t *testing.T) {
 	}
 }
 
+func TestUpdateServiceRateLimitFallbackAndETag(t *testing.T) {
+	macZip := "Loupe-for-Rex-0.5.0-macos-universal.zip"
+	fakeHash := strings.Repeat("a", 64)
+	apiStatus := http.StatusForbidden
+	webFail := false
+	seenIfNoneMatch := ""
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + GitHubRepo + "/releases/latest":
+			seenIfNoneMatch = r.Header.Get("If-None-Match")
+			if apiStatus == http.StatusForbidden {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", time.Now().Add(30*time.Minute).Unix()))
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if seenIfNoneMatch == `"v0.5.0-etag"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"v0.5.0-etag"`)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.5.0",
+				HTMLURL: srv.URL + "/" + GitHubRepo + "/releases/tag/v0.5.0",
+				Assets: []githubReleaseAsset{
+					{Name: macZip, BrowserDownloadURL: srv.URL + "/" + GitHubRepo + "/releases/download/v0.5.0/" + macZip},
+					{Name: "SHA256SUMS.txt", BrowserDownloadURL: srv.URL + "/" + GitHubRepo + "/releases/download/v0.5.0/SHA256SUMS.txt"},
+				},
+			})
+		case "/" + GitHubRepo + "/releases/latest":
+			if webFail {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Location", srv.URL+"/"+GitHubRepo+"/releases/tag/v0.5.0")
+			w.WriteHeader(http.StatusFound)
+		case "/" + GitHubRepo + "/releases/download/v0.5.0/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(fakeHash + "  " + macZip + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewUpdateService(nil)
+	svc.apiBaseURL = srv.URL
+	svc.webBaseURL = srv.URL
+	svc.versionOverride = "0.4.0"
+	svc.goos = "darwin"
+	svc.goarch = "arm64"
+	svc.exePathFn = func() (string, error) { return "/Applications/Loupe for Rex.app/Contents/MacOS/loupe", nil }
+
+	// 1. API returns 403 rate-limit -> seamlessly falls back to github.com /releases/latest + SHA256SUMS.txt.
+	info := svc.CheckForUpdates(true)
+	if info.Error != "" {
+		t.Fatalf("expected web fallback to succeed on API 403, got error: %s", info.Error)
+	}
+	if !info.UpdateAvailable || info.LatestVersion != "0.5.0" {
+		t.Fatalf("expected 0.5.0 update available via fallback, got %+v", info)
+	}
+	if info.AssetName != macZip || info.InstallKind != "app-bundle" || info.ChecksumsURL == "" {
+		t.Fatalf("unexpected fallback asset resolution: %+v", info)
+	}
+
+	// 2. When API returns 200 with ETag, subsequent check sends If-None-Match and handles 304 Not Modified.
+	apiStatus = http.StatusOK
+	info2 := svc.CheckForUpdates(true)
+	if info2.Error != "" || info2.LatestVersion != "0.5.0" {
+		t.Fatalf("expected 200 API check to succeed, got %+v", info2)
+	}
+	info3 := svc.CheckForUpdates(true)
+	if seenIfNoneMatch != `"v0.5.0-etag"` {
+		t.Fatalf("expected If-None-Match header to be sent, got %q", seenIfNoneMatch)
+	}
+	if info3.Error != "" || !info3.UpdateAvailable || info3.LatestVersion != "0.5.0" {
+		t.Fatalf("expected 304 Not Modified to reuse cached release cleanly, got %+v", info3)
+	}
+
+	// 3. When both API (403 rate limit) and web fallback fail, report a clear rate-limit message.
+	apiStatus = http.StatusForbidden
+	webFail = true
+	info4 := svc.CheckForUpdates(true)
+	if !strings.Contains(info4.Error, "rate limit") {
+		t.Fatalf("expected helpful rate limit error when both API and fallback fail, got %q", info4.Error)
+	}
+}
+
 func TestWindowServiceConsumeInitTab(t *testing.T) {
 	ws := NewWindowService()
 

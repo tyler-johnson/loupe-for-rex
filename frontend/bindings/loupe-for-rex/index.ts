@@ -46,6 +46,8 @@ export type {
     GitFileDiffContent,
     ManualRoot,
     OpenTargetRequest,
+    PersistedReviewComment,
+    PersistedTab,
     QuickOpenItem,
     RexBlock,
     RexHost,
@@ -62,5 +64,6 @@ export type {
     WindowInitTab,
     WorkspaceProfile,
     WorkspaceScope,
+    WorkspaceSessionState,
     WorkspacesState
 } from "./models.js";

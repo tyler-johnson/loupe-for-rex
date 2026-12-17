@@ -85,7 +85,7 @@ func defaultAppSettings() AppSettings {
 		PinnedCollapsed:           false,
 		PinnedHeight:              190,
 		UIScale:                   100,
-		ShowHiddenByDefault:       false,
+		ShowHiddenByDefault:       true,
 		HideDotfiles:              false,
 		GroupBySession:            false,
 		ExcludedFiles:             defaultExcludedFiles(),

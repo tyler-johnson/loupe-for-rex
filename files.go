@@ -115,11 +115,64 @@ type ExplorerTreeState struct {
 	CollapsedSessions []string           `json:"collapsedSessions"`
 }
 
+// PersistedTab records an open tab so Loupe restores tabs across restarts and
+// workspace window close/reopen cycles.
+type PersistedTab struct {
+	Kind        string `json:"kind"`                  // "file" | "web" | "newtab"
+	Host        string `json:"host,omitempty"`
+	Path        string `json:"path,omitempty"`
+	RootPath    string `json:"rootPath,omitempty"`
+	Name        string `json:"name,omitempty"`
+	WebURL      string `json:"webUrl,omitempty"`
+	Hash        string `json:"hash,omitempty"`
+	Preview     bool   `json:"preview,omitempty"`
+	ViewMode    string `json:"viewMode,omitempty"`    // preview | split | source | diff | rich-diff
+	DiffMode    string `json:"diffMode,omitempty"`    // working | staged | branch | compare
+	DiffBaseRef string `json:"diffBaseRef,omitempty"`
+	ComparePath string `json:"comparePath,omitempty"`
+	CompareName string `json:"compareName,omitempty"`
+	ScrollX     int    `json:"scrollX,omitempty"`
+	ScrollY     int    `json:"scrollY,omitempty"`
+}
+
+// PersistedReviewComment stores a queued inline review comment across restarts.
+type PersistedReviewComment struct {
+	ID            string `json:"id"`
+	Host          string `json:"host,omitempty"`
+	Path          string `json:"path"`
+	RootPath      string `json:"rootPath,omitempty"`
+	FileName      string `json:"fileName,omitempty"`
+	StartLine     int    `json:"startLine,omitempty"`
+	EndLine       int    `json:"endLine,omitempty"`
+	Heading       string `json:"heading,omitempty"`
+	Page          int    `json:"page,omitempty"`
+	DiffSide      string `json:"diffSide,omitempty"`
+	DiffBaseLabel string `json:"diffBaseLabel,omitempty"`
+	SelectedText  string `json:"selectedText,omitempty"`
+	Body          string `json:"body"`
+	CreatedAt     int64  `json:"createdAt"`
+}
+
+// WorkspaceSessionState holds persisted tabs, view modes, git selections, target
+// pane selection, and review comments for a workspace window (or Main).
+type WorkspaceSessionState struct {
+	HasSavedState    bool                     `json:"hasSavedState"`
+	Tabs             []PersistedTab           `json:"tabs"`
+	ActiveTabIndex   int                      `json:"activeTabIndex"`
+	ExplorerViewMode string                   `json:"explorerViewMode,omitempty"`
+	GitModeByRoot    map[string]string        `json:"gitModeByRoot,omitempty"`
+	GitBaseRefByRoot map[string]string        `json:"gitBaseRefByRoot,omitempty"`
+	TargetBlockMode  string                   `json:"targetBlockMode,omitempty"`
+	ManualTargetKey  string                   `json:"manualTargetKey,omitempty"`
+	ReviewComments   []PersistedReviewComment `json:"reviewComments,omitempty"`
+}
+
 type persistedState struct {
 	ManualRoots        []string                    `json:"manualRoots"`
 	HasTreeState       bool                        `json:"hasTreeState,omitempty"`
 	ExpandedDirs       []ExpandedDirEntry          `json:"expandedDirs,omitempty"`
 	CollapsedSessions  []string                    `json:"collapsedSessions,omitempty"`
+	MainSessionState   *WorkspaceSessionState      `json:"mainSessionState,omitempty"`
 	Workspaces         map[string]WorkspaceProfile `json:"workspaces,omitempty"`
 	MainBounds         *WindowBounds               `json:"mainBounds,omitempty"`
 	LastOpenWindows    []string                    `json:"lastOpenWindows,omitempty"`
@@ -129,6 +182,9 @@ type persistedState struct {
 const (
 	maxPersistedExpandedDirs      = 300
 	maxPersistedCollapsedSessions = 100
+	maxPersistedTabs              = 64
+	maxPersistedGitRootPrefs      = 100
+	maxPersistedReviewComments    = 200
 )
 
 type FileService struct {
@@ -147,6 +203,7 @@ type FileService struct {
 	statePathOverride string
 	manualRoots       []ManualRoot
 	treeState         ExplorerTreeState
+	sessionState      WorkspaceSessionState
 	quickOpen         quickOpenCache
 }
 
@@ -162,6 +219,7 @@ func NewFileService(registry *RootRegistry, watcher *WatcherService, rex *RexSer
 			ExpandedDirs:      []ExpandedDirEntry{},
 			CollapsedSessions: []string{},
 		},
+		sessionState: emptyWorkspaceSessionState(),
 	}
 }
 
@@ -280,6 +338,60 @@ func (fsSvc *FileService) SaveExplorerTreeStateForWorkspace(workspaceId string, 
 	fsSvc.mu.Lock()
 	readOnly := fsSvc.readOnly
 	fsSvc.treeState = sanitized
+	fsSvc.mu.Unlock()
+
+	if readOnly {
+		return nil
+	}
+	return fsSvc.savePersistedState()
+}
+
+func (fsSvc *FileService) GetWorkspaceSessionState(workspaceId string) WorkspaceSessionState {
+	if fsSvc.demo != nil {
+		return emptyWorkspaceSessionState()
+	}
+	fsSvc.ensureStateLoaded()
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if ws != nil {
+			if st, ok := ws.getWorkspaceSessionState(wsID); ok {
+				return st
+			}
+		}
+		return emptyWorkspaceSessionState()
+	}
+	fsSvc.mu.RLock()
+	defer fsSvc.mu.RUnlock()
+	return cloneWorkspaceSessionState(fsSvc.sessionState)
+}
+
+func (fsSvc *FileService) SaveWorkspaceSessionState(workspaceId string, state WorkspaceSessionState) error {
+	if fsSvc.demo != nil {
+		return nil
+	}
+	fsSvc.ensureStateLoaded()
+	wsID := strings.TrimSpace(workspaceId)
+	if wsID != "" && wsID != mainWorkspaceID {
+		fsSvc.mu.RLock()
+		readOnly := fsSvc.readOnly
+		ws := fsSvc.workspaces
+		fsSvc.mu.RUnlock()
+		if readOnly || ws == nil {
+			return nil
+		}
+		ws.saveWorkspaceSessionState(wsID, state)
+		return nil
+	}
+
+	sanitized := sanitizeWorkspaceSessionState(state)
+	sanitized.HasSavedState = true
+
+	fsSvc.mu.Lock()
+	readOnly := fsSvc.readOnly
+	fsSvc.sessionState = sanitized
 	fsSvc.mu.Unlock()
 
 	if readOnly {
@@ -1831,6 +1943,203 @@ func (fsSvc *FileService) resolvedStateFilePath() string {
 	return stateFilePath()
 }
 
+func emptyWorkspaceSessionState() WorkspaceSessionState {
+	return WorkspaceSessionState{
+		HasSavedState:    false,
+		Tabs:             []PersistedTab{},
+		ActiveTabIndex:   -1,
+		ExplorerViewMode: "files",
+		GitModeByRoot:    map[string]string{},
+		GitBaseRefByRoot: map[string]string{},
+		TargetBlockMode:  "auto",
+		ReviewComments:   []PersistedReviewComment{},
+	}
+}
+
+func cloneWorkspaceSessionState(st WorkspaceSessionState) WorkspaceSessionState {
+	tabs := make([]PersistedTab, len(st.Tabs))
+	copy(tabs, st.Tabs)
+	gitModes := make(map[string]string, len(st.GitModeByRoot))
+	for k, v := range st.GitModeByRoot {
+		gitModes[k] = v
+	}
+	gitRefs := make(map[string]string, len(st.GitBaseRefByRoot))
+	for k, v := range st.GitBaseRefByRoot {
+		gitRefs[k] = v
+	}
+	comments := make([]PersistedReviewComment, len(st.ReviewComments))
+	copy(comments, st.ReviewComments)
+	return WorkspaceSessionState{
+		HasSavedState:    st.HasSavedState,
+		Tabs:             tabs,
+		ActiveTabIndex:   st.ActiveTabIndex,
+		ExplorerViewMode: st.ExplorerViewMode,
+		GitModeByRoot:    gitModes,
+		GitBaseRefByRoot: gitRefs,
+		TargetBlockMode:  st.TargetBlockMode,
+		ManualTargetKey:  st.ManualTargetKey,
+		ReviewComments:   comments,
+	}
+}
+
+func sanitizeWorkspaceSessionState(st WorkspaceSessionState) WorkspaceSessionState {
+	tabs := make([]PersistedTab, 0, len(st.Tabs))
+	for _, raw := range st.Tabs {
+		kind := strings.ToLower(strings.TrimSpace(raw.Kind))
+		if kind == "" {
+			if strings.TrimSpace(raw.WebURL) != "" {
+				kind = "web"
+			} else if strings.TrimSpace(raw.Path) != "" {
+				kind = "file"
+			} else {
+				kind = "newtab"
+			}
+		}
+		if kind != "file" && kind != "web" && kind != "newtab" {
+			kind = "file"
+		}
+		host := strings.TrimSpace(raw.Host)
+		p := strings.TrimSpace(raw.Path)
+		webURL := strings.TrimSpace(raw.WebURL)
+		if kind == "file" && p == "" {
+			continue
+		}
+		if kind == "web" && webURL == "" {
+			continue
+		}
+		viewMode := normalizeOpenMode(raw.ViewMode)
+		diffMode := strings.ToLower(strings.TrimSpace(raw.DiffMode))
+		switch diffMode {
+		case "working", "staged", "branch", "compare":
+		default:
+			diffMode = ""
+		}
+		sx := raw.ScrollX
+		if sx < 0 {
+			sx = 0
+		}
+		sy := raw.ScrollY
+		if sy < 0 {
+			sy = 0
+		}
+		tabs = append(tabs, PersistedTab{
+			Kind:        kind,
+			Host:        host,
+			Path:        p,
+			RootPath:    strings.TrimSpace(raw.RootPath),
+			Name:        strings.TrimSpace(raw.Name),
+			WebURL:      webURL,
+			Hash:        strings.TrimSpace(raw.Hash),
+			Preview:     raw.Preview,
+			ViewMode:    viewMode,
+			DiffMode:    diffMode,
+			DiffBaseRef: strings.TrimSpace(raw.DiffBaseRef),
+			ComparePath: strings.TrimSpace(raw.ComparePath),
+			CompareName: strings.TrimSpace(raw.CompareName),
+			ScrollX:     sx,
+			ScrollY:     sy,
+		})
+		if len(tabs) >= maxPersistedTabs {
+			break
+		}
+	}
+
+	activeIdx := st.ActiveTabIndex
+	if len(tabs) == 0 {
+		activeIdx = -1
+	} else if activeIdx < 0 || activeIdx >= len(tabs) {
+		activeIdx = len(tabs) - 1
+	}
+
+	explorerMode := strings.ToLower(strings.TrimSpace(st.ExplorerViewMode))
+	if explorerMode != "changes" {
+		explorerMode = "files"
+	}
+
+	gitModes := make(map[string]string, len(st.GitModeByRoot))
+	for k, v := range st.GitModeByRoot {
+		key := strings.TrimSpace(k)
+		val := strings.ToLower(strings.TrimSpace(v))
+		if key == "" {
+			continue
+		}
+		if val != "working" && val != "staged" && val != "branch" {
+			continue
+		}
+		gitModes[key] = val
+		if len(gitModes) >= maxPersistedGitRootPrefs {
+			break
+		}
+	}
+
+	gitRefs := make(map[string]string, len(st.GitBaseRefByRoot))
+	for k, v := range st.GitBaseRefByRoot {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if key == "" || val == "" {
+			continue
+		}
+		gitRefs[key] = val
+		if len(gitRefs) >= maxPersistedGitRootPrefs {
+			break
+		}
+	}
+
+	targetMode := strings.ToLower(strings.TrimSpace(st.TargetBlockMode))
+	if targetMode != "manual" {
+		targetMode = "auto"
+	}
+	manualKey := strings.TrimSpace(st.ManualTargetKey)
+	if targetMode != "manual" {
+		manualKey = ""
+	}
+
+	comments := make([]PersistedReviewComment, 0, len(st.ReviewComments))
+	for _, c := range st.ReviewComments {
+		body := strings.TrimSpace(c.Body)
+		p := strings.TrimSpace(c.Path)
+		id := strings.TrimSpace(c.ID)
+		if body == "" || p == "" || id == "" {
+			continue
+		}
+		diffSide := strings.ToLower(strings.TrimSpace(c.DiffSide))
+		if diffSide != "original" && diffSide != "modified" {
+			diffSide = ""
+		}
+		comments = append(comments, PersistedReviewComment{
+			ID:            id,
+			Host:          strings.TrimSpace(c.Host),
+			Path:          p,
+			RootPath:      strings.TrimSpace(c.RootPath),
+			FileName:      strings.TrimSpace(c.FileName),
+			StartLine:     c.StartLine,
+			EndLine:       c.EndLine,
+			Heading:       strings.TrimSpace(c.Heading),
+			Page:          c.Page,
+			DiffSide:      diffSide,
+			DiffBaseLabel: strings.TrimSpace(c.DiffBaseLabel),
+			SelectedText:  c.SelectedText,
+			Body:          body,
+			CreatedAt:     c.CreatedAt,
+		})
+		if len(comments) >= maxPersistedReviewComments {
+			break
+		}
+	}
+
+	return WorkspaceSessionState{
+		HasSavedState:    st.HasSavedState,
+		Tabs:             tabs,
+		ActiveTabIndex:   activeIdx,
+		ExplorerViewMode: explorerMode,
+		GitModeByRoot:    gitModes,
+		GitBaseRefByRoot: gitRefs,
+		TargetBlockMode:  targetMode,
+		ManualTargetKey:  manualKey,
+		ReviewComments:   comments,
+	}
+}
+
 func cloneExplorerTreeState(st ExplorerTreeState) ExplorerTreeState {
 	dirs := make([]ExpandedDirEntry, len(st.ExpandedDirs))
 	copy(dirs, st.ExpandedDirs)
@@ -1924,8 +2233,17 @@ func (fsSvc *FileService) loadPersistedState() {
 		CollapsedSessions: st.CollapsedSessions,
 	})
 
+	loadedSession := emptyWorkspaceSessionState()
+	if st.MainSessionState != nil {
+		loadedSession = sanitizeWorkspaceSessionState(*st.MainSessionState)
+		if len(loadedSession.Tabs) > 0 || loadedSession.ExplorerViewMode == "changes" || len(loadedSession.ReviewComments) > 0 {
+			loadedSession.HasSavedState = true
+		}
+	}
+
 	fsSvc.mu.Lock()
 	fsSvc.treeState = loadedTree
+	fsSvc.sessionState = loadedSession
 	ws := fsSvc.workspaces
 	prevReadOnly := fsSvc.readOnly
 	// Avoid rewriting state.json on every AddManualRoot call while hydrating startup state.
@@ -1971,6 +2289,7 @@ func (fsSvc *FileService) savePersistedState() error {
 		paths = append(paths, r.Path)
 	}
 	tree := cloneExplorerTreeState(fsSvc.treeState)
+	sessionSt := cloneWorkspaceSessionState(fsSvc.sessionState)
 	ws := fsSvc.workspaces
 	fsSvc.mu.RUnlock()
 
@@ -1982,6 +2301,9 @@ func (fsSvc *FileService) savePersistedState() error {
 		HasTreeState:      tree.HasSavedState,
 		ExpandedDirs:      tree.ExpandedDirs,
 		CollapsedSessions: tree.CollapsedSessions,
+	}
+	if sessionSt.HasSavedState {
+		payload.MainSessionState = &sessionSt
 	}
 	if ws != nil {
 		wsData := ws.exportPersistedData()

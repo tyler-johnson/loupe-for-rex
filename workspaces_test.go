@@ -316,3 +316,139 @@ func TestWorkspaceCLIFlagAndSettingsDefault(t *testing.T) {
 		t.Fatalf("unexpected dynamic settings: %+v", dynamic)
 	}
 }
+
+func TestWorkspaceSessionStatePersistenceAndSanitization(t *testing.T) {
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state.json")
+	projDir := filepath.Join(tmp, "proj-session")
+	if err := os.MkdirAll(projDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	makeServices := func() (*FileService, *WorkspaceService) {
+		reg := NewRootRegistry()
+		settings := NewSettingsService()
+		rex := NewRexService(reg, nil, settings)
+		files := NewFileService(reg, nil, rex, nil, settings)
+		files.statePathOverride = stateFile
+		ws := NewWorkspaceService(files, settings, rex)
+		return files, ws
+	}
+
+	files1, ws1 := makeServices()
+	files1.loadPersistedState()
+
+	prof, err := ws1.CreateOrOpenWorkspace(CreateWorkspaceRequest{
+		Scope: WorkspaceScope{Kind: "folder", Path: projDir},
+		Name:  "Session Test",
+		Color: "blue",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrOpenWorkspace failed: %v", err)
+	}
+
+	mainState := WorkspaceSessionState{
+		Tabs: []PersistedTab{
+			{
+				Kind:        "file",
+				Path:        filepath.Join(tmp, "readme.md"),
+				RootPath:    tmp,
+				ViewMode:    "rich-diff",
+				DiffMode:    "branch",
+				DiffBaseRef: "main",
+				ScrollY:     240,
+			},
+			{
+				Kind:   "web",
+				WebURL: "https://example.com",
+				Name:   "Example",
+			},
+			{
+				// Invalid empty file tab should be dropped by sanitizer.
+				Kind: "file",
+				Path: "",
+			},
+		},
+		ActiveTabIndex:   1,
+		ExplorerViewMode: "changes",
+		GitModeByRoot: map[string]string{
+			"local::repo": "branch",
+			"bad":         "invalid-mode",
+		},
+		GitBaseRefByRoot: map[string]string{
+			"local::repo": "origin/main",
+		},
+		TargetBlockMode: "manual",
+		ManualTargetKey: "::sess-1::blk-1",
+		ReviewComments: []PersistedReviewComment{
+			{
+				ID:        "c-1",
+				Path:      filepath.Join(tmp, "readme.md"),
+				StartLine: 10,
+				EndLine:   14,
+				Body:      "Clarify this paragraph",
+				CreatedAt: 1700000000,
+			},
+		},
+	}
+	if err := files1.SaveWorkspaceSessionState(mainWorkspaceID, mainState); err != nil {
+		t.Fatalf("SaveWorkspaceSessionState(main) failed: %v", err)
+	}
+
+	wsState := WorkspaceSessionState{
+		Tabs: []PersistedTab{
+			{
+				Kind:        "file",
+				Path:        filepath.Join(projDir, "app.ts"),
+				RootPath:    projDir,
+				ViewMode:    "diff",
+				DiffMode:    "working",
+				Preview:     true,
+				ScrollX:     -5, // clamped to 0
+				ScrollY:     80,
+			},
+		},
+		ActiveTabIndex:   0,
+		ExplorerViewMode: "files",
+		TargetBlockMode:  "auto",
+		ManualTargetKey:  "should-be-cleared",
+	}
+	if err := files1.SaveWorkspaceSessionState(prof.ID, wsState); err != nil {
+		t.Fatalf("SaveWorkspaceSessionState(ws) failed: %v", err)
+	}
+
+	// Reload from disk in fresh services to confirm full round-trip.
+	files2, _ := makeServices()
+	files2.loadPersistedState()
+
+	gotMain := files2.GetWorkspaceSessionState(mainWorkspaceID)
+	if !gotMain.HasSavedState {
+		t.Fatalf("expected main HasSavedState=true")
+	}
+	if len(gotMain.Tabs) != 2 || gotMain.ActiveTabIndex != 1 {
+		t.Fatalf("expected 2 sanitized tabs with activeTabIndex=1, got %d tabs (active=%d)", len(gotMain.Tabs), gotMain.ActiveTabIndex)
+	}
+	if gotMain.Tabs[0].ViewMode != "rich-diff" || gotMain.Tabs[0].DiffMode != "branch" || gotMain.Tabs[0].DiffBaseRef != "main" || gotMain.Tabs[0].ScrollY != 240 {
+		t.Fatalf("unexpected main tab[0]: %+v", gotMain.Tabs[0])
+	}
+	if gotMain.ExplorerViewMode != "changes" || gotMain.GitModeByRoot["local::repo"] != "branch" || gotMain.GitModeByRoot["bad"] != "" {
+		t.Fatalf("unexpected main git/explorer prefs: %+v", gotMain)
+	}
+	if gotMain.TargetBlockMode != "manual" || gotMain.ManualTargetKey != "::sess-1::blk-1" {
+		t.Fatalf("unexpected main target block: %+v", gotMain)
+	}
+	if len(gotMain.ReviewComments) != 1 || gotMain.ReviewComments[0].Body != "Clarify this paragraph" {
+		t.Fatalf("unexpected main review comments: %+v", gotMain.ReviewComments)
+	}
+
+	gotWS := files2.GetWorkspaceSessionState(prof.ID)
+	if !gotWS.HasSavedState || len(gotWS.Tabs) != 1 || gotWS.ActiveTabIndex != 0 {
+		t.Fatalf("unexpected workspace session state: %+v", gotWS)
+	}
+	if gotWS.Tabs[0].ScrollX != 0 || gotWS.Tabs[0].ScrollY != 80 || !gotWS.Tabs[0].Preview {
+		t.Fatalf("unexpected workspace tab[0]: %+v", gotWS.Tabs[0])
+	}
+	if gotWS.TargetBlockMode != "auto" || gotWS.ManualTargetKey != "" {
+		t.Fatalf("expected manual key cleared in auto mode, got %+v", gotWS)
+	}
+}

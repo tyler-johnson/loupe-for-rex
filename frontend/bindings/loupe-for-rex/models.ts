@@ -368,6 +368,59 @@ export interface OpenTargetRequest {
     "targetWindowId"?: string;
 }
 
+/**
+ * PersistedReviewComment stores a queued inline review comment across restarts.
+ */
+export interface PersistedReviewComment {
+    "id": string;
+    "host"?: string;
+    "path": string;
+    "rootPath"?: string;
+    "fileName"?: string;
+    "startLine"?: number;
+    "endLine"?: number;
+    "heading"?: string;
+    "page"?: number;
+    "diffSide"?: string;
+    "diffBaseLabel"?: string;
+    "selectedText"?: string;
+    "body": string;
+    "createdAt": number;
+}
+
+/**
+ * PersistedTab records an open tab so Loupe restores tabs across restarts and
+ * workspace window close/reopen cycles.
+ */
+export interface PersistedTab {
+    /**
+     * "file" | "web" | "newtab"
+     */
+    "kind": string;
+    "host"?: string;
+    "path"?: string;
+    "rootPath"?: string;
+    "name"?: string;
+    "webUrl"?: string;
+    "hash"?: string;
+    "preview"?: boolean;
+
+    /**
+     * preview | split | source | diff | rich-diff
+     */
+    "viewMode"?: string;
+
+    /**
+     * working | staged | branch | compare
+     */
+    "diffMode"?: string;
+    "diffBaseRef"?: string;
+    "comparePath"?: string;
+    "compareName"?: string;
+    "scrollX"?: number;
+    "scrollY"?: number;
+}
+
 export interface QuickOpenItem {
     "name": string;
     "path": string;
@@ -582,6 +635,7 @@ export interface WorkspaceProfile {
     "lightTheme"?: string;
     "pinnedFolders": string[] | null;
     "treeState": ExplorerTreeState;
+    "sessionState"?: WorkspaceSessionState | null;
     "bounds"?: WindowBounds | null;
 }
 
@@ -613,6 +667,22 @@ export interface WorkspaceScope {
      * human label / fallback match for kind == "session"
      */
     "sessionLabel"?: string;
+}
+
+/**
+ * WorkspaceSessionState holds persisted tabs, view modes, git selections, target
+ * pane selection, and review comments for a workspace window (or Main).
+ */
+export interface WorkspaceSessionState {
+    "hasSavedState": boolean;
+    "tabs": PersistedTab[] | null;
+    "activeTabIndex": number;
+    "explorerViewMode"?: string;
+    "gitModeByRoot"?: { [_ in string]?: string } | null;
+    "gitBaseRefByRoot"?: { [_ in string]?: string } | null;
+    "targetBlockMode"?: string;
+    "manualTargetKey"?: string;
+    "reviewComments"?: PersistedReviewComment[] | null;
 }
 
 /**

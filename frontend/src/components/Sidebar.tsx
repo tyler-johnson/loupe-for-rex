@@ -6,7 +6,6 @@ import {
   ChevronRight,
   ChevronsUpDown,
   CopyMinus,
-  Eye,
   EyeOff,
   Files,
   FolderPlus,
@@ -57,7 +56,6 @@ interface SidebarProps {
   rexFound: boolean;
   sessions: RexSession[];
   manualRoots: ManualRoot[];
-  showIgnored: boolean;
   activeTabId: string | null;
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
@@ -77,7 +75,6 @@ interface SidebarProps {
     blockId?: string
   ) => void;
   onHideRemoteHost: (host: string) => void;
-  onToggleIgnored: () => void;
   onRefreshRex: () => void;
   onCollapseAllDirs: () => void;
   onAddManualFolder: () => void;
@@ -414,7 +411,6 @@ export function Sidebar({
   rexFound,
   sessions,
   manualRoots,
-  showIgnored,
   activeTabId,
   dirCache,
   expandedDirs,
@@ -427,7 +423,6 @@ export function Sidebar({
   onSelectFile,
   onContextMenu,
   onHideRemoteHost,
-  onToggleIgnored,
   onRefreshRex,
   onCollapseAllDirs,
   onAddManualFolder,
@@ -809,6 +804,69 @@ export function Sidebar({
     [visibleLocalRoots, gitChangesByRoot]
   );
 
+  // On Main in unified mode, separate workspace portal rows cleanly into the Workspaces section
+  // above the Explorer file tree.
+  const mainPortalWorkspaces = useMemo<WorkspaceProfile[]>(() => {
+    if (!isMainWindow) return [];
+    const seen = new Set<string>();
+    const list: WorkspaceProfile[] = [];
+    for (const ws of headerlessPortals) {
+      if (seen.has(ws.id)) continue;
+      seen.add(ws.id);
+      list.push(ws);
+    }
+    if (!effectiveGroupBySession) {
+      for (const r of unifiedRoots) {
+        if (!r.portalWorkspace || seen.has(r.portalWorkspace.id)) continue;
+        seen.add(r.portalWorkspace.id);
+        list.push(r.portalWorkspace);
+      }
+    }
+    return list;
+  }, [isMainWindow, headerlessPortals, effectiveGroupBySession, unifiedRoots]);
+
+  const unifiedFileRoots = useMemo(
+    () => unifiedRoots.filter((r) => !r.portalWorkspace),
+    [unifiedRoots]
+  );
+
+  const isChangesView = explorerViewMode === "changes";
+
+  const explorerActionButtons = (
+    <div className="flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        onClick={onAddManualFolder}
+        title="Pin local folder"
+        className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+      >
+        <Pin className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={onRefreshRex}
+        title="Refresh Rex sessions"
+        className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+      >
+        <RefreshCw className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={onCollapseAllDirs}
+        disabled={!hasExpandedDirs}
+        title="Collapse Folders in Explorer"
+        aria-label="Collapse Folders in Explorer"
+        className={`p-1 rounded transition-colors ${
+          hasExpandedDirs
+            ? "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            : "text-[var(--text-muted)] opacity-35 cursor-default"
+        }`}
+      >
+        <CopyMinus className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+
   const handleClickWorkspaceTrigger = () => {
     if (!onToggleWorkspaceSwitcher) return;
     const rect = workspaceTriggerRef.current?.getBoundingClientRect();
@@ -888,117 +946,122 @@ export function Sidebar({
         </div>
       )}
 
-      {/* VS Code-style sidebar view tabs (Files | Changes) */}
+      {/* VS Code-style connected icon tab bar (Files | Changes) */}
       {onChangeExplorerViewMode && (
         <div
           role="tablist"
           aria-label="Sidebar views"
-          className="px-1.5 pt-1 flex items-end gap-1 bg-[var(--bg-base)]/60 border-b border-[var(--border-subtle)] shrink-0"
+          className="h-[42px] flex items-stretch bg-[var(--bg-base)]/80 border-b border-[var(--border-subtle)] shrink-0"
         >
+          {/* Files tab */}
           <button
             type="button"
             role="tab"
-            aria-selected={explorerViewMode === "files"}
+            aria-selected={!isChangesView}
+            aria-label="Files"
+            title="Explorer (Files)"
             onClick={() => onChangeExplorerViewMode("files")}
-            className={`flex items-center gap-1.5 px-2.5 h-[30px] text-[12px] rounded-t-md border border-b-0 transition-colors cursor-pointer ${
-              explorerViewMode === "files"
-                ? "bg-[var(--bg-surface)] text-[var(--text-heading)] border-[var(--border-subtle)] -mb-px relative z-10 font-medium"
-                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/60"
+            className={`relative w-[48px] flex items-center justify-center transition-colors cursor-pointer ${
+              !isChangesView
+                ? "h-[43px] -mt-px -mb-px bg-[var(--bg-surface)] text-[var(--text-heading)] rounded-tr-[9px] border-t border-r border-[var(--border-subtle)] z-10"
+                : "h-full text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/45"
             }`}
           >
-            <Files className="w-3.5 h-3.5 shrink-0" />
-            <span>Files</span>
+            <Files className="w-[20px] h-[20px]" strokeWidth={1.65} />
+            {!isChangesView && (
+              <svg
+                aria-hidden="true"
+                width="9"
+                height="9"
+                viewBox="0 0 9 9"
+                className="pointer-events-none absolute bottom-0 -right-[8px]"
+              >
+                <path
+                  d="M 0 0 L 0.5 0 L 0.5 0.5 A 8 8 0 0 0 8.5 8.5 L 9 8.5 L 9 9 L 0 9 Z"
+                  fill="var(--bg-surface)"
+                />
+                <path
+                  d="M 0.5 0 L 0.5 0.5 A 8 8 0 0 0 8.5 8.5 L 9 8.5"
+                  fill="none"
+                  stroke="var(--border-subtle)"
+                  strokeWidth="1"
+                />
+              </svg>
+            )}
           </button>
+
+          {/* Changes tab */}
           <button
             type="button"
             role="tab"
-            aria-selected={explorerViewMode === "changes"}
+            aria-selected={isChangesView}
+            aria-label={
+              totalGitChangedCount > 0 ? `Changes (${totalGitChangedCount})` : "Changes"
+            }
+            title={
+              totalGitChangedCount > 0
+                ? `Source Control (${totalGitChangedCount} ${
+                    totalGitChangedCount === 1 ? "change" : "changes"
+                  })`
+                : "Source Control (Changes)"
+            }
             onClick={() => onChangeExplorerViewMode("changes")}
-            className={`flex items-center gap-1.5 px-2.5 h-[30px] text-[12px] rounded-t-md border border-b-0 transition-colors cursor-pointer ${
-              explorerViewMode === "changes"
-                ? "bg-[var(--bg-surface)] text-[var(--text-heading)] border-[var(--border-subtle)] -mb-px relative z-10 font-medium"
-                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/60"
+            className={`relative w-[48px] flex items-center justify-center transition-colors cursor-pointer ${
+              isChangesView
+                ? "h-[43px] -mt-px -mb-px bg-[var(--bg-surface)] text-[var(--text-heading)] rounded-t-[9px] border-t border-l border-r border-[var(--border-subtle)] z-10"
+                : "h-full text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/45"
             }`}
           >
-            <GitBranch className="w-3.5 h-3.5 shrink-0" />
-            <span>Changes</span>
+            <GitBranch className="w-[20px] h-[20px]" strokeWidth={1.65} />
             {totalGitChangedCount > 0 && (
-              <span className="px-1.5 min-w-[16px] text-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono text-[10px] leading-[15px]">
-                {totalGitChangedCount}
+              <span className="absolute bottom-[6px] right-[6px] min-w-[17px] h-[17px] px-1 rounded-full bg-[var(--accent)] text-[var(--bg-base)] font-mono text-[10px] font-bold leading-[17px] flex items-center justify-center shadow-sm">
+                {totalGitChangedCount > 99 ? "99+" : totalGitChangedCount}
               </span>
+            )}
+            {isChangesView && (
+              <>
+                <svg
+                  aria-hidden="true"
+                  width="9"
+                  height="9"
+                  viewBox="0 0 9 9"
+                  style={{ transform: "scaleX(-1)" }}
+                  className="pointer-events-none absolute bottom-0 -left-[8px]"
+                >
+                  <path
+                    d="M 0 0 L 0.5 0 L 0.5 0.5 A 8 8 0 0 0 8.5 8.5 L 9 8.5 L 9 9 L 0 9 Z"
+                    fill="var(--bg-surface)"
+                  />
+                  <path
+                    d="M 0.5 0 L 0.5 0.5 A 8 8 0 0 0 8.5 8.5 L 9 8.5"
+                    fill="none"
+                    stroke="var(--border-subtle)"
+                    strokeWidth="1"
+                  />
+                </svg>
+                <svg
+                  aria-hidden="true"
+                  width="9"
+                  height="9"
+                  viewBox="0 0 9 9"
+                  className="pointer-events-none absolute bottom-0 -right-[8px]"
+                >
+                  <path
+                    d="M 0 0 L 0.5 0 L 0.5 0.5 A 8 8 0 0 0 8.5 8.5 L 9 8.5 L 9 9 L 0 9 Z"
+                    fill="var(--bg-surface)"
+                  />
+                  <path
+                    d="M 0.5 0 L 0.5 0.5 A 8 8 0 0 0 8.5 8.5 L 9 8.5"
+                    fill="none"
+                    stroke="var(--border-subtle)"
+                    strokeWidth="1"
+                  />
+                </svg>
+              </>
             )}
           </button>
         </div>
       )}
-
-      {/* Section toolbar header */}
-      <div className="h-9 px-3 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-medium tracking-[0.08em] text-[var(--text-secondary)] uppercase truncate">
-            {explorerViewMode === "changes" ? "Changes" : "Explorer"}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-0.5">
-          {explorerViewMode === "changes" ? (
-            onRefreshGitChanges && (
-              <button
-                type="button"
-                onClick={() => onRefreshGitChanges()}
-                title="Refresh Git changes"
-                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            )
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onToggleIgnored}
-                title={showIgnored ? "Hide git-ignored files" : "Show git-ignored files"}
-                className={`p-1.5 rounded transition-colors cursor-pointer ${
-                  showIgnored
-                    ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                {showIgnored ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={onAddManualFolder}
-                title="Pin local folder"
-                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              >
-                <Pin className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onRefreshRex}
-                title="Refresh Rex sessions"
-                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onCollapseAllDirs}
-                disabled={!hasExpandedDirs}
-                title="Collapse Folders in Explorer"
-                aria-label="Collapse Folders in Explorer"
-                className={`p-1.5 rounded transition-colors ${
-                  hasExpandedDirs
-                    ? "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                    : "text-[var(--text-muted)] opacity-40 cursor-default"
-                }`}
-              >
-                <CopyMinus className="w-4 h-4" />
-              </button>
-            </>
-          )}
-        </div>
-      </div>
 
       {/* Calm inline banner for disconnected remote host or ended Rex session */}
       {statusBanner && (
@@ -1049,7 +1112,25 @@ export function Sidebar({
 
       {/* Main scrollable Explorer tree OR flat cardless Changes view */}
       {explorerViewMode === "changes" ? (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden divide-y divide-[var(--border-subtle)]">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+          {/* Changes section header matching Explorer header */}
+          <div className="flex items-center justify-between px-3 pt-2 pb-1">
+            <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              Changes
+            </span>
+            {onRefreshGitChanges && (
+              <button
+                type="button"
+                onClick={() => onRefreshGitChanges()}
+                title="Refresh Git changes"
+                className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="divide-y divide-[var(--border-subtle)]">
           {visibleLocalRoots.length === 0 ? (
             <div className="px-3 py-3 text-xs text-[var(--text-muted)]">
               No local workspace folders open. Pin a folder or open a Rex terminal to inspect git changes.
@@ -1296,16 +1377,17 @@ export function Sidebar({
               });
             })()
           )}
+          </div>
         </div>
       ) : (
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 space-y-2.5">
-        {/* Compact Workspaces strip in Main for Host/Session workspaces whose parent header isn't visible */}
-        {isMainWindow && headerlessPortals.length > 0 && (
+        {/* Workspaces section in Main, cleanly separated from the Explorer file tree */}
+        {isMainWindow && mainPortalWorkspaces.length > 0 && (
           <div className="space-y-0.5">
             <div className="px-2.5 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               Workspaces
             </div>
-            {headerlessPortals.map((ws) => (
+            {mainPortalWorkspaces.map((ws) => (
               <WorkspacePortalRow
                 key={ws.id}
                 workspace={ws}
@@ -1319,7 +1401,13 @@ export function Sidebar({
 
         {hasAnyContent ? (
           effectiveGroupBySession ? (
-            <>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-2.5 -mb-1.5">
+                <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Explorer
+                </span>
+                {explorerActionButtons}
+              </div>
               {manualRoots.length > 0 && (
                 <div className="space-y-0.5">
                   <div className="group flex items-center justify-between px-2.5 py-1.5 hover:bg-[var(--bg-hover)] transition-colors">
@@ -1623,27 +1711,30 @@ export function Sidebar({
                   </div>
                 );
               })}
-            </>
-          ) : unifiedRoots.length === 0 ? (
-            headerlessPortals.length === 0 ? (
-              <div className="px-4 py-1 text-xs text-[var(--text-muted)] italic">
-                No working directory detected
+            </div>
+          ) : unifiedFileRoots.length === 0 ? (
+            <div className="space-y-0.5">
+              <div className="flex items-center justify-between px-2.5 pb-0.5">
+                <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Explorer
+                </span>
+                {explorerActionButtons}
               </div>
-            ) : null
+              {mainPortalWorkspaces.length === 0 && (
+                <div className="px-4 py-1 text-xs text-[var(--text-muted)] italic">
+                  No working directory detected
+                </div>
+              )}
+            </div>
           ) : (
             <div className="space-y-0.5">
-              {unifiedRoots.map((root) => {
-                if (root.portalWorkspace) {
-                  return (
-                    <WorkspacePortalRow
-                      key={`portal:${root.key}`}
-                      workspace={root.portalWorkspace}
-                      isOpen={openWorkspaceIds.has(root.portalWorkspace.id)}
-                      onOpen={onOpenWorkspace}
-                      onContextMenu={onWorkspacePortalContextMenu}
-                    />
-                  );
-                }
+              <div className="flex items-center justify-between px-2.5 pb-0.5">
+                <span className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Explorer
+                </span>
+                {explorerActionButtons}
+              </div>
+              {unifiedFileRoots.map((root) => {
 
                 const rootKey = treeNodeKey("", root.host, root.path, osName);
                 const isRootExpanded = !!expandedDirs[rootKey];

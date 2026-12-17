@@ -26,12 +26,15 @@ import type {
   GitChangesResult,
   ManualRoot,
   OpenTargetRequest,
+  PersistedReviewComment,
+  PersistedTab,
   RexSession,
   RexState,
   UpdateInfo,
   UpdateWorkspaceRequest,
   WindowContext,
   WorkspaceScope,
+  WorkspaceSessionState,
   WorkspacesState,
 } from "../bindings/loupe-for-rex/models";
 import { ConsumePendingOpenTargetsForWindow } from "../bindings/loupe-for-rex/deeplinkservice";
@@ -44,6 +47,7 @@ import {
   FormatPathForRex,
   GetExplorerTreeStateForWorkspace,
   GetManualRootsForWorkspace,
+  GetWorkspaceSessionState,
   ListDir,
   ListDirRemote,
   OpenWithDefaultApp,
@@ -58,6 +62,7 @@ import {
   ResolveRemoteRelativePath,
   RevealInFileManager,
   SaveExplorerTreeStateForWorkspace,
+  SaveWorkspaceSessionState,
   UnwatchFile,
   WriteFile,
   WriteFileRemote,
@@ -402,7 +407,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   pinnedCollapsed: false,
   pinnedHeight: 190,
   uiScale: 100,
-  showHiddenByDefault: false,
+  showHiddenByDefault: true,
   hideDotfiles: false,
   groupBySession: false,
   excludedFiles: [".git", ".DS_Store", "Thumbs.db", "desktop.ini"],
@@ -490,7 +495,7 @@ export default function App() {
       : true
   );
   const [manualRoots, setManualRoots] = useState<ManualRoot[]>([]);
-  const [showIgnored, setShowIgnored] = useState(false);
+  const [showIgnored, setShowIgnored] = useState(true);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(290);
@@ -587,6 +592,14 @@ export default function App() {
   const collapsedSessionsRef = useRef(collapsedSessions);
   const demoPresetRef = useRef(demoPreset);
   const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+  const explorerViewModeRef = useRef(explorerViewMode);
+  const targetBlockModeRef = useRef(targetBlockMode);
+  const manualBlockKeyRef = useRef(manualBlockKey);
+  const reviewCommentsRef = useRef(reviewComments);
+  const sessionStateHydratedRef = useRef(false);
+  const sessionSaveTimerRef = useRef<number | null>(null);
+  const pendingRemoteTabsRef = useRef<Map<string, PersistedTab>>(new Map());
   const settingsRef = useRef(settings);
 
   showIgnoredRef.current = showIgnored;
@@ -597,6 +610,11 @@ export default function App() {
   collapsedSessionsRef.current = collapsedSessions;
   demoPresetRef.current = demoPreset;
   tabsRef.current = tabs;
+  activeTabIdRef.current = activeTabId;
+  explorerViewModeRef.current = explorerViewMode;
+  targetBlockModeRef.current = targetBlockMode;
+  manualBlockKeyRef.current = manualBlockKey;
+  reviewCommentsRef.current = reviewComments;
   settingsRef.current = settings;
 
   // Watch OS color scheme changes for `theme === "system"`.
@@ -689,6 +707,9 @@ export default function App() {
     (patch: Partial<AppSettings>) => {
       const treeFilterChanged =
         patch.excludedFiles !== undefined || patch.hideDotfiles !== undefined;
+      if (patch.showHiddenByDefault !== undefined) {
+        setShowIgnored(patch.showHiddenByDefault);
+      }
       const webRedirectChanged = patch.useWebLinkRedirect !== undefined;
       setSettings((prev) => {
         const next = { ...prev, ...patch };
@@ -725,6 +746,7 @@ export default function App() {
       .then((def) => {
         if (def) {
           setSettings(def);
+          setShowIgnored(def.showHiddenByDefault);
           setSidebarOpen(def.sidebarOpen);
           setSidebarWidth(def.sidebarWidth);
           reloadExpandedDirs();
@@ -1143,6 +1165,415 @@ export default function App() {
         setSavedTreeStateRaw(null);
       });
 
+    // Hydrate persisted tabs, view modes, git selections, target pane, and review comments.
+    if (!windowId) {
+      GetWorkspaceSessionState(initialWorkspaceId)
+        .then(async (saved) => {
+          if (!saved || !saved.hasSavedState || demoPresetRef.current?.active) {
+            return;
+          }
+
+          if (saved.explorerViewMode === "changes") {
+            setExplorerViewMode("changes");
+          }
+          if (saved.gitModeByRoot && Object.keys(saved.gitModeByRoot).length > 0) {
+            const validModes: Record<string, "working" | "staged" | "branch"> = {};
+            for (const [k, v] of Object.entries(saved.gitModeByRoot)) {
+              if (v === "working" || v === "staged" || v === "branch") {
+                validModes[k] = v;
+              }
+            }
+            if (Object.keys(validModes).length > 0) {
+              setGitModeByRoot((prev) => ({ ...validModes, ...prev }));
+            }
+          }
+          if (saved.gitBaseRefByRoot && Object.keys(saved.gitBaseRefByRoot).length > 0) {
+            const validRefs: Record<string, string> = {};
+            for (const [k, v] of Object.entries(saved.gitBaseRefByRoot)) {
+              if (typeof v === "string" && v.trim()) {
+                validRefs[k] = v;
+              }
+            }
+            if (Object.keys(validRefs).length > 0) {
+              setGitBaseRefByRoot((prev) => ({ ...validRefs, ...prev }));
+            }
+          }
+          if (saved.targetBlockMode === "manual" && saved.manualTargetKey) {
+            setTargetBlockMode("manual");
+            setManualBlockKey(saved.manualTargetKey);
+          }
+          if (saved.reviewComments && saved.reviewComments.length > 0) {
+            const restoredComments: ReviewComment[] = saved.reviewComments.map((c) => ({
+              id: c.id,
+              host: c.host || "",
+              path: c.path,
+              rootPath: c.rootPath || "",
+              fileName: c.fileName || c.path.split(/[\\/]/).pop() || c.path,
+              startLine: c.startLine || undefined,
+              endLine: c.endLine || undefined,
+              heading: c.heading || undefined,
+              page: c.page || undefined,
+              diffSide:
+                c.diffSide === "original" || c.diffSide === "modified" ? c.diffSide : undefined,
+              diffBaseLabel: c.diffBaseLabel || undefined,
+              selectedText: c.selectedText || undefined,
+              body: c.body,
+              createdAt: c.createdAt || Date.now(),
+            }));
+            setReviewComments((prev) => (prev.length > 0 ? prev : restoredComments));
+          }
+
+          const savedTabs = saved.tabs ?? [];
+          if (savedTabs.length === 0) return;
+
+          const curOs = osNameRef.current;
+          const restoredEntries = await Promise.all(
+            savedTabs.map(async (pt, idx): Promise<{ tab: TabItem; origIndex: number } | null> => {
+              const scrollX = pt.scrollX || 0;
+              const scrollY = pt.scrollY || 0;
+              const kind = pt.kind || (pt.webUrl ? "web" : pt.path ? "file" : "newtab");
+
+              if (kind === "newtab") {
+                const id = `newtab::${++newTabSeqRef.current}`;
+                return {
+                  origIndex: idx,
+                  tab: {
+                    id,
+                    host: "",
+                    path: "",
+                    rootPath: "",
+                    name: pt.name || "New Tab",
+                    ext: "",
+                    kind: "newtab",
+                    localUrl: "",
+                    encoding: "",
+                    size: 0,
+                    modTime: 0,
+                    isTooLarge: false,
+                    diskContent: "",
+                    content: "",
+                    dirty: false,
+                    preview: false,
+                    viewMode: "preview",
+                    externalChangePending: false,
+                    reloadNonce: 0,
+                    history: [{ kind: "newtab", host: "", path: "", rootPath: "", scrollX: 0, scrollY: 0 }],
+                    historyIndex: 0,
+                    loading: false,
+                  },
+                };
+              }
+
+              if (kind === "web" && pt.webUrl) {
+                const id = `web::${++newTabSeqRef.current}`;
+                let displayName = pt.name || pt.webUrl;
+                if (!pt.name) {
+                  try {
+                    const u = new URL(pt.webUrl);
+                    displayName = u.host || pt.webUrl;
+                  } catch {
+                    displayName = pt.webUrl;
+                  }
+                }
+                return {
+                  origIndex: idx,
+                  tab: {
+                    id,
+                    host: "",
+                    path: "",
+                    rootPath: "",
+                    name: displayName,
+                    ext: "",
+                    kind: "web",
+                    localUrl: "",
+                    webUrl: pt.webUrl,
+                    hash: pt.hash || "",
+                    encoding: "",
+                    size: 0,
+                    modTime: 0,
+                    isTooLarge: false,
+                    diskContent: "",
+                    content: "",
+                    dirty: false,
+                    preview: Boolean(pt.preview),
+                    viewMode: "preview",
+                    externalChangePending: false,
+                    reloadNonce: 0,
+                    history: [
+                      {
+                        kind: "web",
+                        host: "",
+                        path: "",
+                        rootPath: "",
+                        webUrl: pt.webUrl,
+                        hash: pt.hash || "",
+                        scrollX,
+                        scrollY,
+                      },
+                    ],
+                    historyIndex: 0,
+                    scrollRestoreNonce: scrollX > 0 || scrollY > 0 ? 1 : 0,
+                    loading: false,
+                  },
+                };
+              }
+
+              if (!pt.path) return null;
+              const tabId = scopedPathKey(pt.host || "", pt.path, curOs);
+              const fallbackName = pt.name || pt.path.split(/[\\/]/).pop() || pt.path;
+              const dotIdx = fallbackName.lastIndexOf(".");
+              const fallbackExt = dotIdx >= 0 ? fallbackName.slice(dotIdx).toLowerCase() : "";
+
+              // Remote file tab: create placeholder immediately & hydrate once Rex connects.
+              if (pt.host) {
+                pendingRemoteTabsRef.current.set(tabId, pt);
+                const requestedMode = (pt.viewMode as ViewMode) || "preview";
+                return {
+                  origIndex: idx,
+                  tab: {
+                    id: tabId,
+                    host: pt.host,
+                    path: pt.path,
+                    rootPath: pt.rootPath || "",
+                    name: fallbackName,
+                    ext: fallbackExt,
+                    kind: "text",
+                    localUrl: "",
+                    hash: pt.hash || "",
+                    encoding: "UTF-8",
+                    size: 0,
+                    modTime: 0,
+                    isTooLarge: false,
+                    diskContent: "",
+                    content: "",
+                    dirty: false,
+                    preview: Boolean(pt.preview),
+                    viewMode: requestedMode,
+                    externalChangePending: false,
+                    reloadNonce: 0,
+                    history: [
+                      {
+                        kind: "file",
+                        host: pt.host,
+                        path: pt.path,
+                        rootPath: pt.rootPath || "",
+                        hash: pt.hash || "",
+                        scrollX,
+                        scrollY,
+                      },
+                    ],
+                    historyIndex: 0,
+                    scrollRestoreNonce: scrollX > 0 || scrollY > 0 ? 1 : 0,
+                    loading: true,
+                  },
+                };
+              }
+
+              // Local file tab (normal, git diff, or 2-file compare).
+              const wantsDiff = pt.viewMode === "diff" || pt.viewMode === "rich-diff";
+              const effRoot = pt.rootPath || pt.path.replace(/[\\/][^\\/]+$/, "");
+              let fc: Awaited<ReturnType<typeof ReadFile>> = null;
+              try {
+                fc = await ReadFile(pt.path);
+              } catch {
+                fc = null;
+              }
+
+              let restoredDiff: TabDiffState | undefined = undefined;
+              if (wantsDiff) {
+                if (pt.diffMode === "compare" && pt.comparePath) {
+                  try {
+                    const baseFc = await ReadFile(pt.comparePath);
+                    if (baseFc && fc) {
+                      restoredDiff = {
+                        mode: "compare",
+                        baseRef: pt.comparePath,
+                        baseRefResolved: pt.comparePath,
+                        baseLabel:
+                          pt.compareName || pt.comparePath.split(/[\\/]/).pop() || pt.comparePath,
+                        originalContent: baseFc.content ?? "",
+                        modifiedContent: fc.content ?? "",
+                        originalExists: true,
+                        modifiedExists: true,
+                        baseAssetUrl: baseFc.localUrl || "",
+                        workingAssetUrl: fc.localUrl || "",
+                        isBinary: baseFc.kind === "binary" || fc.kind === "binary",
+                        isTooLarge: Boolean(baseFc.isTooLarge || fc.isTooLarge),
+                        readOnlyModified: false,
+                        comparePath: pt.comparePath,
+                        compareName:
+                          pt.compareName || pt.comparePath.split(/[\\/]/).pop() || pt.comparePath,
+                        loading: false,
+                      };
+                    }
+                  } catch {
+                    // Fall back to regular file if compare base is gone.
+                  }
+                } else {
+                  const gitMode =
+                    pt.diffMode === "staged" || pt.diffMode === "branch" ? pt.diffMode : "working";
+                  try {
+                    const diffData = await GetGitFileDiffContent(
+                      effRoot,
+                      pt.path,
+                      gitMode,
+                      pt.diffBaseRef || ""
+                    );
+                    if (diffData) {
+                      restoredDiff = {
+                        mode: (diffData.mode as GitDiffMode) || gitMode,
+                        baseRef: diffData.baseRef || pt.diffBaseRef || "",
+                        baseRefResolved: diffData.baseRefResolved || "",
+                        baseLabel: diffData.baseLabel || diffData.baseRef || "HEAD",
+                        originalContent: diffData.originalContent ?? "",
+                        modifiedContent: diffData.modifiedContent ?? "",
+                        originalExists: Boolean(diffData.originalExists),
+                        modifiedExists: Boolean(diffData.modifiedExists),
+                        baseAssetUrl: diffData.baseAssetUrl || "",
+                        workingAssetUrl: diffData.workingAssetUrl || "",
+                        isBinary: Boolean(diffData.isBinary),
+                        isTooLarge: Boolean(diffData.isTooLarge),
+                        readOnlyModified: Boolean(diffData.readOnlyModified),
+                        oldRelPath: diffData.oldRelPath || undefined,
+                        loading: false,
+                      };
+                      // Deleted git file: synthesize read-only diff tab even when absent from disk.
+                      if (!fc && restoredDiff.originalExists) {
+                        return {
+                          origIndex: idx,
+                          tab: {
+                            id: tabId,
+                            host: "",
+                            path: diffData.filePath || pt.path,
+                            rootPath: diffData.repoRoot || effRoot,
+                            name: diffData.name || fallbackName,
+                            ext: diffData.ext || fallbackExt,
+                            kind: (diffData.kind || "text") as TabItem["kind"],
+                            localUrl: diffData.workingAssetUrl || "",
+                            encoding: diffData.isBinary ? "Binary" : "UTF-8",
+                            size: 0,
+                            modTime: 0,
+                            isTooLarge: Boolean(diffData.isTooLarge),
+                            diskContent: "",
+                            content: "",
+                            dirty: false,
+                            preview: Boolean(pt.preview),
+                            viewMode: (pt.viewMode as ViewMode) || "diff",
+                            diff: restoredDiff,
+                            externalChangePending: false,
+                            reloadNonce: 0,
+                            history: [
+                              {
+                                kind: "file",
+                                host: "",
+                                path: diffData.filePath || pt.path,
+                                rootPath: diffData.repoRoot || effRoot,
+                                scrollX,
+                                scrollY,
+                              },
+                            ],
+                            historyIndex: 0,
+                            scrollRestoreNonce: scrollX > 0 || scrollY > 0 ? 1 : 0,
+                            loading: false,
+                          },
+                        };
+                      }
+                    }
+                  } catch {
+                    // Fall back to regular file view if git diff fails.
+                  }
+                }
+              }
+
+              // Skip deleted non-diff local files cleanly instead of showing broken tabs.
+              if (!fc) return null;
+
+              const defaultMode: ViewMode =
+                fc.kind === "markdown"
+                  ? ((settingsRef.current.defaultMarkdownView as ViewMode) || "preview")
+                  : fc.kind === "html" || fc.kind === "svg"
+                    ? ((settingsRef.current.defaultHtmlView as ViewMode) || "preview")
+                    : defaultViewModeForKind(fc.kind);
+              let resolvedMode: ViewMode = (pt.viewMode as ViewMode) || defaultMode;
+              if ((resolvedMode === "diff" || resolvedMode === "rich-diff") && !restoredDiff) {
+                resolvedMode = defaultMode;
+              }
+
+              return {
+                origIndex: idx,
+                tab: {
+                  id: tabId,
+                  host: "",
+                  path: fc.path,
+                  rootPath: effRoot,
+                  name: fc.name,
+                  ext: fc.ext,
+                  kind: fc.kind,
+                  localUrl: fc.localUrl,
+                  hash: pt.hash || "",
+                  encoding: fc.encoding,
+                  size: fc.size,
+                  modTime: fc.modTime,
+                  isTooLarge: fc.isTooLarge,
+                  diskContent: fc.content,
+                  content: fc.content,
+                  dirty: false,
+                  preview: Boolean(pt.preview),
+                  viewMode: resolvedMode,
+                  diff: restoredDiff,
+                  externalChangePending: false,
+                  reloadNonce: 0,
+                  history: [
+                    {
+                      kind: "file",
+                      host: "",
+                      path: fc.path,
+                      rootPath: effRoot,
+                      hash: pt.hash || "",
+                      scrollX,
+                      scrollY,
+                    },
+                  ],
+                  historyIndex: 0,
+                  scrollRestoreNonce: scrollX > 0 || scrollY > 0 ? 1 : 0,
+                  loading: false,
+                },
+              };
+            })
+          );
+
+          const validRestored = restoredEntries.filter(
+            (e): e is { tab: TabItem; origIndex: number } => e !== null
+          );
+          if (validRestored.length === 0) return;
+
+          // Pick restored active tab (matching saved.activeTabIndex if it survived, else nearest).
+          let desiredActiveId: string | null = null;
+          if (saved.activeTabIndex >= 0) {
+            const exact = validRestored.find((e) => e.origIndex === saved.activeTabIndex);
+            desiredActiveId =
+              exact?.tab.id ??
+              validRestored[Math.min(saved.activeTabIndex, validRestored.length - 1)].tab.id;
+          } else {
+            desiredActiveId = validRestored[validRestored.length - 1].tab.id;
+          }
+
+          setTabs((prev) => {
+            const existingIds = new Set(prev.map((t) => t.id));
+            const toPrepend = validRestored
+              .map((e) => e.tab)
+              .filter((t) => !existingIds.has(t.id));
+            return [...toPrepend, ...prev];
+          });
+          // Only select restored active tab if a startup deep link / CLI file didn't already open on top.
+          setActiveTabId((cur) => cur ?? desiredActiveId);
+        })
+        .catch(() => {})
+        .finally(() => {
+          sessionStateHydratedRef.current = true;
+        });
+    }
+
     GetLatestUpdateInfo()
       .then((info) => {
         if (info) setUpdateInfo(info);
@@ -1165,6 +1596,7 @@ export default function App() {
       const next = ev.data as AppSettings;
       if (next) {
         setSettings(next);
+        setShowIgnored(next.showHiddenByDefault);
       }
     });
 
@@ -1285,6 +1717,193 @@ export default function App() {
     },
     [windowId, effectiveWorkspaceId]
   );
+
+  // Build and persist workspace session state (open tabs, active tab, view modes, git prefs, target pane, review comments).
+  const buildWorkspaceSessionStateSnapshot = useCallback((): WorkspaceSessionState => {
+    const curTabs = tabsRef.current;
+    const persistedTabs: PersistedTab[] = curTabs.map((t) => {
+      const curHist = t.history[t.historyIndex];
+      const kind = t.kind === "newtab" ? "newtab" : t.kind === "web" ? "web" : "file";
+      return {
+        kind,
+        host: t.host || "",
+        path: t.path || "",
+        rootPath: t.rootPath || "",
+        name: t.name || "",
+        webUrl: t.webUrl || "",
+        hash: t.hash || "",
+        preview: Boolean(t.preview),
+        viewMode: t.viewMode || "",
+        diffMode: t.diff?.mode || "",
+        diffBaseRef: t.diff?.baseRef || "",
+        comparePath: t.diff?.comparePath || "",
+        compareName: t.diff?.compareName || "",
+        scrollX: Math.max(0, Math.round(curHist?.scrollX ?? 0)),
+        scrollY: Math.max(0, Math.round(curHist?.scrollY ?? 0)),
+      };
+    });
+    const activeIdx = activeTabIdRef.current
+      ? curTabs.findIndex((t) => t.id === activeTabIdRef.current)
+      : -1;
+    const persistedComments: PersistedReviewComment[] = reviewCommentsRef.current.map((c) => ({
+      id: c.id,
+      host: c.host || "",
+      path: c.path,
+      rootPath: c.rootPath || "",
+      fileName: c.fileName || "",
+      startLine: c.startLine ?? 0,
+      endLine: c.endLine ?? 0,
+      heading: c.heading || "",
+      page: c.page ?? 0,
+      diffSide: c.diffSide || "",
+      diffBaseLabel: c.diffBaseLabel || "",
+      selectedText: c.selectedText || "",
+      body: c.body,
+      createdAt: c.createdAt,
+    }));
+    return {
+      hasSavedState: true,
+      tabs: persistedTabs,
+      activeTabIndex: activeIdx,
+      explorerViewMode: explorerViewModeRef.current,
+      gitModeByRoot: { ...gitModeByRootRef.current },
+      gitBaseRefByRoot: { ...gitBaseRefByRootRef.current },
+      targetBlockMode: targetBlockModeRef.current,
+      manualTargetKey:
+        targetBlockModeRef.current === "manual" ? manualBlockKeyRef.current : "",
+      reviewComments: persistedComments,
+    };
+  }, []);
+
+  const flushWorkspaceSessionState = useCallback(() => {
+    if (windowId || demoPresetRef.current?.active || !sessionStateHydratedRef.current) {
+      return;
+    }
+    if (sessionSaveTimerRef.current !== null) {
+      window.clearTimeout(sessionSaveTimerRef.current);
+      sessionSaveTimerRef.current = null;
+    }
+    void SaveWorkspaceSessionState(
+      effectiveWorkspaceId,
+      buildWorkspaceSessionStateSnapshot()
+    ).catch(() => {});
+  }, [windowId, effectiveWorkspaceId, buildWorkspaceSessionStateSnapshot]);
+
+  // Debounced auto-save whenever tabs or workspace view state change.
+  useEffect(() => {
+    if (windowId || demoPreset?.active || !sessionStateHydratedRef.current) return;
+    if (sessionSaveTimerRef.current !== null) {
+      window.clearTimeout(sessionSaveTimerRef.current);
+    }
+    sessionSaveTimerRef.current = window.setTimeout(() => {
+      sessionSaveTimerRef.current = null;
+      void SaveWorkspaceSessionState(
+        effectiveWorkspaceId,
+        buildWorkspaceSessionStateSnapshot()
+      ).catch(() => {});
+    }, 250);
+    return () => {
+      if (sessionSaveTimerRef.current !== null) {
+        window.clearTimeout(sessionSaveTimerRef.current);
+        sessionSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    windowId,
+    demoPreset?.active,
+    effectiveWorkspaceId,
+    tabs,
+    activeTabId,
+    explorerViewMode,
+    gitModeByRoot,
+    gitBaseRefByRoot,
+    targetBlockMode,
+    manualBlockKey,
+    reviewComments,
+    buildWorkspaceSessionStateSnapshot,
+  ]);
+
+  // Flush immediately when a window closes or Loupe quits so no tab or scroll change is lost.
+  useEffect(() => {
+    if (windowId) return;
+    const onUnload = () => flushWorkspaceSessionState();
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pagehide", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pagehide", onUnload);
+    };
+  }, [windowId, flushWorkspaceSessionState]);
+
+  // Hydrate any restored remote file tabs once their Rex host connects.
+  useEffect(() => {
+    if (windowId || pendingRemoteTabsRef.current.size === 0) return;
+    const connectedHosts = new Set(
+      (rexState.sessions ?? []).map((s) => s.host || "").filter(Boolean)
+    );
+    if (connectedHosts.size === 0) return;
+
+    const toHydrate: Array<[string, PersistedTab]> = [];
+    for (const [tabId, pt] of pendingRemoteTabsRef.current.entries()) {
+      if (pt.host && connectedHosts.has(pt.host)) {
+        toHydrate.push([tabId, pt]);
+      }
+    }
+    if (toHydrate.length === 0) return;
+
+    for (const [tabId, pt] of toHydrate) {
+      pendingRemoteTabsRef.current.delete(tabId);
+      void ReadFileRemote(pt.host || "", pt.path || "")
+        .then((fc) => {
+          if (!fc) return;
+          const defaultMode: ViewMode =
+            fc.kind === "markdown"
+              ? ((settingsRef.current.defaultMarkdownView as ViewMode) || "preview")
+              : fc.kind === "html" || fc.kind === "svg"
+                ? ((settingsRef.current.defaultHtmlView as ViewMode) || "preview")
+                : defaultViewModeForKind(fc.kind);
+          const resolvedMode =
+            pt.viewMode === "preview" || pt.viewMode === "split" || pt.viewMode === "source"
+              ? (pt.viewMode as ViewMode)
+              : defaultMode;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    name: fc.name,
+                    ext: fc.ext,
+                    kind: fc.kind,
+                    localUrl: fc.localUrl,
+                    encoding: fc.encoding,
+                    size: fc.size,
+                    modTime: fc.modTime,
+                    isTooLarge: fc.isTooLarge,
+                    diskContent: fc.content,
+                    content: fc.content,
+                    viewMode: resolvedMode,
+                    loading: false,
+                    error: undefined,
+                  }
+                : t
+            )
+          );
+        })
+        .catch((err) => {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    loading: false,
+                    error: err instanceof Error ? err.message : String(err),
+                  }
+                : t
+            )
+          );
+        });
+    }
+  }, [windowId, rexState.sessions]);
 
   const schedulePersistTreeState = useCallback(
     (nextExpanded: Record<string, boolean>, nextCollapsed: Record<string, boolean>) => {
@@ -3788,6 +4407,7 @@ export default function App() {
           setSettingsOpen(true);
           break;
         case "app.quit":
+          flushWorkspaceSessionState();
           void QuitApp().catch(() => Application.Quit());
           break;
         case "window.switcher":
@@ -3807,6 +4427,7 @@ export default function App() {
           openWorkspaceSettings(currentWorkspace?.id ?? MAIN_WORKSPACE_ID);
           break;
         case "window.close":
+          flushWorkspaceSessionState();
           void Window.Close();
           break;
         case "edit.undo":
@@ -3841,7 +4462,7 @@ export default function App() {
           });
           break;
         case "view.toggle-hidden":
-          setShowIgnored((v) => !v);
+          updateSettings({ showHiddenByDefault: !settingsRef.current.showHiddenByDefault });
           break;
         case "view.toggle-preview":
           cycleActiveViewMode();
@@ -4302,7 +4923,6 @@ export default function App() {
       rexFound={rexState.rexFound}
       sessions={rexState.sessions ?? []}
       manualRoots={manualRoots}
-      showIgnored={showIgnored}
       activeTabId={activeTabId}
       dirCache={dirCache}
       expandedDirs={expandedDirs}
@@ -4377,7 +4997,6 @@ export default function App() {
         });
       }}
       onHideRemoteHost={(host) => handleToggleRemoteHost(host, false)}
-      onToggleIgnored={() => setShowIgnored((v) => !v)}
       onRefreshRex={() => void handleRefreshRex()}
       onCollapseAllDirs={handleCollapseAllDirs}
       onAddManualFolder={() => void handleAddManualFolder()}
