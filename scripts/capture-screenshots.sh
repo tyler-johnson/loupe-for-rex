@@ -297,6 +297,32 @@ exit(1)
 SWIFT
 }
 
+# Crops a PNG in place to the pixel rect (x, y, w, h). Not sips: it treats `--cropOffset 0 0`
+# as no offset and silently crops from the center instead of the top-left corner.
+crop_png() {
+    swift - "$@" <<'SWIFT'
+import Foundation
+import ImageIO
+
+let args = CommandLine.arguments
+guard args.count == 6,
+      let x = Int(args[2]), let y = Int(args[3]), let w = Int(args[4]), let h = Int(args[5]) else {
+    exit(1)
+}
+let url = URL(fileURLWithPath: args[1]) as CFURL
+guard let source = CGImageSourceCreateWithURL(url, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+      let cropped = image.cropping(to: CGRect(x: x, y: y, width: w, height: h)),
+      let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
+    exit(1)
+}
+// Keep the capture's metadata (e.g. its 144 DPI Retina density).
+let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+CGImageDestinationAddImage(dest, cropped, properties)
+exit(CGImageDestinationFinalize(dest) ? 0 : 1)
+SWIFT
+}
+
 echo ""
 echo "Loupe for Rex - macOS Screenshot Capture (${#SELECTED_SHOTS[@]} shot(s))"
 echo "  Binary : $APP_BIN"
@@ -379,7 +405,10 @@ EOF
         crop_w="$(awk -v w="$px_w" -v f="$cw" -v x="$crop_x" 'BEGIN { v = int(w * f + 0.5); if (x + v > w) v = w - x; print v }')"
         crop_h="$(awk -v h="$px_h" -v f="$ch" -v y="$crop_y" 'BEGIN { v = int(h * f + 0.5); if (y + v > h) v = h - y; print v }')"
         if [[ "$crop_w" -gt 0 && "$crop_h" -gt 0 ]]; then
-            sips --cropOffset "$crop_y" "$crop_x" -c "$crop_h" "$crop_w" "$out_file" >/dev/null 2>&1
+            if ! crop_png "$out_file" "$crop_x" "$crop_y" "$crop_w" "$crop_h"; then
+                echo "Error: Failed to crop $filename to ${crop_w}x${crop_h}+${crop_x}+${crop_y}." >&2
+                exit 1
+            fi
             px_w="$(sips -g pixelWidth "$out_file" 2>/dev/null | awk '/pixelWidth:/{print $2}')"
             px_h="$(sips -g pixelHeight "$out_file" 2>/dev/null | awk '/pixelHeight:/{print $2}')"
         fi
