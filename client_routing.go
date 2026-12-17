@@ -185,7 +185,7 @@ func resolveRemoteRexRouteClient(req OpenTargetRequest, clients []rexClientEntry
 // the network), stripping `client`/`device` and adding `routed=1` to prevent loops.
 func buildWebRedirectURLFromLoupeURL(rawURL string) (string, bool) {
 	req, err := ParseLoupeURL(rawURL)
-	if err != nil || strings.TrimSpace(req.Path) == "" {
+	if err != nil || (strings.TrimSpace(req.Path) == "" && req.Action != "changes") {
 		return "", false
 	}
 
@@ -201,10 +201,15 @@ func buildWebRedirectURLFromLoupeURL(rawURL string) (string, bool) {
 			outQ.Set(k, v)
 		}
 	}
+	if req.Action == "changes" {
+		outQ.Set("action", "changes")
+	}
 	copyKey("block")
 	copyKey("session")
 	copyKey("host")
-	outQ.Set("path", req.Path)
+	if req.Path != "" {
+		outQ.Set("path", req.Path)
+	}
 	if req.Line > 0 {
 		outQ.Set("line", inQ.Get("line"))
 		if outQ.Get("line") == "" {

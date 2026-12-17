@@ -17,22 +17,24 @@ import {
   Info,
   Lightbulb,
   Link2,
-  Send,
+  MessageSquarePlus,
   ShieldAlert,
   TextSelect,
 } from "lucide-react";
 import type { AppSettings } from "../../../bindings/loupe-for-rex/models";
-import type { ViewMode } from "../../types";
+import type { SelectionAnchor, ViewMode } from "../../types";
 import { isMacOS } from "../../lib/platform";
 import { writeClipboardText } from "../../lib/clipboard";
+import { mapMarkdownSelectionToLines } from "../../lib/reviewFormat";
 import {
   markPreviewActive,
   registerPreviewContainer,
   selectAllInContainer,
   unregisterPreviewContainer,
 } from "../../lib/editActions";
-import { AgentIcon } from "../AgentIcon";
 import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
+import { buildSendToRexPopupEntry } from "../SendToRexMenu";
+import { SelectionPill } from "../SelectionPill";
 import { CodeEditor, type EditorFileContextProps } from "./CodeEditor";
 
 interface MarkdownViewerProps extends EditorFileContextProps {
@@ -359,6 +361,9 @@ function CalloutBlockquote({ children }: { children?: React.ReactNode }) {
 export function MarkdownViewer({
   content,
   fileName,
+  host = "",
+  filePath = "",
+  rootPath = "",
   localUrl,
   viewMode,
   settings,
@@ -371,10 +376,14 @@ export function MarkdownViewer({
   osName = "",
   hasTargetRexBlock = false,
   targetRexBlock = null,
+  availableBlocks = [],
+  reviewComments = [],
   onToggleWordWrap,
   onCopyRelativePath,
   onCopyAbsolutePath,
   onSendToRex,
+  onSendSelectionToRex,
+  onAddReviewComment,
   onChange,
   onSave,
   onChangeViewMode,
@@ -387,6 +396,7 @@ export function MarkdownViewer({
   const initialScrollTopRef = useRef(initialScrollTop);
   initialScrollTopRef.current = initialScrollTop;
   const [ctxMenu, setCtxMenu] = useState<MarkdownContextMenuState | null>(null);
+  const [pill, setPill] = useState<{ x: number; y: number; anchor: SelectionAnchor } | null>(null);
 
   useLayoutEffect(() => {
     const el = previewScrollRef.current;
@@ -565,8 +575,34 @@ export function MarkdownViewer({
       );
     }
 
-    if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex) {
+    if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex || onSendSelectionToRex || onAddReviewComment) {
       items.push({ type: "separator" });
+      const hasSel = ctxMenu.selectedText.trim().length > 0;
+      const selectionAnchor: SelectionAnchor | null =
+        hasSel && filePath
+          ? (() => {
+              const loc = mapMarkdownSelectionToLines(content, ctxMenu.selectedText);
+              return {
+                host,
+                path: filePath,
+                rootPath,
+                fileName,
+                selectedText: ctxMenu.selectedText,
+                startLine: loc.startLine,
+                endLine: loc.endLine,
+                heading: loc.heading,
+              };
+            })()
+          : null;
+
+      if (onAddReviewComment && selectionAnchor) {
+        items.push({
+          type: "item",
+          label: "Add Review Comment on Selection",
+          icon: <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => onAddReviewComment(selectionAnchor),
+        });
+      }
       if (onCopyRelativePath) {
         items.push({
           type: "item",
@@ -583,55 +619,25 @@ export function MarkdownViewer({
           onSelect: onCopyAbsolutePath,
         });
       }
-      if (onSendToRex) {
-        const targetTitle = targetRexBlock
-          ? targetRexBlock.title || targetRexBlock.blockLabel
-          : "";
-        const targetSession = targetRexBlock
-          ? targetRexBlock.host
-            ? `${targetRexBlock.host} / ${targetRexBlock.sessionLabel}`
-            : targetRexBlock.sessionLabel
-          : "";
-        const sendSubmenu: PopupMenuEntry[] = [
-          ...(targetRexBlock
-            ? [
-                {
-                  type: "header" as const,
-                  label: targetTitle,
-                  sublabel: targetSession,
-                  title: `${targetTitle} · ${targetSession}`,
-                  icon: <AgentIcon app={targetRexBlock.app} className="w-3.5 h-3.5 shrink-0" />,
-                },
-                { type: "separator" as const },
-              ]
-            : []),
-          {
-            type: "item",
-            label: "@relative/path",
-            monoLabel: true,
-            accentLabel: true,
-            onSelect: () => onSendToRex("at"),
-          },
-          {
-            type: "item",
-            label: "relative/path",
-            monoLabel: true,
-            onSelect: () => onSendToRex("relative"),
-          },
-          {
-            type: "item",
-            label: "absolute/path",
-            monoLabel: true,
-            onSelect: () => onSendToRex("absolute"),
-          },
-        ];
-        items.push({
-          type: "item",
-          label: "Send to Rex",
-          icon: <Send className="w-3.5 h-3.5 text-[var(--accent)]" />,
-          disabled: !hasTargetRexBlock,
-          submenu: sendSubmenu,
-        });
+      if (selectionAnchor && onSendSelectionToRex) {
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            label: "Send Selection to Rex",
+            onSelectBlock: (block) => onSendSelectionToRex(selectionAnchor, block),
+          })
+        );
+      } else if (onSendToRex) {
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            onSelectBlock: onSendToRex,
+          })
+        );
       }
     }
 
@@ -640,19 +646,64 @@ export function MarkdownViewer({
     ctxMenu,
     mac,
     viewMode,
+    content,
+    host,
+    filePath,
+    rootPath,
+    fileName,
     hasTargetRexBlock,
     targetRexBlock,
+    availableBlocks,
     onChangeViewMode,
     onCopyRelativePath,
     onCopyAbsolutePath,
     onSendToRex,
+    onSendSelectionToRex,
+    onAddReviewComment,
     onNotify,
   ]);
+
+  const handlePreviewMouseUp = () => {
+    window.requestAnimationFrame(() => {
+      if (!filePath || !onSendSelectionToRex) return;
+      const sel = window.getSelection();
+      const text = sel?.toString() ?? "";
+      if (!sel || sel.isCollapsed || !text.trim() || !previewArticleRef.current) {
+        setPill(null);
+        return;
+      }
+      if (!previewArticleRef.current.contains(sel.anchorNode)) {
+        setPill(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setPill(null);
+        return;
+      }
+      const loc = mapMarkdownSelectionToLines(content, text);
+      setPill({
+        x: rect.left + rect.width / 2,
+        y: rect.top,
+        anchor: {
+          host,
+          path: filePath,
+          rootPath,
+          fileName,
+          selectedText: text,
+          startLine: loc.startLine,
+          endLine: loc.endLine,
+          heading: loc.heading,
+        },
+      });
+    });
+  };
 
   const handlePreviewContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     markPreviewActive();
+    setPill(null);
 
     const target = e.target instanceof Element ? e.target : null;
     const linkEl = target?.closest("a[href]") as HTMLAnchorElement | null;
@@ -669,8 +720,13 @@ export function MarkdownViewer({
   const previewPane = (
     <div
       ref={previewScrollRef}
-      onMouseDown={() => markPreviewActive()}
+      onMouseDown={() => {
+        markPreviewActive();
+        setPill(null);
+      }}
+      onMouseUp={handlePreviewMouseUp}
       onScroll={(e) => {
+        setPill(null);
         onScrollChange?.(Math.max(0, Math.round(e.currentTarget.scrollTop)));
       }}
       onContextMenu={handlePreviewContextMenu}
@@ -689,11 +745,24 @@ export function MarkdownViewer({
           {content}
         </ReactMarkdown>
       </article>
+      {pill && onSendSelectionToRex && onAddReviewComment && (
+        <SelectionPill
+          x={pill.x}
+          y={pill.y}
+          anchor={pill.anchor}
+          availableBlocks={availableBlocks}
+          targetRexBlock={targetRexBlock}
+          hasTargetRexBlock={hasTargetRexBlock}
+          onSendSelection={onSendSelectionToRex}
+          onAddComment={onAddReviewComment}
+          onDismiss={() => setPill(null)}
+        />
+      )}
       {ctxMenu && (
         <MenuPopup
           x={ctxMenu.x}
           y={ctxMenu.y}
-          width={248}
+          width={256}
           entries={menuEntries}
           onClose={() => setCtxMenu(null)}
         />
@@ -706,6 +775,9 @@ export function MarkdownViewer({
       <CodeEditor
         value={content}
         fileName={fileName}
+        host={host}
+        filePath={filePath}
+        rootPath={rootPath}
         settings={settings}
         isLightTheme={isLightTheme}
         jumpToLine={jumpToLine}
@@ -713,10 +785,14 @@ export function MarkdownViewer({
         osName={osName}
         hasTargetRexBlock={hasTargetRexBlock}
         targetRexBlock={targetRexBlock}
+        availableBlocks={availableBlocks}
+        reviewComments={reviewComments}
         onToggleWordWrap={onToggleWordWrap}
         onCopyRelativePath={onCopyRelativePath}
         onCopyAbsolutePath={onCopyAbsolutePath}
         onSendToRex={onSendToRex}
+        onSendSelectionToRex={onSendSelectionToRex}
+        onAddReviewComment={onAddReviewComment}
         onChange={onChange}
         onSave={onSave}
       />
@@ -730,16 +806,24 @@ export function MarkdownViewer({
           <CodeEditor
             value={content}
             fileName={fileName}
+            host={host}
+            filePath={filePath}
+            rootPath={rootPath}
             settings={settings}
             isLightTheme={isLightTheme}
             jumpToLine={jumpToLine}
             jumpToLineNonce={jumpToLineNonce}
             osName={osName}
             hasTargetRexBlock={hasTargetRexBlock}
+            targetRexBlock={targetRexBlock}
+            availableBlocks={availableBlocks}
+            reviewComments={reviewComments}
             onToggleWordWrap={onToggleWordWrap}
             onCopyRelativePath={onCopyRelativePath}
             onCopyAbsolutePath={onCopyAbsolutePath}
             onSendToRex={onSendToRex}
+            onSendSelectionToRex={onSendSelectionToRex}
+            onAddReviewComment={onAddReviewComment}
             onChange={onChange}
             onSave={onSave}
           />

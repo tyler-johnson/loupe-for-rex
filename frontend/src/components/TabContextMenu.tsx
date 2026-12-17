@@ -1,23 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AppWindow,
-  Check,
   ChevronRight,
   Copy,
   Download,
   ExternalLink,
+  FileDiff,
   FolderOpen,
+  GitCompareArrows,
   Pin,
   RotateCw,
-  Send,
   X,
 } from "lucide-react";
-import type { RexSession } from "../../bindings/loupe-for-rex/models";
-import type { TabContextMenuState, TargetRexBlock } from "../types";
+import type { CompareAnchor, TabContextMenuState, TargetRexBlock } from "../types";
 import { modKeyLabel } from "../lib/platform";
 import { DISMISS_MENUS_EVENT } from "../lib/editActions";
-import { AgentIcon } from "./AgentIcon";
 import { computeCornerMenuPosition } from "./MenuPopup";
+import { SendToRexSubmenu } from "./SendToRexMenu";
 
 interface TabContextMenuProps {
   menu: TabContextMenuState | null;
@@ -26,10 +25,13 @@ interface TabContextMenuProps {
   hasTargetRexBlock: boolean;
   targetRexBlock?: TargetRexBlock | null;
   availableBlocks?: TargetRexBlock[];
-  sessions?: RexSession[];
+  compareAnchor?: CompareAnchor | null;
   onClose: () => void;
   onKeepOpen: (tabId: string) => void;
   onMoveToNewWindow: (tabId: string) => void;
+  onToggleDiffMode?: (tabId: string) => void;
+  onSelectForCompare?: (anchor: CompareAnchor) => void;
+  onCompareWith?: (base: CompareAnchor, target: CompareAnchor) => void;
   onCloseTab: (tabId: string) => void;
   onCloseOthers: (tabId: string) => void;
   onCloseToRight: (tabId: string) => void;
@@ -50,10 +52,13 @@ export function TabContextMenu({
   hasTargetRexBlock,
   targetRexBlock = null,
   availableBlocks = [],
-  sessions = [],
+  compareAnchor = null,
   onClose,
   onKeepOpen,
   onMoveToNewWindow,
+  onToggleDiffMode,
+  onSelectForCompare,
+  onCompareWith,
   onCloseTab,
   onCloseOthers,
   onCloseToRight,
@@ -157,33 +162,7 @@ export function TabContextMenu({
   const mod = modKeyLabel(osName);
 
   const menuWidth = 248;
-  const subMenuLeft = pos.left + menuWidth + 236 > window.innerWidth;
-  const sendSessionOptions = sessions.flatMap((s) => {
-    const sessHost = s.host || "";
-    const sessionBlocks = availableBlocks.filter(
-      (b) => b.host === sessHost && b.sessionId === s.sessionId
-    );
-    if (sessionBlocks.length === 0) return [];
-    const isSelected = Boolean(
-      targetRexBlock &&
-        targetRexBlock.host === sessHost &&
-        targetRexBlock.sessionId === s.sessionId
-    );
-    const chosenBlock =
-      isSelected && targetRexBlock
-        ? targetRexBlock
-        : (sessionBlocks.find((b) => b.focused) ?? sessionBlocks[0]);
-    return [
-      {
-        key: `${sessHost}::${s.sessionId}`,
-        host: sessHost,
-        sessionLabel: s.label || s.sessionId.slice(0, 12),
-        block: chosenBlock,
-        isSelected,
-      },
-    ];
-  });
-  const canSendToRex = hasTargetRexBlock && sendSessionOptions.length > 0;
+  const subMenuLeft = pos.left + menuWidth + 252 > window.innerWidth;
   const rexSubOpen = activeSubmenu === "send";
   const copySubOpen = activeSubmenu === "copy";
 
@@ -304,6 +283,67 @@ export function TabContextMenu({
 
         {hasFilePath && (
           <>
+            {!isRemote && onToggleDiffMode && (
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  onToggleDiffMode(tab.id);
+                  onClose();
+                }}
+              >
+                <span className="flex items-center gap-2.5">
+                  <FileDiff className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                  <span>
+                    {tab.viewMode === "diff" || tab.viewMode === "rich-diff"
+                      ? "Exit Diff View"
+                      : "Open Git Diff"}
+                  </span>
+                </span>
+              </button>
+            )}
+            {onSelectForCompare && (
+              <button
+                type="button"
+                className={itemCls}
+                onClick={() => {
+                  onSelectForCompare({
+                    host: tab.host,
+                    path: tab.path,
+                    rootPath: tab.rootPath,
+                    name: tab.name,
+                  });
+                  onClose();
+                }}
+              >
+                <span className="flex items-center gap-2.5">
+                  <GitCompareArrows className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                  <span>Select for Compare</span>
+                </span>
+              </button>
+            )}
+            {compareAnchor &&
+              onCompareWith &&
+              (compareAnchor.path !== tab.path || compareAnchor.host !== tab.host) && (
+                <button
+                  type="button"
+                  className={itemCls}
+                  onClick={() => {
+                    onCompareWith(compareAnchor, {
+                      host: tab.host,
+                      path: tab.path,
+                      rootPath: tab.rootPath,
+                      name: tab.name,
+                    });
+                    onClose();
+                  }}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <GitCompareArrows className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                    <span className="truncate">Compare with {compareAnchor.name}</span>
+                  </span>
+                </button>
+              )}
             <button
               type="button"
               className={itemCls}
@@ -322,81 +362,26 @@ export function TabContextMenu({
           </>
         )}
 
-        {/* Send to Rex submenu (lists open sessions, highlights bottom-right target) */}
+        {/* Send to Rex (lists open panes, highlights bottom-right target) */}
         {hasFilePath && (
           <>
-            <div
-          className="relative"
-          onMouseEnter={() => canSendToRex && openSubmenu("send")}
-          onMouseLeave={scheduleCloseSubmenu}
-        >
-          <button
-            type="button"
-            disabled={!canSendToRex}
-            onClick={() => canSendToRex && (rexSubOpen ? setActiveSubmenu(null) : openSubmenu("send"))}
-            className={
-              canSendToRex
-                ? `${itemCls}${rexSubOpen ? " bg-[var(--bg-hover)]" : ""}`
-                : disabledCls
-            }
-          >
-            <span className="flex items-center gap-2.5">
-              <Send className="w-4 h-4 text-[var(--accent)] shrink-0" />
-              <span>Send to Rex</span>
-            </span>
-            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          </button>
-
-          {rexSubOpen && canSendToRex && (
-            <div
-              onMouseEnter={() => openSubmenu("send")}
-              onMouseLeave={scheduleCloseSubmenu}
-              className={`absolute -top-1.5 z-50 ${
-                subMenuLeft ? "right-full pr-1.5" : "left-full pl-1.5"
-              }`}
-            >
-              <div className="w-[232px] max-h-[280px] overflow-y-auto rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
-                {sendSessionOptions.map((opt) => {
-                  const paneTitle = opt.block.title || opt.block.blockLabel;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      title={`${opt.sessionLabel} · ${paneTitle}${opt.host ? ` [${opt.host}]` : ""}`}
-                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 text-left rounded transition-colors cursor-pointer ${
-                        opt.isSelected
-                          ? "bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium"
-                          : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      }`}
-                      onClick={() => {
-                        onSendToRex(tab.host, tab.path, tab.rootPath, opt.block);
-                        onClose();
-                      }}
-                    >
-                      <AgentIcon app={opt.block.app} className="w-3.5 h-3.5 shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] truncate leading-tight flex items-center gap-1.5">
-                          <span className="truncate">{opt.sessionLabel}</span>
-                          {opt.host && (
-                            <span className="text-[10px] font-mono px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] shrink-0">
-                              {opt.host}
-                            </span>
-                          )}
-                        </div>
-                        {paneTitle && paneTitle !== opt.sessionLabel && (
-                          <div className="text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5 font-normal">
-                            {paneTitle}
-                          </div>
-                        )}
-                      </div>
-                      {opt.isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
+            <SendToRexSubmenu
+              availableBlocks={availableBlocks}
+              targetRexBlock={targetRexBlock}
+              hasTargetRexBlock={hasTargetRexBlock}
+              isOpen={rexSubOpen}
+              subMenuLeft={subMenuLeft}
+              itemClassName={itemCls}
+              activeItemClassName={`${itemCls} bg-[var(--bg-hover)]`}
+              disabledClassName={disabledCls}
+              onOpenSubmenu={() => openSubmenu("send")}
+              onScheduleClose={scheduleCloseSubmenu}
+              onToggleSubmenu={() => (rexSubOpen ? setActiveSubmenu(null) : openSubmenu("send"))}
+              onSelectBlock={(block) => {
+                onSendToRex(tab.host, tab.path, tab.rootPath, block);
+                onClose();
+              }}
+            />
 
         {/* Copy Path submenu */}
         <div

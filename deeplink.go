@@ -19,10 +19,12 @@ import (
 // OpenTargetRequest represents a file (local or remote) requested via deep link,
 // CLI arguments, OS file/URL launch, or Rex terminal url_clicked events.
 type OpenTargetRequest struct {
+	Action         string `json:"action,omitempty"` // "" | "open" | "changes"
 	Host           string `json:"host"`
 	Path           string `json:"path"`
 	RootPath       string `json:"rootPath"`
-	Mode           string `json:"mode"` // "preview" | "split" | "source" | ""
+	Mode           string `json:"mode"`           // "preview" | "split" | "source" | "diff" | "rich-diff" | ""
+	Base           string `json:"base,omitempty"` // "head" | "staged" | "branch" | <git-ref>
 	Line           int    `json:"line"`
 	BlockID        string `json:"blockId"`
 	SessionID      string `json:"sessionId"`
@@ -33,7 +35,7 @@ type OpenTargetRequest struct {
 
 func normalizeOpenMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "preview", "split", "source":
+	case "preview", "split", "source", "diff", "rich-diff":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return ""
@@ -200,7 +202,7 @@ func ParseLoupeURL(rawURL string) (OpenTargetRequest, error) {
 	}
 
 	action := strings.ToLower(strings.TrimSpace(u.Host))
-	if action != "" && action != "open" && action != "file" {
+	if action != "" && action != "open" && action != "file" && action != "changes" {
 		return OpenTargetRequest{}, fmt.Errorf("unsupported loupe action %q", u.Host)
 	}
 
@@ -216,12 +218,12 @@ func ParseLoupeURL(rawURL string) (OpenTargetRequest, error) {
 			rawPath = urlPath
 		}
 	}
-	if rawPath == "" {
+	if action != "changes" && rawPath == "" {
 		return OpenTargetRequest{}, errors.New("missing path in loupe URL")
 	}
 
 	line := parsePositiveLine(q.Get("line"))
-	if line == 0 {
+	if line == 0 && rawPath != "" {
 		var splitLine int
 		rawPath, splitLine = splitPathAndLine(rawPath, nil)
 		line = splitLine
@@ -234,10 +236,23 @@ func ParseLoupeURL(rawURL string) (OpenTargetRequest, error) {
 	routedRaw := strings.ToLower(strings.TrimSpace(q.Get("routed")))
 	routed := routedRaw == "1" || routedRaw == "true"
 
+	base := strings.TrimSpace(q.Get("base"))
+	mode := normalizeOpenMode(q.Get("mode"))
+	if action != "changes" && mode == "" && base != "" {
+		mode = "diff"
+	}
+
+	reqAction := ""
+	if action == "changes" {
+		reqAction = "changes"
+	}
+
 	return OpenTargetRequest{
+		Action:    reqAction,
 		Host:      strings.TrimSpace(q.Get("host")),
 		Path:      rawPath,
-		Mode:      normalizeOpenMode(q.Get("mode")),
+		Mode:      mode,
+		Base:      base,
 		Line:      line,
 		BlockID:   strings.TrimSpace(q.Get("block")),
 		SessionID: strings.TrimSpace(q.Get("session")),
@@ -394,10 +409,12 @@ func (s cliFlagValueSet) contains(filePath string) bool {
 // - Normalizes paths and computes a fallback RootPath.
 func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest {
 	res := OpenTargetRequest{
+		Action:    strings.ToLower(strings.TrimSpace(req.Action)),
 		Host:      strings.TrimSpace(req.Host),
 		Path:      strings.TrimSpace(req.Path),
 		RootPath:  strings.TrimSpace(req.RootPath),
 		Mode:      normalizeOpenMode(req.Mode),
+		Base:      strings.TrimSpace(req.Base),
 		Line:      req.Line,
 		BlockID:   strings.TrimSpace(req.BlockID),
 		SessionID: strings.TrimSpace(req.SessionID),
@@ -405,7 +422,7 @@ func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest
 	if res.Line < 0 {
 		res.Line = 0
 	}
-	if res.Path == "" {
+	if res.Path == "" && res.Action != "changes" {
 		return res
 	}
 
@@ -420,7 +437,9 @@ func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest
 			}
 			if block.CWD != "" {
 				if res.Host != "" {
-					if isRelativeTargetPath(res.Path) {
+					if res.Path == "" {
+						res.Path = cleanRemotePath(block.CWD)
+					} else if isRelativeTargetPath(res.Path) {
 						res.Path = resolveRemotePathFromDir(block.CWD, res.Path)
 					} else {
 						res.Path = cleanRemotePath(res.Path)
@@ -429,7 +448,9 @@ func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest
 						res.RootPath = cleanRemotePath(block.CWD)
 					}
 				} else {
-					if isRelativeTargetPath(res.Path) {
+					if res.Path == "" {
+						res.Path = cleanLocalOpenPath(block.CWD)
+					} else if isRelativeTargetPath(res.Path) {
 						joined := filepath.Join(block.CWD, filepath.FromSlash(res.Path))
 						if abs, err := filepath.Abs(filepath.Clean(joined)); err == nil {
 							res.Path = abs
@@ -447,6 +468,10 @@ func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest
 		}
 	}
 
+	if res.Path == "" {
+		return res
+	}
+
 	// Normalize final path and fill fallback RootPath.
 	if res.Host != "" {
 		res.Path = cleanRemotePath(res.Path)
@@ -455,7 +480,11 @@ func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest
 				res.RootPath = rex.findMatchingRoot(res.Host, res.Path)
 			}
 			if res.RootPath == "" {
-				res.RootPath = remoteDirName(res.Path)
+				if res.Action == "changes" {
+					res.RootPath = res.Path
+				} else {
+					res.RootPath = remoteDirName(res.Path)
+				}
 			}
 		} else {
 			res.RootPath = cleanRemotePath(res.RootPath)
@@ -467,7 +496,11 @@ func ResolveOpenTarget(req OpenTargetRequest, rex *RexService) OpenTargetRequest
 				res.RootPath = rex.findMatchingRoot("", res.Path)
 			}
 			if res.RootPath == "" && res.Path != "" && !isRelativeTargetPath(res.Path) {
-				res.RootPath = filepath.Dir(res.Path)
+				if res.Action == "changes" {
+					res.RootPath = res.Path
+				} else {
+					res.RootPath = filepath.Dir(res.Path)
+				}
 			}
 		} else {
 			res.RootPath = cleanLocalOpenPath(res.RootPath)
@@ -581,7 +614,7 @@ func (d *DeepLinkService) ConsumePendingOpenTargetsForWindow(windowInstanceId st
 				continue
 			}
 			resolved := ResolveOpenTarget(req, d.rex)
-			if resolved.Path != "" {
+			if resolved.Path != "" || resolved.Action == "changes" {
 				ws.deliverResolvedTarget(resolved, false)
 			}
 		}
@@ -604,7 +637,7 @@ func (d *DeepLinkService) ConsumePendingOpenTargetsForWindow(windowInstanceId st
 			continue
 		}
 		resolved := ResolveOpenTarget(req, d.rex)
-		if resolved.Path != "" {
+		if resolved.Path != "" || resolved.Action == "changes" {
 			ready = append(ready, resolved)
 		}
 	}
@@ -761,7 +794,7 @@ func (d *DeepLinkService) resolveAndEmitDeferred(reqs []OpenTargetRequest, focus
 
 	for _, req := range reqs {
 		resolved := ResolveOpenTarget(req, d.rex)
-		if resolved.Path != "" {
+		if resolved.Path != "" || resolved.Action == "changes" {
 			if ws != nil {
 				ws.deliverResolvedTarget(resolved, focus)
 			} else {
@@ -793,7 +826,7 @@ func (d *DeepLinkService) deliverTarget(req OpenTargetRequest, focus bool) {
 	}
 
 	resolved := ResolveOpenTarget(req, d.rex)
-	if resolved.Path != "" {
+	if resolved.Path != "" || resolved.Action == "changes" {
 		if ws != nil {
 			ws.deliverResolvedTarget(resolved, focus)
 			return

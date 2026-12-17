@@ -10,12 +10,13 @@ import {
   Grid2x2,
   Image as ImageIcon,
   Link2,
+  MessageSquarePlus,
   RotateCw,
   TextSelect,
 } from "lucide-react";
 import { ResolveLocalURLToFileURI } from "../../../bindings/loupe-for-rex/fileservice";
 import type { AppSettings } from "../../../bindings/loupe-for-rex/models";
-import type { ViewMode } from "../../types";
+import type { SelectionAnchor, ViewMode } from "../../types";
 import { isMacOS } from "../../lib/platform";
 import { writeClipboardText } from "../../lib/clipboard";
 import { resetPreviewCanvas, syncPreviewCanvas } from "../../lib/previewCanvas";
@@ -27,6 +28,8 @@ import {
   unregisterPreviewIframe,
 } from "../../lib/editActions";
 import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
+import { buildSendToRexPopupEntry } from "../SendToRexMenu";
+import { SelectionPill } from "../SelectionPill";
 import { CodeEditor, type EditorFileContextProps } from "./CodeEditor";
 
 interface HtmlPreviewProps extends EditorFileContextProps {
@@ -151,6 +154,7 @@ export function HtmlPreview({
   kind,
   host,
   filePath,
+  rootPath = "",
   fileName,
   content,
   localUrl,
@@ -170,10 +174,14 @@ export function HtmlPreview({
   osName = "",
   hasTargetRexBlock = false,
   targetRexBlock = null,
+  availableBlocks = [],
+  reviewComments = [],
   onToggleWordWrap,
   onCopyRelativePath,
   onCopyAbsolutePath,
   onSendToRex,
+  onSendSelectionToRex,
+  onAddReviewComment,
   onBack,
   onForward,
   onChange,
@@ -190,6 +198,7 @@ export function HtmlPreview({
 }: HtmlPreviewProps) {
   const [checkerboard, setCheckerboard] = useState(kind === "svg" && settings.imageCheckerboard);
   const [ctxMenu, setCtxMenu] = useState<BrowserContextMenuState | null>(null);
+  const [pill, setPill] = useState<{ x: number; y: number; anchor: SelectionAnchor } | null>(null);
 
   const targetBaseUrl = kind === "web" ? webUrl || "" : localUrl;
   const iframeSrc = useMemo(() => {
@@ -403,7 +412,42 @@ export function HtmlPreview({
         cancelRestore();
         markPreviewActive();
         setCtxMenu(null);
+        setPill(null);
         dismissAllLoupeMenus();
+      };
+
+      const onDocMouseUp = () => {
+        if (kind === "web" || !filePath) return;
+        window.requestAnimationFrame(() => {
+          try {
+            const sel = win.getSelection();
+            const text = sel?.toString() ?? "";
+            if (!sel || sel.isCollapsed || !text.trim()) {
+              setPill(null);
+              return;
+            }
+            const range = sel.getRangeAt(0);
+            const selRect = range.getBoundingClientRect();
+            const frameRect = iframeRef.current?.getBoundingClientRect();
+            if (!frameRect || (selRect.width === 0 && selRect.height === 0)) {
+              setPill(null);
+              return;
+            }
+            setPill({
+              x: frameRect.left + selRect.left + selRect.width / 2,
+              y: frameRect.top + selRect.top,
+              anchor: {
+                host: host || "",
+                path: filePath,
+                rootPath,
+                fileName,
+                selectedText: text,
+              },
+            });
+          } catch {
+            setPill(null);
+          }
+        });
       };
 
       const onDocClick = (e: MouseEvent) => {
@@ -570,6 +614,7 @@ export function HtmlPreview({
       doc.addEventListener("click", onDocClick);
       doc.addEventListener("auxclick", onDocAuxClick);
       doc.addEventListener("mousedown", onDocMouseDown);
+      doc.addEventListener("mouseup", onDocMouseUp);
       doc.addEventListener("keydown", onUserScrollIntent);
       doc.addEventListener("contextmenu", onDocContextMenu, { capture: true });
 
@@ -716,6 +761,7 @@ export function HtmlPreview({
           doc.removeEventListener("click", onDocClick);
           doc.removeEventListener("auxclick", onDocAuxClick);
           doc.removeEventListener("mousedown", onDocMouseDown);
+          doc.removeEventListener("mouseup", onDocMouseUp);
           doc.removeEventListener("keydown", onUserScrollIntent);
           doc.removeEventListener("contextmenu", onDocContextMenu, { capture: true });
         } catch {
@@ -783,6 +829,17 @@ export function HtmlPreview({
               icon: <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
               onSelect: () => onOpenExternal(filePath),
             },
+        ...(onSendToRex
+          ? [
+              { type: "separator" as const },
+              buildSendToRexPopupEntry({
+                availableBlocks,
+                targetRexBlock,
+                hasTargetRexBlock,
+                onSelectBlock: onSendToRex,
+              }),
+            ]
+          : []),
       ];
     }
 
@@ -929,7 +986,49 @@ export function HtmlPreview({
             label: "Open in Default Browser",
             icon: <ExternalLink className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
             onSelect: () => onOpenExternal(isWebUrl ? webUrl : filePath),
-          }
+          },
+      ...(!isWebUrl && (onSendToRex || onSendSelectionToRex || onAddReviewComment)
+        ? (() => {
+            const hasSel = ctxMenu.selectedText.trim().length > 0;
+            const anchor: SelectionAnchor = {
+              host: host || "",
+              path: filePath,
+              rootPath,
+              fileName,
+              selectedText: ctxMenu.selectedText,
+            };
+            const tail: PopupMenuEntry[] = [{ type: "separator" }];
+            if (hasSel && onAddReviewComment) {
+              tail.push({
+                type: "item",
+                label: "Add Review Comment on Selection",
+                icon: <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent)]" />,
+                onSelect: () => onAddReviewComment(anchor),
+              });
+            }
+            if (hasSel && onSendSelectionToRex) {
+              tail.push(
+                buildSendToRexPopupEntry({
+                  availableBlocks,
+                  targetRexBlock,
+                  hasTargetRexBlock,
+                  label: "Send Selection to Rex",
+                  onSelectBlock: (block) => onSendSelectionToRex(anchor, block),
+                })
+              );
+            } else if (onSendToRex) {
+              tail.push(
+                buildSendToRexPopupEntry({
+                  availableBlocks,
+                  targetRexBlock,
+                  hasTargetRexBlock,
+                  onSelectBlock: onSendToRex,
+                })
+              );
+            }
+            return tail;
+          })()
+        : [])
     );
 
     return items;
@@ -946,11 +1045,19 @@ export function HtmlPreview({
     onOpenInNewTab,
     onOpenExternal,
     host,
+    rootPath,
+    fileName,
     isWebUrl,
     webUrl,
     filePath,
     onDownloadRemote,
     onNotify,
+    availableBlocks,
+    targetRexBlock,
+    hasTargetRexBlock,
+    onSendToRex,
+    onSendSelectionToRex,
+    onAddReviewComment,
   ]);
 
   if (!hidden && kind !== "web" && viewMode === "source") {
@@ -958,6 +1065,9 @@ export function HtmlPreview({
       <CodeEditor
         value={content}
         fileName={fileName}
+        host={host}
+        filePath={filePath}
+        rootPath={rootPath}
         settings={settings}
         isLightTheme={isLightTheme}
         jumpToLine={jumpToLine}
@@ -965,10 +1075,14 @@ export function HtmlPreview({
         osName={osName}
         hasTargetRexBlock={hasTargetRexBlock}
         targetRexBlock={targetRexBlock}
+        availableBlocks={availableBlocks}
+        reviewComments={reviewComments}
         onToggleWordWrap={onToggleWordWrap}
         onCopyRelativePath={onCopyRelativePath}
         onCopyAbsolutePath={onCopyAbsolutePath}
         onSendToRex={onSendToRex}
+        onSendSelectionToRex={onSendSelectionToRex}
+        onAddReviewComment={onAddReviewComment}
         onChange={onChange}
         onSave={onSave}
       />
@@ -1005,6 +1119,20 @@ export function HtmlPreview({
           title="HTML Preview"
           sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
           className="html-preview-frame w-full h-full border-0 bg-[var(--bg-base)]"
+        />
+      )}
+
+      {pill && !hidden && onSendSelectionToRex && onAddReviewComment && (
+        <SelectionPill
+          x={pill.x}
+          y={pill.y}
+          anchor={pill.anchor}
+          availableBlocks={availableBlocks}
+          targetRexBlock={targetRexBlock}
+          hasTargetRexBlock={hasTargetRexBlock}
+          onSendSelection={onSendSelectionToRex}
+          onAddComment={onAddReviewComment}
+          onDismiss={() => setPill(null)}
         />
       )}
 

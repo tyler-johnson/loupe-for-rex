@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, Code2, Columns2, Eye, Globe, Plus, Save, X } from "lucide-react";
+import {
+  AppWindow,
+  Code2,
+  Columns2,
+  Eye,
+  FileDiff,
+  GitCompareArrows,
+  Globe,
+  Plus,
+  Save,
+  Sparkles,
+  X,
+} from "lucide-react";
 import type { TabItem, ViewMode } from "../types";
 import { FileIcon } from "../lib/fileIcons";
 import { modKeyLabel } from "../lib/platform";
@@ -8,6 +20,8 @@ interface TabBarProps {
   tabs: TabItem[];
   activeTabId: string | null;
   osName: string;
+  activeTabInGitRepo?: boolean;
+  activeTabHasGitChanges?: boolean;
   onSelectTab: (tabId: string) => void;
   onNewTab: () => void;
   onPinTab: (tabId: string) => void;
@@ -16,6 +30,7 @@ interface TabBarProps {
   onDetachTabToNewWindow: (tabId: string, screenX: number, screenY: number) => void;
   onTabContextMenu: (e: React.MouseEvent, tab: TabItem, index: number) => void;
   onChangeViewMode: (tabId: string, mode: ViewMode) => void;
+  onToggleDiffMode?: (tabId: string) => void;
   onSaveActive: () => void;
 }
 
@@ -44,6 +59,8 @@ export function TabBar({
   tabs,
   activeTabId,
   osName,
+  activeTabInGitRepo = false,
+  activeTabHasGitChanges = false,
   onSelectTab,
   onNewTab,
   onPinTab,
@@ -52,6 +69,7 @@ export function TabBar({
   onDetachTabToNewWindow,
   onTabContextMenu,
   onChangeViewMode,
+  onToggleDiffMode,
   onSaveActive,
 }: TabBarProps) {
   const [dragState, setDragState] = useState<TabDragState | null>(null);
@@ -75,6 +93,19 @@ export function TabBar({
 
   const showMarkdownToggle = activeTab?.kind === "markdown";
   const showHtmlToggle = activeTab?.kind === "html" || activeTab?.kind === "svg";
+  const isDiffActive = activeTab?.viewMode === "diff" || activeTab?.viewMode === "rich-diff";
+  const canDiffActiveTab = Boolean(
+    activeTab &&
+      !activeTab.host &&
+      activeTab.kind !== "newtab" &&
+      activeTab.kind !== "web" &&
+      activeTab.kind !== "pdf" &&
+      activeTab.kind !== "video" &&
+      activeTab.kind !== "audio" &&
+      activeTab.kind !== "binary" &&
+      (activeTabInGitRepo || Boolean(activeTab.diff))
+  );
+  const showMarkdownDiffTabs = showMarkdownToggle && (isDiffActive || activeTabHasGitChanges || Boolean(activeTab?.diff));
 
   const computeDragGeometry = useCallback(
     (clientX: number, clientY: number, fromIndex: number) => {
@@ -302,6 +333,8 @@ export function TabBar({
               )}
               {tab.kind === "newtab" || tab.kind === "web" ? (
                 <Globe className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              ) : tab.viewMode === "diff" || tab.viewMode === "rich-diff" ? (
+                <GitCompareArrows className="w-4 h-4 text-[var(--accent)] shrink-0" />
               ) : (
                 <FileIcon name={tab.name} ext={tab.ext} className="w-4 h-4 shrink-0" />
               )}
@@ -369,12 +402,40 @@ export function TabBar({
           {showMarkdownToggle && (
             <div
               className="flex items-center rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] p-0.5 text-xs"
-              title={`Toggle Preview / Source (${mod}+Shift+V)`}
+              title={`Toggle View Mode (${mod}+Shift+V)`}
             >
+              {showMarkdownDiffTabs && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onChangeViewMode(activeTab.id, "rich-diff")}
+                    className={`flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer ${
+                      activeTab.viewMode === "rich-diff"
+                        ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Rendered Diff</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeViewMode(activeTab.id, "diff")}
+                    className={`flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer ${
+                      activeTab.viewMode === "diff"
+                        ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
+                    }`}
+                  >
+                    <FileDiff className="w-3.5 h-3.5" />
+                    <span>Source Diff</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => onChangeViewMode(activeTab.id, "preview")}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer ${
                   activeTab.viewMode === "preview"
                     ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
@@ -386,7 +447,7 @@ export function TabBar({
               <button
                 type="button"
                 onClick={() => onChangeViewMode(activeTab.id, "split")}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer ${
                   activeTab.viewMode === "split"
                     ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
@@ -398,7 +459,7 @@ export function TabBar({
               <button
                 type="button"
                 onClick={() => onChangeViewMode(activeTab.id, "source")}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer ${
                   activeTab.viewMode === "source"
                     ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
@@ -415,6 +476,20 @@ export function TabBar({
               className="flex items-center rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] p-0.5 text-xs"
               title={`Toggle Preview / Source (${mod}+Shift+V)`}
             >
+              {canDiffActiveTab && (
+                <button
+                  type="button"
+                  onClick={() => onChangeViewMode(activeTab.id, "diff")}
+                  className={`flex items-center gap-1 px-2 py-1 rounded transition-colors cursor-pointer ${
+                    activeTab.viewMode === "diff"
+                      ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
+                  }`}
+                >
+                  <FileDiff className="w-3.5 h-3.5" />
+                  <span>Diff</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onChangeViewMode(activeTab.id, "preview")}
@@ -441,6 +516,25 @@ export function TabBar({
               </button>
             </div>
           )}
+
+          {!showHtmlToggle &&
+            !(showMarkdownToggle && showMarkdownDiffTabs) &&
+            canDiffActiveTab &&
+            onToggleDiffMode && (
+              <button
+                type="button"
+                onClick={() => onToggleDiffMode(activeTab.id)}
+                title={isDiffActive ? "Exit Diff View" : "View Git Diff"}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs transition-colors cursor-pointer ${
+                  isDiffActive
+                    ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium"
+                    : "bg-[var(--bg-base)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <FileDiff className="w-3.5 h-3.5" />
+                <span>Diff</span>
+              </button>
+            )}
         </div>
       )}
 

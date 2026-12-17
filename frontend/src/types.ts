@@ -1,6 +1,69 @@
 import type { FileContent, FileEntry } from "../bindings/loupe-for-rex/models";
 
-export type ViewMode = "preview" | "split" | "source";
+export type ViewMode = "preview" | "split" | "source" | "diff" | "rich-diff";
+
+export type GitDiffMode = "working" | "staged" | "branch" | "compare";
+
+export type ExplorerViewMode = "files" | "changes";
+
+export interface TabDiffState {
+  mode: GitDiffMode;
+  baseRef: string;
+  baseRefResolved: string;
+  baseLabel: string;
+  originalContent: string;
+  modifiedContent: string;
+  originalExists: boolean;
+  modifiedExists: boolean;
+  baseAssetUrl: string;
+  workingAssetUrl: string;
+  isBinary: boolean;
+  isTooLarge: boolean;
+  readOnlyModified: boolean;
+  loading: boolean;
+  error?: string;
+  comparePath?: string;
+  compareName?: string;
+  oldRelPath?: string;
+}
+
+export interface SelectionAnchor {
+  host: string;
+  path: string;
+  rootPath: string;
+  fileName: string;
+  selectedText: string;
+  startLine?: number;
+  endLine?: number;
+  heading?: string;
+  page?: number;
+  diffSide?: "original" | "modified";
+  diffBaseLabel?: string;
+}
+
+export interface ReviewComment {
+  id: string;
+  host: string;
+  path: string;
+  rootPath: string;
+  fileName: string;
+  startLine?: number;
+  endLine?: number;
+  heading?: string;
+  page?: number;
+  diffSide?: "original" | "modified";
+  diffBaseLabel?: string;
+  selectedText?: string;
+  body: string;
+  createdAt: number;
+}
+
+export interface CompareAnchor {
+  host: string;
+  path: string;
+  rootPath: string;
+  name: string;
+}
 
 export type TabKind = FileContent["kind"] | "newtab" | "web";
 
@@ -54,6 +117,8 @@ export interface TabItem {
   /** True for VS Code-style transient preview tabs (replaced on next single-click). */
   preview?: boolean;
   viewMode: ViewMode;
+  /** Optional active diff state for git diffs or 2-file compare tabs. */
+  diff?: TabDiffState;
   /** Set when disk changes while dirty === true. */
   externalChangePending: boolean;
   /** Incremented to bust iframe/media cache on disk reload. */

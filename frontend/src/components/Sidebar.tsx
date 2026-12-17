@@ -8,21 +8,25 @@ import {
   CopyMinus,
   Eye,
   EyeOff,
+  Files,
   FolderPlus,
+  GitBranch,
   Info,
   Layers,
   Pin,
   RefreshCw,
-  Search,
   X,
 } from "lucide-react";
 import type {
   FileEntry,
+  GitChangedFile,
+  GitChangesResult,
   ManualRoot,
   RexSession,
   WorkspaceProfile,
   WorkspaceScope,
 } from "../../bindings/loupe-for-rex/models";
+import type { ExplorerViewMode } from "../types";
 import { FileIcon } from "../lib/fileIcons";
 import {
   modKeyLabel,
@@ -78,7 +82,6 @@ interface SidebarProps {
   onCollapseAllDirs: () => void;
   onAddManualFolder: () => void;
   onRemoveManualRoot: (path: string) => void;
-  onOpenQuickOpen: () => void;
   onTogglePinnedCollapsed: () => void;
   windowScope: WorkspaceScope;
   currentWorkspace?: WorkspaceProfile | null;
@@ -96,6 +99,22 @@ interface SidebarProps {
     isOpen: boolean
   ) => void;
   onSessionContextMenu: (e: React.MouseEvent, session: RexSession) => void;
+  explorerViewMode?: ExplorerViewMode;
+  onChangeExplorerViewMode?: (mode: ExplorerViewMode) => void;
+  gitChangesByRoot?: Record<string, GitChangesResult>;
+  gitModeByRoot?: Record<string, "working" | "staged" | "branch">;
+  gitBaseRefByRoot?: Record<string, string>;
+  gitStatusByPath?: Record<string, GitChangedFile>;
+  onChangeGitModeForRoot?: (rootPath: string, mode: "working" | "staged" | "branch") => void;
+  onChangeGitBaseRefForRoot?: (rootPath: string, baseRef: string) => void;
+  onRefreshGitChanges?: (rootPath?: string) => void;
+  onSelectChangedFile?: (
+    rootPath: string,
+    file: GitChangedFile,
+    mode: "working" | "staged" | "branch",
+    baseRef: string,
+    persistent?: boolean
+  ) => void;
 }
 
 interface UnifiedExplorerRoot {
@@ -192,6 +211,7 @@ interface TreeNodesProps {
   activeTabId: string | null;
   dirCache: Record<string, FileEntry[]>;
   expandedDirs: Record<string, boolean>;
+  gitStatusByPath?: Record<string, GitChangedFile>;
   onToggleDir: (scope: string, host: string, dirPath: string, sessionId?: string, blockId?: string) => void;
   onSelectFile: (host: string, filePath: string, rootPath: string, persistent?: boolean) => void;
   onContextMenu: (
@@ -202,6 +222,23 @@ interface TreeNodesProps {
     sessionId?: string,
     blockId?: string
   ) => void;
+}
+
+function gitStatusColorClass(status: string): string {
+  switch (status) {
+    case "M":
+      return "text-[#f59e0b]";
+    case "A":
+      return "text-[#22c55e]";
+    case "D":
+      return "text-[#ef4444]";
+    case "R":
+      return "text-[#60a5fa]";
+    case "?":
+      return "text-[#14b8a6]";
+    default:
+      return "text-[var(--text-muted)]";
+  }
 }
 
 function TreeNodes({
@@ -217,6 +254,7 @@ function TreeNodes({
   activeTabId,
   dirCache,
   expandedDirs,
+  gitStatusByPath,
   onToggleDir,
   onSelectFile,
   onContextMenu,
@@ -254,6 +292,7 @@ function TreeNodes({
         const entryExpandKey = treeNodeKey(scope, host, entry.path, osName);
         const isExpanded = !!expandedDirs[entryExpandKey];
         const isActive = !entry.isDir && activeTabId === entryPathKey;
+        const gitFile = !entry.isDir && !host ? gitStatusByPath?.[entryPathKey] : undefined;
 
         return (
           <div key={entryExpandKey}>
@@ -315,12 +354,26 @@ function TreeNodes({
                 }`}
               />
               <span
-                className={`truncate${
+                className={`truncate flex-1${
                   entry.isIgnored ? " opacity-65 group-hover:opacity-90 transition-opacity" : ""
                 }`}
               >
                 {entry.name}
               </span>
+              {gitFile && (
+                <span
+                  title={`Git status: ${gitFile.status}${
+                    gitFile.added || gitFile.removed
+                      ? ` (+${gitFile.added} -${gitFile.removed})`
+                      : ""
+                  }`}
+                  className={`text-[11px] font-mono font-semibold shrink-0 ${gitStatusColorClass(
+                    gitFile.status
+                  )}`}
+                >
+                  {gitFile.status}
+                </span>
+              )}
             </div>
 
             {entry.isDir && isExpanded && (
@@ -337,6 +390,7 @@ function TreeNodes({
                 activeTabId={activeTabId}
                 dirCache={dirCache}
                 expandedDirs={expandedDirs}
+                gitStatusByPath={gitStatusByPath}
                 onToggleDir={onToggleDir}
                 onSelectFile={onSelectFile}
                 onContextMenu={onContextMenu}
@@ -378,7 +432,6 @@ export function Sidebar({
   onCollapseAllDirs,
   onAddManualFolder,
   onRemoveManualRoot,
-  onOpenQuickOpen,
   onTogglePinnedCollapsed,
   windowScope,
   currentWorkspace = null,
@@ -392,6 +445,16 @@ export function Sidebar({
   onOpenWorkspace,
   onWorkspacePortalContextMenu,
   onSessionContextMenu,
+  explorerViewMode = "files",
+  onChangeExplorerViewMode,
+  gitChangesByRoot = {},
+  gitModeByRoot = {},
+  gitBaseRefByRoot = {},
+  gitStatusByPath = {},
+  onChangeGitModeForRoot,
+  onChangeGitBaseRefForRoot,
+  onRefreshGitChanges,
+  onSelectChangedFile,
 }: SidebarProps) {
   const autoExpandedOnceRef = useRef(false);
   const workspaceTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -710,6 +773,42 @@ export function Sidebar({
     ? scopedSessions.length > 0 || manualRoots.length > 0 || headerlessPortals.length > 0
     : unifiedRoots.length > 0 || headerlessPortals.length > 0 || (isMainWindow && sessions.length > 0);
 
+  // Deduplicated visible local roots for the Explorer Changes view (keeps separate worktrees separate!)
+  const visibleLocalRoots = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { path: string; name: string; key: string }[] = [];
+    const add = (p: string, name: string) => {
+      const k = scopedPathKey("", p, osName);
+      if (seen.has(k)) return;
+      seen.add(k);
+      list.push({ path: p, name, key: k });
+    };
+    for (const r of unifiedRoots) {
+      if (r.host || r.portalWorkspace) continue;
+      add(r.path, r.name);
+    }
+    return list;
+  }, [unifiedRoots, osName]);
+
+  const totalGitChangedCount = useMemo(() => {
+    const seenRepos = new Set<string>();
+    let total = 0;
+    for (const r of visibleLocalRoots) {
+      const info = gitChangesByRoot[r.key];
+      if (!info?.isRepo) continue;
+      const repoKey = scopedPathKey("", info.repoRoot || r.path, osName);
+      if (seenRepos.has(repoKey)) continue;
+      seenRepos.add(repoKey);
+      total += (info.files ?? []).length;
+    }
+    return total;
+  }, [visibleLocalRoots, gitChangesByRoot, osName]);
+
+  const hasAnyGitRepo = useMemo(
+    () => visibleLocalRoots.some((r) => Boolean(gitChangesByRoot[r.key]?.isRepo)),
+    [visibleLocalRoots, gitChangesByRoot]
+  );
+
   const handleClickWorkspaceTrigger = () => {
     if (!onToggleWorkspaceSwitcher) return;
     const rect = workspaceTriggerRef.current?.getBoundingClientRect();
@@ -789,65 +888,115 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Explorer toolbar header */}
-      <div className="h-9 px-3 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
+      {/* VS Code-style sidebar view tabs (Files | Changes) */}
+      {onChangeExplorerViewMode && (
+        <div
+          role="tablist"
+          aria-label="Sidebar views"
+          className="px-1.5 pt-1 flex items-end gap-1 bg-[var(--bg-base)]/60 border-b border-[var(--border-subtle)] shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={explorerViewMode === "files"}
+            onClick={() => onChangeExplorerViewMode("files")}
+            className={`flex items-center gap-1.5 px-2.5 h-[30px] text-[12px] rounded-t-md border border-b-0 transition-colors cursor-pointer ${
+              explorerViewMode === "files"
+                ? "bg-[var(--bg-surface)] text-[var(--text-heading)] border-[var(--border-subtle)] -mb-px relative z-10 font-medium"
+                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/60"
+            }`}
+          >
+            <Files className="w-3.5 h-3.5 shrink-0" />
+            <span>Files</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={explorerViewMode === "changes"}
+            onClick={() => onChangeExplorerViewMode("changes")}
+            className={`flex items-center gap-1.5 px-2.5 h-[30px] text-[12px] rounded-t-md border border-b-0 transition-colors cursor-pointer ${
+              explorerViewMode === "changes"
+                ? "bg-[var(--bg-surface)] text-[var(--text-heading)] border-[var(--border-subtle)] -mb-px relative z-10 font-medium"
+                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/60"
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5 shrink-0" />
+            <span>Changes</span>
+            {totalGitChangedCount > 0 && (
+              <span className="px-1.5 min-w-[16px] text-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] font-mono text-[10px] leading-[15px]">
+                {totalGitChangedCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Section toolbar header */}
+      <div className="h-9 px-3 flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-medium tracking-[0.08em] text-[var(--text-secondary)] uppercase">
-            Explorer
+          <span className="text-xs font-medium tracking-[0.08em] text-[var(--text-secondary)] uppercase truncate">
+            {explorerViewMode === "changes" ? "Changes" : "Explorer"}
           </span>
         </div>
 
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onOpenQuickOpen}
-            title={`Quick Open (${mod}+P)`}
-            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleIgnored}
-            title={showIgnored ? "Hide git-ignored files" : "Show git-ignored files"}
-            className={`p-1.5 rounded transition-colors cursor-pointer ${
-              showIgnored
-                ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            {showIgnored ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={onAddManualFolder}
-            title="Pin local folder"
-            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-          >
-            <FolderPlus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onRefreshRex}
-            title="Refresh Rex sessions"
-            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onCollapseAllDirs}
-            disabled={!hasExpandedDirs}
-            title="Collapse Folders in Explorer"
-            aria-label="Collapse Folders in Explorer"
-            className={`p-1.5 rounded transition-colors ${
-              hasExpandedDirs
-                ? "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                : "text-[var(--text-muted)] opacity-40 cursor-default"
-            }`}
-          >
-            <CopyMinus className="w-4 h-4" />
-          </button>
+          {explorerViewMode === "changes" ? (
+            onRefreshGitChanges && (
+              <button
+                type="button"
+                onClick={() => onRefreshGitChanges()}
+                title="Refresh Git changes"
+                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            )
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onToggleIgnored}
+                title={showIgnored ? "Hide git-ignored files" : "Show git-ignored files"}
+                className={`p-1.5 rounded transition-colors cursor-pointer ${
+                  showIgnored
+                    ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {showIgnored ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onAddManualFolder}
+                title="Pin local folder"
+                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <Pin className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onRefreshRex}
+                title="Refresh Rex sessions"
+                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onCollapseAllDirs}
+                disabled={!hasExpandedDirs}
+                title="Collapse Folders in Explorer"
+                aria-label="Collapse Folders in Explorer"
+                className={`p-1.5 rounded transition-colors ${
+                  hasExpandedDirs
+                    ? "text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    : "text-[var(--text-muted)] opacity-40 cursor-default"
+                }`}
+              >
+                <CopyMinus className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -898,7 +1047,257 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Main scrollable Explorer tree */}
+      {/* Main scrollable Explorer tree OR flat cardless Changes view */}
+      {explorerViewMode === "changes" ? (
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden divide-y divide-[var(--border-subtle)]">
+          {visibleLocalRoots.length === 0 ? (
+            <div className="px-3 py-3 text-xs text-[var(--text-muted)]">
+              No local workspace folders open. Pin a folder or open a Rex terminal to inspect git changes.
+            </div>
+          ) : !hasAnyGitRepo ? (
+            <div className="px-3 py-3 text-xs text-[var(--text-muted)] space-y-2">
+              <div>No Git repositories detected in the current workspace roots.</div>
+              {onRefreshGitChanges && (
+                <button
+                  type="button"
+                  onClick={() => onRefreshGitChanges()}
+                  className="px-2.5 py-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  Refresh Git Status
+                </button>
+              )}
+            </div>
+          ) : (
+            (() => {
+              const seenRepos = new Set<string>();
+              return visibleLocalRoots.map((root) => {
+                const info = gitChangesByRoot[root.key];
+                if (!info?.isRepo) return null;
+                const repoKey = scopedPathKey("", info.repoRoot || root.path, osName);
+                if (seenRepos.has(repoKey)) return null;
+                seenRepos.add(repoKey);
+
+                const activeMode =
+                  gitModeByRoot[root.key] ??
+                  (info.mode as "working" | "staged" | "branch") ??
+                  "working";
+                const activeRef =
+                  gitBaseRefByRoot[root.key] ?? info.activeBaseRef ?? info.defaultBaseRef ?? "";
+                const files = info.files ?? [];
+                const refs = info.availableRefs ?? [];
+                const displayName =
+                  (info.repoRoot || root.path).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
+                  root.name;
+
+                return (
+                  <div key={repoKey} className="py-1.5">
+                    {/* Repo / Worktree header (flat, flush with sidebar) */}
+                    <div className="px-3 pb-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <GitBranch className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                          <span
+                            title={info.repoRoot || root.path}
+                            className="text-[12.5px] font-medium text-[var(--text-heading)] truncate"
+                          >
+                            {displayName}
+                          </span>
+                          {info.isWorktree && (
+                            <span
+                              title="Linked Git Worktree"
+                              className="text-[9.5px] uppercase tracking-wider font-semibold px-1.5 py-0.2 rounded bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] shrink-0"
+                            >
+                              WT
+                            </span>
+                          )}
+                        </div>
+                        {files.length > 0 && (
+                          <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                            <span className="text-[#4ade80]">+{info.totalAdded}</span>{" "}
+                            <span className="text-[#f87171]">-{info.totalRemoved}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 text-[11px] font-mono text-[var(--text-secondary)]">
+                        <span className="truncate" title={`Branch: ${info.branch}`}>
+                          {info.branch}
+                        </span>
+                        <span className="text-[10.5px] text-[var(--text-muted)] shrink-0">
+                          {files.length} {files.length === 1 ? "file" : "files"}
+                        </span>
+                      </div>
+
+                      {/* Mode switcher: Working | Staged | Branch */}
+                      <div className="flex items-center gap-1 pt-0.5">
+                        <div className="flex-1 grid grid-cols-3 rounded bg-[var(--bg-base)] border border-[var(--border-subtle)] p-0.5 text-[11px]">
+                          {(
+                            [
+                              { id: "working", label: "Working" },
+                              { id: "staged", label: "Staged" },
+                              { id: "branch", label: "Branch" },
+                            ] as const
+                          ).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => onChangeGitModeForRoot?.(root.path, m.id)}
+                              className={`py-0.5 rounded text-center transition-colors cursor-pointer ${
+                                activeMode === m.id
+                                  ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+                                  : "text-[var(--text-secondary)] hover:text-[var(--text-heading)]"
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Base branch / ref picker when in Branch mode */}
+                      {activeMode === "branch" && (
+                        <div className="flex items-center gap-1.5 text-[11px] pt-0.5">
+                          <span className="text-[var(--text-muted)] shrink-0">vs</span>
+                          <select
+                            value={activeRef || refs[0] || ""}
+                            onChange={(e) => onChangeGitBaseRefForRoot?.(root.path, e.target.value)}
+                            aria-label="Comparison base ref"
+                            className="flex-1 min-w-0 h-6 rounded bg-[var(--bg-base)] border border-[var(--border-strong)] px-1.5 text-[11px] font-mono text-[var(--text-heading)] focus:outline-none focus:border-[var(--accent)] cursor-pointer"
+                          >
+                            {refs.map((ref) => (
+                              <option key={ref} value={ref}>
+                                {ref}
+                              </option>
+                            ))}
+                            {activeRef && !refs.includes(activeRef) && (
+                              <option value={activeRef}>{activeRef}</option>
+                            )}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Changed file rows (flush full-width like Files tree) */}
+                    {files.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-[var(--text-muted)] italic">
+                        {activeMode === "staged"
+                          ? "No staged changes"
+                          : activeMode === "branch"
+                            ? `No unmerged changes vs ${info.activeBaseRef || "base"}`
+                            : "Working tree clean"}
+                      </div>
+                    ) : (
+                      <div className="pb-0.5">
+                        {files.map((f) => {
+                          const fileKey = scopedPathKey("", f.path, osName);
+                          const isActive = activeTabId === fileKey;
+                          const slashIdx = f.relPath.lastIndexOf("/");
+                          const dirLabel = slashIdx >= 0 ? f.relPath.slice(0, slashIdx) : "";
+                          const syntheticEntry: FileEntry = {
+                            name: f.name,
+                            path: f.path,
+                            isDir: false,
+                            size: 0,
+                            modTime: 0,
+                            ext: f.ext,
+                            isHidden: f.name.startsWith("."),
+                            isIgnored: false,
+                          };
+                          return (
+                            <div
+                              key={f.relPath}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() =>
+                                onSelectChangedFile?.(
+                                  info.repoRoot || root.path,
+                                  f,
+                                  activeMode,
+                                  activeRef,
+                                  false
+                                )
+                              }
+                              onDoubleClick={() =>
+                                onSelectChangedFile?.(
+                                  info.repoRoot || root.path,
+                                  f,
+                                  activeMode,
+                                  activeRef,
+                                  true
+                                )
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  onSelectChangedFile?.(
+                                    info.repoRoot || root.path,
+                                    f,
+                                    activeMode,
+                                    activeRef,
+                                    e.key === "Enter"
+                                  );
+                                }
+                              }}
+                              onContextMenu={(e) =>
+                                onContextMenu(e, syntheticEntry, info.repoRoot || root.path, "")
+                              }
+                              title={`${f.relPath}${
+                                f.oldRelPath ? ` (renamed from ${f.oldRelPath})` : ""
+                              }`}
+                              className={`group flex items-center gap-1.5 h-[26px] px-3 text-[13px] cursor-pointer transition-colors ${
+                                isActive
+                                  ? "bg-[var(--bg-active)] text-[var(--text-heading)] font-medium"
+                                  : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-heading)]"
+                              }`}
+                            >
+                              <FileIcon name={f.name} ext={f.ext} className="w-4 h-4 shrink-0" />
+                              <div className="min-w-0 flex-1 flex items-baseline gap-1.5">
+                                <span
+                                  className={`truncate ${
+                                    f.status === "D" ? "line-through opacity-75" : ""
+                                  }`}
+                                >
+                                  {f.name}
+                                </span>
+                                {dirLabel && (
+                                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                                    {dirLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10.5px]">
+                                {f.isBinary ? (
+                                  <span className="text-[var(--text-muted)]">bin</span>
+                                ) : (
+                                  <>
+                                    {f.added > 0 && (
+                                      <span className="text-[#4ade80]">+{f.added}</span>
+                                    )}
+                                    {f.removed > 0 && (
+                                      <span className="text-[#f87171]">-{f.removed}</span>
+                                    )}
+                                  </>
+                                )}
+                                <span
+                                  className={`w-3 text-center font-semibold ${gitStatusColorClass(
+                                    f.status
+                                  )}`}
+                                >
+                                  {f.status}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+            })()
+          )}
+        </div>
+      ) : (
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 space-y-2.5">
         {/* Compact Workspaces strip in Main for Host/Session workspaces whose parent header isn't visible */}
         {isMainWindow && headerlessPortals.length > 0 && (
@@ -1028,6 +1427,7 @@ export function Sidebar({
                                 activeTabId={activeTabId}
                                 dirCache={dirCache}
                                 expandedDirs={expandedDirs}
+                                gitStatusByPath={gitStatusByPath}
                                 onToggleDir={onToggleDir}
                                 onSelectFile={onSelectFile}
                                 onContextMenu={onContextMenu}
@@ -1208,6 +1608,7 @@ export function Sidebar({
                                     activeTabId={activeTabId}
                                     dirCache={dirCache}
                                     expandedDirs={expandedDirs}
+                                    gitStatusByPath={gitStatusByPath}
                                     onToggleDir={onToggleDir}
                                     onSelectFile={onSelectFile}
                                     onContextMenu={onContextMenu}
@@ -1342,6 +1743,7 @@ export function Sidebar({
                         activeTabId={activeTabId}
                         dirCache={dirCache}
                         expandedDirs={expandedDirs}
+                        gitStatusByPath={gitStatusByPath}
                         onToggleDir={onToggleDir}
                         onSelectFile={onSelectFile}
                         onContextMenu={onContextMenu}
@@ -1378,6 +1780,7 @@ export function Sidebar({
           </div>
         )}
       </div>
+      )}
     </aside>
   );
 }

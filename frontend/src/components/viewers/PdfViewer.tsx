@@ -1,29 +1,66 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, ExternalLink, Minus, Plus, RotateCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  MessageSquarePlus,
+  Minus,
+  Plus,
+  RotateCw,
+} from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { formatBytes } from "../../lib/platform";
+import type { SelectionAnchor, TargetRexBlock } from "../../types";
+import { formatBytes, isMacOS } from "../../lib/platform";
+import { writeClipboardText } from "../../lib/clipboard";
+import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
+import { buildSendToRexPopupEntry } from "../SendToRexMenu";
+import { SelectionPill } from "../SelectionPill";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PdfViewerProps {
+  host?: string;
+  filePath?: string;
+  rootPath?: string;
+  fileName?: string;
   localUrl: string;
   size: number;
   reloadNonce: number;
   defaultRenderer: "pdfjs" | "native";
   isRemote?: boolean;
+  osName?: string;
+  hasTargetRexBlock?: boolean;
+  targetRexBlock?: TargetRexBlock | null;
+  availableBlocks?: TargetRexBlock[];
   onOpenExternal?: () => void;
   onDownloadRemote?: () => void;
+  onSendToRex?: (targetBlock: TargetRexBlock) => void;
+  onSendSelectionToRex?: (anchor: SelectionAnchor, targetBlock: TargetRexBlock) => void;
+  onAddReviewComment?: (anchor: SelectionAnchor) => void;
 }
 
 export function PdfViewer({
+  host = "",
+  filePath = "",
+  rootPath = "",
+  fileName = "",
   localUrl,
   size,
   reloadNonce,
   defaultRenderer,
   isRemote,
+  osName = "",
+  hasTargetRexBlock = false,
+  targetRexBlock = null,
+  availableBlocks = [],
   onOpenExternal,
   onDownloadRemote,
+  onSendToRex,
+  onSendSelectionToRex,
+  onAddReviewComment,
 }: PdfViewerProps) {
   const [renderer, setRenderer] = useState<"pdfjs" | "native">(defaultRenderer);
   const [numPages, setNumPages] = useState(0);
@@ -32,8 +69,15 @@ export function PdfViewer({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [manualNonce, setManualNonce] = useState(0);
+  const [pill, setPill] = useState<{ x: number; y: number; anchor: SelectionAnchor } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    selectedText: string;
+  } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
   const docRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
 
   const srcUrl = localUrl ? `${localUrl}?v=${reloadNonce}-${manualNonce}` : "";
@@ -77,6 +121,8 @@ export function PdfViewer({
 
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
+    let textLayerTask: { cancel?: () => void } | null = null;
+    setPill(null);
 
     pdf.getPage(pageNum).then((page) => {
       if (cancelled) return;
@@ -95,11 +141,44 @@ export function PdfViewer({
       renderTask.promise.catch(() => {
         // Ignore cancellation errors on rapid page/zoom changes.
       });
+
+      // Render selectable text layer on top of canvas for Send Selection to Rex & Review Comments.
+      const layerEl = textLayerRef.current;
+      if (layerEl) {
+        layerEl.innerHTML = "";
+        layerEl.style.width = `${Math.floor(viewport.width)}px`;
+        layerEl.style.height = `${Math.floor(viewport.height)}px`;
+        layerEl.style.setProperty("--scale-factor", String(viewport.scale));
+
+        page
+          .getTextContent()
+          .then((textContent) => {
+            if (cancelled || !textLayerRef.current) return;
+            const TextLayerCtor = (pdfjsLib as unknown as {
+              TextLayer?: new (params: {
+                textContentSource: unknown;
+                container: HTMLElement;
+                viewport: unknown;
+              }) => { render: () => Promise<void>; cancel?: () => void };
+            }).TextLayer;
+            if (TextLayerCtor) {
+              const tl = new TextLayerCtor({
+                textContentSource: textContent,
+                container: textLayerRef.current,
+                viewport,
+              });
+              textLayerTask = tl;
+              void tl.render().catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
     });
 
     return () => {
       cancelled = true;
       renderTask?.cancel();
+      textLayerTask?.cancel?.();
     };
   }, [renderer, pageNum, numPages, scale, loading]);
 
@@ -109,6 +188,118 @@ export function PdfViewer({
       docRef.current = null;
     };
   }, []);
+
+  const handleMouseUp = () => {
+    window.requestAnimationFrame(() => {
+      if (!filePath || !onSendSelectionToRex) return;
+      const sel = window.getSelection();
+      const text = sel?.toString() ?? "";
+      if (!sel || sel.isCollapsed || !text.trim() || !textLayerRef.current) {
+        setPill(null);
+        return;
+      }
+      if (!textLayerRef.current.contains(sel.anchorNode)) {
+        setPill(null);
+        return;
+      }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setPill(null);
+        return;
+      }
+      setPill({
+        x: rect.left + rect.width / 2,
+        y: rect.top,
+        anchor: {
+          host,
+          path: filePath,
+          rootPath,
+          fileName: fileName || filePath.split(/[\\/]/).pop() || "document.pdf",
+          selectedText: text,
+          page: pageNum,
+        },
+      });
+    });
+  };
+
+  const mac = isMacOS(osName);
+
+  const menuEntries = useMemo<PopupMenuEntry[]>(() => {
+    if (!ctxMenu) return [];
+    const hasSel = ctxMenu.selectedText.trim().length > 0;
+    const anchor: SelectionAnchor = {
+      host,
+      path: filePath,
+      rootPath,
+      fileName: fileName || filePath.split(/[\\/]/).pop() || "document.pdf",
+      selectedText: ctxMenu.selectedText,
+      page: pageNum,
+    };
+
+    const items: PopupMenuEntry[] = [
+      {
+        type: "item",
+        label: "Copy",
+        shortcut: mac ? "⌘C" : "Ctrl+C",
+        icon: <Copy className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        disabled: !hasSel,
+        onSelect: () => {
+          void writeClipboardText(ctxMenu.selectedText);
+        },
+      },
+    ];
+
+    if (onAddReviewComment && filePath) {
+      items.push({
+        type: "item",
+        label: hasSel
+          ? `Add Review Comment (p.${pageNum})`
+          : `Add Review Comment on Page ${pageNum}`,
+        icon: <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent)]" />,
+        onSelect: () => onAddReviewComment(anchor),
+      });
+    }
+
+    if ((onSendSelectionToRex || onSendToRex) && filePath) {
+      items.push({ type: "separator" });
+      if (hasSel && onSendSelectionToRex) {
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            label: `Send Selection (p.${pageNum}) to Rex`,
+            onSelectBlock: (block) => onSendSelectionToRex(anchor, block),
+          })
+        );
+      } else if (onSendToRex) {
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            onSelectBlock: onSendToRex,
+          })
+        );
+      }
+    }
+
+    return items;
+  }, [
+    ctxMenu,
+    mac,
+    host,
+    filePath,
+    rootPath,
+    fileName,
+    pageNum,
+    availableBlocks,
+    targetRexBlock,
+    hasTargetRexBlock,
+    onAddReviewComment,
+    onSendSelectionToRex,
+    onSendToRex,
+  ]);
 
   return (
     <div className="flex flex-col h-full w-full bg-[var(--bg-base)]">
@@ -233,7 +424,21 @@ export function PdfViewer({
       {renderer === "native" ? (
         <iframe src={srcUrl} title="PDF Preview" className="flex-1 w-full h-full border-0 bg-[var(--bg-surface)]" />
       ) : (
-        <div className="flex-1 overflow-auto flex justify-center items-start p-6 bg-[var(--bg-base)]">
+        <div
+          onMouseDown={() => setPill(null)}
+          onMouseUp={handleMouseUp}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setPill(null);
+            setCtxMenu({
+              x: e.clientX,
+              y: e.clientY,
+              selectedText: window.getSelection()?.toString() ?? "",
+            });
+          }}
+          className="flex-1 overflow-auto flex justify-center items-start p-6 bg-[var(--bg-base)]"
+        >
           {loading ? (
             <div className="mt-16 text-sm text-[var(--text-muted)]">Rendering PDF...</div>
           ) : error ? (
@@ -248,9 +453,36 @@ export function PdfViewer({
               </button>
             </div>
           ) : (
-            <canvas ref={canvasRef} className="rounded shadow-lg border border-[var(--border-subtle)] bg-white" />
+            <div className="relative inline-block rounded shadow-lg border border-[var(--border-subtle)] bg-white overflow-hidden">
+              <canvas ref={canvasRef} className="block" />
+              <div ref={textLayerRef} className="loupe-pdf-text-layer" />
+            </div>
           )}
         </div>
+      )}
+
+      {pill && onSendSelectionToRex && onAddReviewComment && (
+        <SelectionPill
+          x={pill.x}
+          y={pill.y}
+          anchor={pill.anchor}
+          availableBlocks={availableBlocks}
+          targetRexBlock={targetRexBlock}
+          hasTargetRexBlock={hasTargetRexBlock}
+          onSendSelection={onSendSelectionToRex}
+          onAddComment={onAddReviewComment}
+          onDismiss={() => setPill(null)}
+        />
+      )}
+
+      {ctxMenu && (
+        <MenuPopup
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          width={260}
+          entries={menuEntries}
+          onClose={() => setCtxMenu(null)}
+        />
       )}
     </div>
   );

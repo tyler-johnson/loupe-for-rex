@@ -1419,3 +1419,315 @@
   background-color: rgba(245, 158, 11, 0.34) !important;
   box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.85);
 }
+
+/* ============================================================================
+   Diff Viewer & Review Styles (Theme-Aware across all 24 light & dark themes)
+   ============================================================================ */
+
+:root {
+  --diff-add-bg: rgba(34, 197, 94, 0.14);
+  --diff-add-word-bg: rgba(34, 197, 94, 0.32);
+  --diff-add-border: rgba(34, 197, 94, 0.48);
+  --diff-add-text: #4ade80;
+  --diff-del-bg: rgba(239, 68, 68, 0.14);
+  --diff-del-word-bg: rgba(239, 68, 68, 0.32);
+  --diff-del-border: rgba(239, 68, 68, 0.48);
+  --diff-del-text: #f87171;
+  --diff-hunk-bg: rgba(91, 138, 245, 0.12);
+}
+
+:root:not(.dark) {
+  --diff-add-bg: rgba(22, 163, 74, 0.13);
+  --diff-add-word-bg: rgba(22, 163, 74, 0.28);
+  --diff-add-border: rgba(22, 163, 74, 0.45);
+  --diff-add-text: #15803d;
+  --diff-del-bg: rgba(220, 38, 38, 0.12);
+  --diff-del-word-bg: rgba(220, 38, 38, 0.25);
+  --diff-del-border: rgba(220, 38, 38, 0.42);
+  --diff-del-text: #b91c1c;
+  --diff-hunk-bg: rgba(59, 106, 224, 0.1);
+}
+
+/* @codemirror/merge split & unified chrome */
+.cm-mergeView {
+  height: 100%;
+  overflow: auto;
+  background-color: var(--bg-base);
+}
+
+.cm-mergeViewEditors {
+  display: flex;
+  min-height: 100%;
+  width: 100%;
+}
+
+.cm-mergeViewEditor {
+  flex: 1 1 50%;
+  min-width: 0;
+  overflow: visible;
+}
+
+.cm-mergeViewEditor:first-child {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.cm-mergeView .cm-editor {
+  height: auto !important;
+  min-height: 100%;
+}
+
+.cm-mergeView .cm-scroller {
+  overflow: visible !important;
+}
+
+/* Split MergeView chunk highlights (left = removed, right = added) */
+.cm-merge-a .cm-changedLine {
+  background-color: var(--diff-del-bg) !important;
+}
+
+.cm-merge-a .cm-changedText {
+  background: var(--diff-del-word-bg) !important;
+  border-radius: 2px;
+}
+
+.cm-merge-b .cm-changedLine {
+  background-color: var(--diff-add-bg) !important;
+}
+
+.cm-merge-b .cm-changedText {
+  background: var(--diff-add-word-bg) !important;
+  border-radius: 2px;
+}
+
+.cm-merge-a .cm-changedLineGutter {
+  background-color: var(--diff-del-bg) !important;
+  border-left: 2px solid var(--diff-del-border);
+}
+
+.cm-merge-b .cm-changedLineGutter {
+  background-color: var(--diff-add-bg) !important;
+  border-left: 2px solid var(--diff-add-border);
+}
+
+/* Unified MergeView chunk highlights */
+.cm-merge-b.cm-editor .cm-deletedChunk {
+  background-color: var(--diff-del-bg) !important;
+  border-left: 2px solid var(--diff-del-border);
+}
+
+.cm-deletedChunk del {
+  text-decoration: none;
+  background-color: var(--diff-del-word-bg) !important;
+  border-radius: 2px;
+}
+
+.cm-changedText ins {
+  text-decoration: none;
+}
+
+.cm-collapsedLines {
+  padding: 4px 12px !important;
+  background: var(--bg-surface) !important;
+  color: var(--text-muted) !important;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-sans) !important;
+  font-size: 12px !important;
+  cursor: pointer;
+}
+
+.cm-collapsedLines:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text-heading) !important;
+}
+
+.cm-mergeSpacer {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    var(--border-subtle) 5px,
+    var(--border-subtle) 6px
+  ) !important;
+  opacity: 0.45;
+}
+
+/* Review comment gutter "+" button in CodeEditor / CodeDiffViewer */
+.cm-loupe-comment-gutter {
+  width: 20px;
+  cursor: pointer;
+}
+
+.cm-loupe-comment-gutter .cm-gutterElement {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.loupe-gutter-plus {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  opacity: 0;
+  transition: opacity 100ms ease, transform 100ms ease;
+}
+
+.cm-gutterElement:hover .loupe-gutter-plus,
+.loupe-gutter-plus.has-comment {
+  opacity: 1;
+}
+
+.loupe-gutter-plus:hover {
+  transform: scale(1.08);
+}
+
+/* Raw .diff / .patch line tinting in CodeEditor */
+.loupe-patch-add {
+  background-color: var(--diff-add-bg) !important;
+}
+
+.loupe-patch-del {
+  background-color: var(--diff-del-bg) !important;
+}
+
+.loupe-patch-hunk {
+  background-color: var(--diff-hunk-bg) !important;
+  color: var(--accent-text);
+}
+
+/* Rendered Markdown Rich Diff (Red/Green) */
+.loupe-markdown ins.loupe-diff-ins {
+  background-color: var(--diff-add-word-bg);
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1.5px solid var(--diff-add-border);
+  border-radius: 3px;
+  padding: 0.04em 0.16em;
+}
+
+.loupe-markdown del.loupe-diff-del {
+  background-color: var(--diff-del-word-bg);
+  color: var(--text-secondary);
+  text-decoration: line-through;
+  text-decoration-color: var(--diff-del-text);
+  border-radius: 3px;
+  padding: 0.04em 0.16em;
+}
+
+.loupe-markdown .loupe-md-diff-added {
+  background-color: var(--diff-add-bg);
+  border-left: 3px solid var(--diff-add-border);
+  border-radius: 0 6px 6px 0;
+  padding: 0.35em 0.9em;
+  margin: 0.85em 0;
+}
+
+.loupe-markdown .loupe-md-diff-added > :first-child {
+  margin-top: 0;
+}
+
+.loupe-markdown .loupe-md-diff-added > :last-child {
+  margin-bottom: 0;
+}
+
+.loupe-markdown .loupe-md-diff-removed {
+  background-color: var(--diff-del-bg);
+  border-left: 3px solid var(--diff-del-border);
+  border-radius: 0 6px 6px 0;
+  padding: 0.35em 0.9em;
+  margin: 0.85em 0;
+  opacity: 0.88;
+}
+
+.loupe-markdown .loupe-md-diff-removed p,
+.loupe-markdown .loupe-md-diff-removed li,
+.loupe-markdown .loupe-md-diff-removed h1,
+.loupe-markdown .loupe-md-diff-removed h2,
+.loupe-markdown .loupe-md-diff-removed h3,
+.loupe-markdown .loupe-md-diff-removed h4 {
+  text-decoration: line-through;
+  text-decoration-color: var(--diff-del-text);
+}
+
+.loupe-markdown .loupe-md-diff-removed > :first-child {
+  margin-top: 0;
+}
+
+.loupe-markdown .loupe-md-diff-removed > :last-child {
+  margin-bottom: 0;
+}
+
+.loupe-markdown .loupe-md-diff-code {
+  margin: 1em 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--code-bg);
+}
+
+.loupe-markdown .loupe-md-diff-code-lang {
+  padding: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.loupe-markdown .loupe-md-diff-code pre {
+  margin: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 0.6em 0 !important;
+}
+
+.loupe-markdown .loupe-diff-code-line {
+  display: block;
+  padding: 0 1em;
+  white-space: pre;
+}
+
+.loupe-markdown .loupe-diff-code-add {
+  background-color: var(--diff-add-bg);
+  color: var(--diff-add-text);
+}
+
+.loupe-markdown .loupe-diff-code-del {
+  background-color: var(--diff-del-bg);
+  color: var(--diff-del-text);
+}
+
+/* PDF.js selectable text layer overlay */
+.loupe-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  user-select: text;
+}
+
+.loupe-pdf-text-layer span,
+.loupe-pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.loupe-pdf-text-layer ::selection {
+  background: var(--cm-selection);
+}

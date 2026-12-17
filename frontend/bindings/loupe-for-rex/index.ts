@@ -4,6 +4,7 @@
 import * as AgentIntegrationService from "./agentintegrationservice.js";
 import * as DeepLinkService from "./deeplinkservice.js";
 import * as FileService from "./fileservice.js";
+import * as GitService from "./gitservice.js";
 import * as RexService from "./rexservice.js";
 import * as SettingsService from "./settingsservice.js";
 import * as UpdateService from "./updateservice.js";
@@ -14,6 +15,7 @@ export {
     AgentIntegrationService,
     DeepLinkService,
     FileService,
+    GitService,
     RexService,
     SettingsService,
     UpdateService,
@@ -39,6 +41,9 @@ export type {
     FileChangedEvent,
     FileContent,
     FileEntry,
+    GitChangedFile,
+    GitChangesResult,
+    GitFileDiffContent,
     ManualRoot,
     OpenTargetRequest,
     QuickOpenItem,

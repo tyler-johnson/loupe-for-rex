@@ -36,8 +36,23 @@ When the user asks to preview/open a file—or you just generated a primary visu
 
 Optional query parameters:
 - `&line=<1-based-line>` — jump to a line in the source editor
-- `&mode=preview|split|source` — choose initial view mode
+- `&mode=preview|split|source|diff|rich-diff` — choose initial view mode (`diff` opens side-by-side/unified or visual diff; `rich-diff` opens red/green rendered Markdown diff)
+- `&base=head|staged|branch|<git-ref>` — choose comparison base for diff mode (e.g., `head`, `staged`, `branch`, `main`, `origin/main`, or a commit SHA)
 - `&host=<rex-host>` — explicit remote host (auto-inferred from `$REX_BLOCK` when omitted)
+
+## Review Git Changes & Worktrees
+
+Open a specific file directly in Diff mode against a branch or base ref:
+
+```text
+loupe://open?block=$REX_BLOCK&path=src/app.ts&mode=diff&base=main
+```
+
+Open the Explorer Changes view for the current repo or git worktree (showing committed + uncommitted unmerged changes relative to merge-base):
+
+```text
+loupe://changes?block=$REX_BLOCK&base=main
+```
 
 ## Print Clickable `loupe://` Links
 

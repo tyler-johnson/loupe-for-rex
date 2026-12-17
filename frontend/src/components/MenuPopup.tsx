@@ -17,9 +17,14 @@ export type PopupMenuEntry =
       type: "item";
       id?: string;
       label: string;
+      sublabel?: string;
+      badge?: string;
+      rightLabel?: string;
+      title?: string;
       shortcut?: string;
       icon?: React.ReactNode;
       checked?: boolean;
+      selected?: boolean;
       disabled?: boolean;
       danger?: boolean;
       monoLabel?: boolean;
@@ -159,14 +164,14 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
   const hasAnyIconOrCheck = entries.some(
     (entry) => entry.type === "item" && (entry.icon !== undefined || entry.checked !== undefined)
   );
-  const subMenuLeft = pos.left + width + 228 > window.innerWidth;
+  const subMenuLeft = pos.left + width + 256 > window.innerWidth;
 
   const renderItemContent = (
     item: Extract<PopupMenuEntry, { type: "item" }>,
     showIconGutter: boolean
   ) => (
     <>
-      <span className="flex items-center gap-2.5 min-w-0">
+      <span className="flex items-center gap-2.5 min-w-0 flex-1">
         {showIconGutter && (
           <span className="w-4 h-4 flex items-center justify-center shrink-0">
             {item.checked ? (
@@ -176,16 +181,36 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
             )}
           </span>
         )}
-        <span
-          className={`truncate ${
-            item.monoLabel ? "font-mono text-xs" : ""
-          } ${item.accentLabel ? "text-[var(--accent-text)]" : ""}`}
-        >
-          {item.label}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`truncate leading-tight ${
+                item.monoLabel ? "font-mono text-xs" : ""
+              } ${item.accentLabel ? "text-[var(--accent-text)]" : ""}`}
+            >
+              {item.label}
+            </span>
+            {item.badge && (
+              <span className="text-[10px] font-mono px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] shrink-0">
+                {item.badge}
+              </span>
+            )}
+          </span>
+          {item.sublabel && (
+            <span className="block text-[11px] text-[var(--text-muted)] truncate leading-tight mt-0.5 font-normal">
+              {item.sublabel}
+            </span>
+          )}
         </span>
       </span>
       {item.submenu ? (
         <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+      ) : item.selected ? (
+        <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+      ) : item.rightLabel ? (
+        <span className="max-w-[96px] truncate text-[11px] text-[var(--text-muted)] shrink-0">
+          {item.rightLabel}
+        </span>
       ) : item.shortcut ? (
         <span className="text-[11.5px] font-mono text-[var(--text-muted)] shrink-0">
           {item.shortcut}
@@ -196,12 +221,15 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
 
   const buttonClass = (item: Extract<PopupMenuEntry, { type: "item" }>) => {
     if (item.disabled) {
-      return "w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] text-[var(--text-muted)] opacity-45 cursor-not-allowed";
+      return "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded text-left text-[13px] text-[var(--text-muted)] opacity-45 cursor-not-allowed";
     }
     if (item.danger) {
-      return "w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] text-[#ef4444] hover:bg-[#ef4444]/15 transition-colors cursor-pointer";
+      return "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded text-left text-[13px] text-[#ef4444] hover:bg-[#ef4444]/15 transition-colors cursor-pointer";
     }
-    return "w-full flex items-center justify-between gap-4 px-2.5 py-1.5 rounded text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer";
+    if (item.selected) {
+      return "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded text-left text-[13px] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium transition-colors cursor-pointer";
+    }
+    return "w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer";
   };
 
   const portalContent = (
@@ -272,7 +300,12 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
             const subHasGutter = entry.submenu.some(
               (sub) => sub.type === "item" && (sub.icon !== undefined || sub.checked !== undefined)
             );
-            const subHasHeader = entry.submenu.some((sub) => sub.type === "header");
+            const subIsRich = entry.submenu.some(
+              (sub) =>
+                sub.type === "header" ||
+                (sub.type === "item" &&
+                  (sub.sublabel !== undefined || sub.badge !== undefined || sub.selected !== undefined))
+            );
             return (
               <div
                 key={itemKey}
@@ -286,6 +319,7 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
                   type="button"
                   role="menuitem"
                   disabled={entry.disabled}
+                  title={entry.title}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (entry.disabled) return;
@@ -306,7 +340,7 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
                   >
                     <div
                       className={`${
-                        subHasHeader ? "w-[224px]" : "w-[196px]"
+                        subIsRich ? "w-[244px] max-h-[280px] overflow-y-auto space-y-0.5" : "w-[196px]"
                       } rounded-lg bg-[var(--bg-panel)] border border-[var(--border-strong)] shadow-2xl p-1.5`}
                     >
                       {entry.submenu.map((sub, subIdx) =>
@@ -339,6 +373,7 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
                             type="button"
                             role="menuitem"
                             disabled={sub.disabled}
+                            title={sub.title}
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
                               if (sub.disabled) return;
@@ -364,6 +399,7 @@ export function MenuPopup({ x, y, entries, width = 248, onClose }: MenuPopupProp
               type="button"
               role="menuitem"
               disabled={entry.disabled}
+              title={entry.title}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 if (entry.disabled) return;

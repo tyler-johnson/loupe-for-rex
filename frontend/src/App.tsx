@@ -22,6 +22,8 @@ import type {
   ExplorerTreeState,
   FileChangedEvent,
   FileEntry,
+  GitChangedFile,
+  GitChangesResult,
   ManualRoot,
   OpenTargetRequest,
   RexSession,
@@ -61,6 +63,10 @@ import {
   WriteFileRemote,
 } from "../bindings/loupe-for-rex/fileservice";
 import {
+  GetGitChanges,
+  GetGitFileDiffContent,
+} from "../bindings/loupe-for-rex/gitservice";
+import {
   GetDemoPreset,
   GetState,
   OpenInRex,
@@ -98,9 +104,15 @@ import {
 import {
   isPreviewBrowserKind,
   targetBlockKey,
+  type CompareAnchor,
   type ContextMenuState,
+  type ExplorerViewMode,
+  type GitDiffMode,
   type PromptDialogState,
+  type ReviewComment,
+  type SelectionAnchor,
   type TabContextMenuState,
+  type TabDiffState,
   type TabHistoryEntry,
   type TabItem,
   type TargetRexBlock,
@@ -120,6 +132,12 @@ import {
   treeNodeKey,
 } from "./lib/platform";
 import { writeClipboardText } from "./lib/clipboard";
+import {
+  formatReviewBatchPayload,
+  formatSelectionPayload,
+  mapMarkdownSelectionToLines,
+  parseDeepLinkBase,
+} from "./lib/reviewFormat";
 import { executeEditAction, initEditTargetTracking } from "./lib/editActions";
 import { isLightTheme, resolveEffectiveTheme } from "./lib/themes";
 import {
@@ -144,11 +162,16 @@ import { SettingsModal, type SettingsCategory } from "./components/SettingsModal
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { WorkspaceContextMenu, type WorkspaceMenuState } from "./components/WorkspaceContextMenu";
 import { CodeEditor } from "./components/viewers/CodeEditor";
+import { CodeDiffViewer } from "./components/viewers/CodeDiffViewer";
 import { MarkdownViewer } from "./components/viewers/MarkdownViewer";
+import { MarkdownDiffViewer } from "./components/viewers/MarkdownDiffViewer";
 import { HtmlPreview } from "./components/viewers/HtmlPreview";
+import { HtmlDiffViewer } from "./components/viewers/HtmlDiffViewer";
+import { ImageDiffViewer } from "./components/viewers/ImageDiffViewer";
 import { PdfViewer } from "./components/viewers/PdfViewer";
 import { MediaViewer } from "./components/viewers/MediaViewer";
 import { BinaryView } from "./components/viewers/BinaryView";
+import { ReviewCommentComposer, ReviewQueueBar } from "./components/ReviewQueueBar";
 
 const INITIAL_REX_STATE: RexState = {
   connecting: true,
@@ -492,6 +515,27 @@ export default function App() {
 
   const [tabs, setTabs] = useState<TabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+
+  // Git Changes, Diff & Inline Review state
+  const [explorerViewMode, setExplorerViewMode] = useState<ExplorerViewMode>("files");
+  const [gitChangesByRoot, setGitChangesByRoot] = useState<Record<string, GitChangesResult>>({});
+  const [gitModeByRoot, setGitModeByRoot] = useState<
+    Record<string, "working" | "staged" | "branch">
+  >({});
+  const [gitBaseRefByRoot, setGitBaseRefByRoot] = useState<Record<string, string>>({});
+  const [compareAnchor, setCompareAnchor] = useState<CompareAnchor | null>(null);
+  const [htmlDiffAsSource, setHtmlDiffAsSource] = useState<Record<string, boolean>>({});
+  const [reviewComments, setReviewComments] = useState<ReviewComment[]>([]);
+  const [pendingCommentDraft, setPendingCommentDraft] = useState<SelectionAnchor | null>(null);
+
+  const gitModeByRootRef = useRef(gitModeByRoot);
+  const gitBaseRefByRootRef = useRef(gitBaseRefByRoot);
+  const gitChangesByRootRef = useRef(gitChangesByRoot);
+  const allRootPathsRef = useRef<string[]>([]);
+  const gitRefreshTimerRef = useRef<number | null>(null);
+  gitModeByRootRef.current = gitModeByRoot;
+  gitBaseRefByRootRef.current = gitBaseRefByRoot;
+  gitChangesByRootRef.current = gitChangesByRoot;
 
   const [targetBlockMode, setTargetBlockMode] = useState<"auto" | "manual">("auto");
   const [manualBlockKey, setManualBlockKey] = useState<string>("");
@@ -928,6 +972,121 @@ export default function App() {
     return paths;
   }, [rexState.sessions, rexState.os, manualRoots, windowScope, workspacesState.workspaces]);
 
+  allRootPathsRef.current = allRootPaths;
+
+  const refreshGitChangesForRoot = useCallback(
+    async (
+      rootPath: string,
+      modeOverride?: "working" | "staged" | "branch",
+      baseRefOverride?: string
+    ) => {
+      if (!rootPath) return;
+      const key = scopedPathKey("", rootPath, osNameRef.current);
+      const mode = modeOverride ?? gitModeByRootRef.current[key] ?? "working";
+      const baseRef = baseRefOverride !== undefined ? baseRefOverride : (gitBaseRefByRootRef.current[key] ?? "");
+      try {
+        const res = await GetGitChanges(rootPath, mode, baseRef);
+        if (res) {
+          setGitChangesByRoot((prev) => ({ ...prev, [key]: res }));
+        }
+      } catch {
+        // ignore transient git errors
+      }
+    },
+    []
+  );
+
+  const refreshAllGitChanges = useCallback(
+    (specificRoot?: string) => {
+      if (specificRoot) {
+        void refreshGitChangesForRoot(specificRoot);
+        return;
+      }
+      for (const r of allRootPathsRef.current) {
+        void refreshGitChangesForRoot(r);
+      }
+    },
+    [refreshGitChangesForRoot]
+  );
+
+  const scheduleGitRefresh = useCallback(() => {
+    if (gitRefreshTimerRef.current !== null) {
+      window.clearTimeout(gitRefreshTimerRef.current);
+    }
+    gitRefreshTimerRef.current = window.setTimeout(() => {
+      gitRefreshTimerRef.current = null;
+      refreshAllGitChanges();
+    }, 350);
+  }, [refreshAllGitChanges]);
+
+  useEffect(() => {
+    refreshAllGitChanges();
+  }, [allRootPaths, refreshAllGitChanges]);
+
+  useEffect(() => {
+    return () => {
+      if (gitRefreshTimerRef.current !== null) {
+        window.clearTimeout(gitRefreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  const gitStatusByPath = useMemo<Record<string, GitChangedFile>>(() => {
+    const map: Record<string, GitChangedFile> = {};
+    for (const info of Object.values(gitChangesByRoot)) {
+      if (!info?.isRepo) continue;
+      for (const f of info.files ?? []) {
+        map[scopedPathKey("", f.path, rexState.os)] = f;
+      }
+    }
+    return map;
+  }, [gitChangesByRoot, rexState.os]);
+
+  const findGitInfoForPath = useCallback(
+    (filePath: string, rootPath?: string): GitChangesResult | null => {
+      if (!filePath && !rootPath) return null;
+      if (rootPath) {
+        const rk = scopedPathKey("", rootPath, osNameRef.current);
+        const direct = gitChangesByRootRef.current[rk];
+        if (direct?.isRepo) return direct;
+      }
+      let best: GitChangesResult | null = null;
+      for (const info of Object.values(gitChangesByRootRef.current)) {
+        if (!info?.isRepo || !info.repoRoot) continue;
+        if (
+          (filePath && pathWithinDir(info.repoRoot, filePath, "", osNameRef.current)) ||
+          (rootPath && pathWithinDir(info.repoRoot, rootPath, "", osNameRef.current))
+        ) {
+          if (!best || info.repoRoot.length > best.repoRoot.length) {
+            best = info;
+          }
+        }
+      }
+      return best;
+    },
+    []
+  );
+
+  const handleChangeGitModeForRoot = useCallback(
+    (rootPath: string, mode: "working" | "staged" | "branch") => {
+      const key = scopedPathKey("", rootPath, osNameRef.current);
+      gitModeByRootRef.current = { ...gitModeByRootRef.current, [key]: mode };
+      setGitModeByRoot((prev) => ({ ...prev, [key]: mode }));
+      void refreshGitChangesForRoot(rootPath, mode);
+    },
+    [refreshGitChangesForRoot]
+  );
+
+  const handleChangeGitBaseRefForRoot = useCallback(
+    (rootPath: string, baseRef: string) => {
+      const key = scopedPathKey("", rootPath, osNameRef.current);
+      gitBaseRefByRootRef.current = { ...gitBaseRefByRootRef.current, [key]: baseRef };
+      setGitBaseRefByRoot((prev) => ({ ...prev, [key]: baseRef }));
+      void refreshGitChangesForRoot(rootPath, "branch", baseRef);
+    },
+    [refreshGitChangesForRoot]
+  );
+
   const applyAgentIntegrationStatus = useCallback((st: AgentIntegrationStatus | null | undefined) => {
     setHasAgentIntegrationUpdate(
       Boolean(st && (st.agentsSkillOutdated || st.claudeSkillOutdated || st.claudeHookOutdated))
@@ -1032,11 +1191,13 @@ export default function App() {
       if (isAnyScopeOpen) {
         void loadDirectory("", payload.dirPath);
       }
+      scheduleGitRefresh();
     });
 
     const offFile = Events.On(FsFileChanged, (ev) => {
       const payload = ev.data as FileChangedEvent;
       if (!payload?.filePath) return;
+      scheduleGitRefresh();
       const key = scopedPathKey("", payload.filePath, osNameRef.current);
 
       const lastSave = recentSavesRef.current[key] ?? 0;
@@ -1098,7 +1259,7 @@ export default function App() {
       offWorkspaces();
       offSettings();
     };
-  }, [loadDirectory, refreshAgentIntegrationStatus, windowInstanceId, initialWorkspaceId]);
+  }, [loadDirectory, refreshAgentIntegrationStatus, scheduleGitRefresh, windowInstanceId, initialWorkspaceId]);
 
   const flushPersistTreeState = useCallback(
     (nextExpanded: Record<string, boolean>, nextCollapsed: Record<string, boolean>) => {
@@ -1447,6 +1608,9 @@ export default function App() {
           return "source";
         }
         if (requestedMode) {
+          if (requestedMode === "diff" || requestedMode === "rich-diff") {
+            return kind === "markdown" ? requestedMode : "diff";
+          }
           if (kind === "markdown") return requestedMode;
           if (kind === "html" || kind === "svg") {
             return requestedMode === "preview" ? "preview" : "source";
@@ -1623,11 +1787,367 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
+  );
+
+  const loadTabGitDiff = useCallback(
+    async (
+      tabId: string,
+      filePath: string,
+      rootPath: string,
+      mode: "working" | "staged" | "branch",
+      baseRef: string
+    ) => {
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                diff: {
+                  ...(t.diff ?? {
+                    mode,
+                    baseRef,
+                    baseRefResolved: "",
+                    baseLabel: baseRef || "HEAD",
+                    originalContent: "",
+                    modifiedContent: t.content,
+                    originalExists: false,
+                    modifiedExists: true,
+                    baseAssetUrl: "",
+                    workingAssetUrl: t.localUrl,
+                    isBinary: false,
+                    isTooLarge: false,
+                    readOnlyModified: mode === "staged",
+                    loading: true,
+                  }),
+                  mode,
+                  baseRef,
+                  loading: true,
+                  error: undefined,
+                },
+              }
+            : t
+        )
+      );
+
+      try {
+        const diff = await GetGitFileDiffContent(rootPath, filePath, mode, baseRef);
+        if (!diff) throw new Error("Empty diff response");
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  diff: {
+                    mode: (diff.mode as GitDiffMode) || mode,
+                    baseRef: diff.baseRef || baseRef,
+                    baseRefResolved: diff.baseRefResolved || "",
+                    baseLabel: diff.baseLabel || diff.baseRef || "HEAD",
+                    originalContent: diff.originalContent ?? "",
+                    modifiedContent: diff.modifiedContent ?? "",
+                    originalExists: Boolean(diff.originalExists),
+                    modifiedExists: Boolean(diff.modifiedExists),
+                    baseAssetUrl: diff.baseAssetUrl || "",
+                    workingAssetUrl: diff.workingAssetUrl || t.localUrl,
+                    isBinary: Boolean(diff.isBinary),
+                    isTooLarge: Boolean(diff.isTooLarge),
+                    readOnlyModified: Boolean(diff.readOnlyModified),
+                    oldRelPath: diff.oldRelPath || undefined,
+                    loading: false,
+                    error: undefined,
+                  },
+                }
+              : t
+          )
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  diff: {
+                    ...(t.diff ?? {
+                      mode,
+                      baseRef,
+                      baseRefResolved: "",
+                      baseLabel: baseRef || "HEAD",
+                      originalContent: "",
+                      modifiedContent: t.content,
+                      originalExists: false,
+                      modifiedExists: true,
+                      baseAssetUrl: "",
+                      workingAssetUrl: t.localUrl,
+                      isBinary: false,
+                      isTooLarge: false,
+                      readOnlyModified: mode === "staged",
+                      loading: false,
+                    }),
+                    loading: false,
+                    error: msg,
+                  },
+                }
+              : t
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const openFileDiff = useCallback(
+    async (
+      filePath: string,
+      rootPath: string,
+      options?: {
+        gitMode?: "working" | "staged" | "branch";
+        baseRef?: string;
+        preferredViewMode?: "diff" | "rich-diff";
+        line?: number;
+        preview?: boolean;
+      }
+    ) => {
+      const matchedInfo = findGitInfoForPath(filePath, rootPath);
+      const effectiveRoot = rootPath || matchedInfo?.repoRoot || filePath.replace(/[\\/][^\\/]+$/, "");
+      const rootKey = scopedPathKey("", effectiveRoot, osNameRef.current);
+      const gitMode = options?.gitMode ?? gitModeByRootRef.current[rootKey] ?? "working";
+      const baseRef =
+        options?.baseRef !== undefined
+          ? options.baseRef
+          : (gitBaseRefByRootRef.current[rootKey] ?? matchedInfo?.activeBaseRef ?? "");
+
+      const key = scopedPathKey("", filePath, osNameRef.current);
+      const fileName = filePath.split(/[\\/]/).pop() || filePath;
+      const dotIdx = fileName.lastIndexOf(".");
+      const ext = dotIdx >= 0 ? fileName.slice(dotIdx).toLowerCase() : "";
+      const isMd = ext === ".md" || ext === ".mdx" || ext === ".markdown";
+      const targetViewMode: ViewMode =
+        options?.preferredViewMode ?? (isMd ? "rich-diff" : "diff");
+
+      // Load git diff first so deleted files (absent from disk) still open cleanly!
+      let diffData: Awaited<ReturnType<typeof GetGitFileDiffContent>> = null;
+      try {
+        diffData = await GetGitFileDiffContent(effectiveRoot, filePath, gitMode, baseRef);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+        return;
+      }
+      if (!diffData) {
+        pushToast("Unable to load git diff for file", "error");
+        return;
+      }
+
+      const tabDiff: TabDiffState = {
+        mode: (diffData.mode as GitDiffMode) || gitMode,
+        baseRef: diffData.baseRef || baseRef,
+        baseRefResolved: diffData.baseRefResolved || "",
+        baseLabel: diffData.baseLabel || diffData.baseRef || "HEAD",
+        originalContent: diffData.originalContent ?? "",
+        modifiedContent: diffData.modifiedContent ?? "",
+        originalExists: Boolean(diffData.originalExists),
+        modifiedExists: Boolean(diffData.modifiedExists),
+        baseAssetUrl: diffData.baseAssetUrl || "",
+        workingAssetUrl: diffData.workingAssetUrl || "",
+        isBinary: Boolean(diffData.isBinary),
+        isTooLarge: Boolean(diffData.isTooLarge),
+        readOnlyModified: Boolean(diffData.readOnlyModified),
+        oldRelPath: diffData.oldRelPath || undefined,
+        loading: false,
+      };
+
+      const existing = tabsRef.current.find(
+        (t) =>
+          t.kind !== "newtab" &&
+          t.kind !== "web" &&
+          scopedPathKey(t.host, t.path, osNameRef.current) === key
+      );
+
+      if (existing) {
+        setActiveTabId(existing.id);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === existing.id
+              ? {
+                  ...t,
+                  viewMode: targetViewMode,
+                  preview: options?.preview ? t.preview : false,
+                  diff: tabDiff,
+                  jumpToLine: options?.line ?? t.jumpToLine,
+                  jumpToLineNonce: options?.line ? (t.jumpToLineNonce ?? 0) + 1 : t.jumpToLineNonce,
+                }
+              : t
+          )
+        );
+        return;
+      }
+
+      // If the file exists on disk, open it normally then attach diff state; if deleted, synthesize tab from git!
+      if (diffData.modifiedExists) {
+        await openFile("", filePath, effectiveRoot, false, {
+          mode: targetViewMode,
+          line: options?.line,
+          preview: options?.preview,
+        });
+        setTabs((prev) =>
+          prev.map((t) =>
+            !t.host && scopedPathKey("", t.path, osNameRef.current) === key
+              ? {
+                  ...t,
+                  viewMode: targetViewMode,
+                  diff: tabDiff,
+                }
+              : t
+          )
+        );
+        return;
+      }
+
+      // Deleted file: synthesize read-only diff tab directly from git data
+      const tabId = tabsRef.current.some((t) => t.id === key)
+        ? `${key}::${++newTabSeqRef.current}`
+        : key;
+      const syntheticTab: TabItem = {
+        id: tabId,
+        host: "",
+        path: diffData.filePath || filePath,
+        rootPath: diffData.repoRoot || effectiveRoot,
+        name: diffData.name || fileName,
+        ext: diffData.ext || ext,
+        kind: (diffData.kind || "text") as TabItem["kind"],
+        localUrl: diffData.workingAssetUrl || "",
+        encoding: diffData.isBinary ? "Binary" : "UTF-8",
+        size: 0,
+        modTime: 0,
+        isTooLarge: Boolean(diffData.isTooLarge),
+        diskContent: "",
+        content: "",
+        dirty: false,
+        preview: Boolean(options?.preview),
+        viewMode: targetViewMode,
+        diff: tabDiff,
+        externalChangePending: false,
+        reloadNonce: 0,
+        jumpToLine: options?.line,
+        jumpToLineNonce: options?.line ? 1 : undefined,
+        history: [{ kind: "file", host: "", path: diffData.filePath || filePath, rootPath: effectiveRoot, scrollX: 0, scrollY: 0 }],
+        historyIndex: 0,
+        loading: false,
+      };
+
+      setTabs((prev) => {
+        if (options?.preview) {
+          const previewIdx = prev.findIndex((t) => t.preview && !t.dirty);
+          if (previewIdx !== -1) {
+            const next = [...prev];
+            next[previewIdx] = syntheticTab;
+            return next;
+          }
+        }
+        return [...prev, syntheticTab];
+      });
+      setActiveTabId(tabId);
+    },
+    [findGitInfoForPath, openFile, pushToast]
+  );
+
+  const openCompareFiles = useCallback(
+    async (base: CompareAnchor, target: CompareAnchor) => {
+      try {
+        const baseFc = base.host ? await ReadFileRemote(base.host, base.path) : await ReadFile(base.path);
+        const targetFc = target.host
+          ? await ReadFileRemote(target.host, target.path)
+          : await ReadFile(target.path);
+        if (!baseFc || !targetFc) {
+          pushToast("Unable to read files for comparison", "error");
+          return;
+        }
+
+        const isMd = targetFc.kind === "markdown";
+        const targetMode: ViewMode = isMd ? "rich-diff" : "diff";
+        const compareDiff: TabDiffState = {
+          mode: "compare",
+          baseRef: base.path,
+          baseRefResolved: base.path,
+          baseLabel: base.name,
+          originalContent: baseFc.content ?? "",
+          modifiedContent: targetFc.content ?? "",
+          originalExists: true,
+          modifiedExists: true,
+          baseAssetUrl: baseFc.localUrl || "",
+          workingAssetUrl: targetFc.localUrl || "",
+          isBinary: baseFc.kind === "binary" || targetFc.kind === "binary",
+          isTooLarge: Boolean(baseFc.isTooLarge || targetFc.isTooLarge),
+          readOnlyModified: Boolean(target.host),
+          comparePath: base.path,
+          compareName: base.name,
+          loading: false,
+        };
+
+        await openFile(target.host, target.path, target.rootPath, false, {
+          mode: targetMode,
+          preview: false,
+        });
+        const targetKey = scopedPathKey(target.host, target.path, osNameRef.current);
+        setTabs((prev) =>
+          prev.map((t) =>
+            scopedPathKey(t.host, t.path, osNameRef.current) === targetKey
+              ? { ...t, viewMode: targetMode, diff: compareDiff }
+              : t
+          )
+        );
+        setCompareAnchor(null);
+      } catch (err) {
+        pushToast(
+          `Compare failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+    [openFile, pushToast]
   );
 
   const handleOpenTarget = useCallback(
     async (req: OpenTargetRequest) => {
+      // Handle `loupe://changes?block=...&base=...`
+      if (req?.action === "changes") {
+        setSidebarOpen(true);
+        setExplorerViewMode("changes");
+        const parsedBase = parseDeepLinkBase(req.base);
+        const candidateRoots: string[] = [];
+        const targetDir = (req.rootPath || req.path || "").trim();
+        if (targetDir && !req.host) {
+          candidateRoots.push(targetDir);
+        }
+        for (const r of allRootPathsRef.current) {
+          if (
+            !candidateRoots.some(
+              (c) => normalizePathKey(c, osNameRef.current) === normalizePathKey(r, osNameRef.current)
+            )
+          ) {
+            if (!targetDir || pathWithinDir(r, targetDir, "", osNameRef.current) || pathWithinDir(targetDir, r, "", osNameRef.current)) {
+              candidateRoots.push(r);
+            }
+          }
+        }
+        const rootsToUpdate =
+          candidateRoots.length > 0 ? candidateRoots : allRootPathsRef.current;
+        for (const r of rootsToUpdate) {
+          const rk = scopedPathKey("", r, osNameRef.current);
+          gitModeByRootRef.current = { ...gitModeByRootRef.current, [rk]: parsedBase.mode };
+          setGitModeByRoot((prev) => ({ ...prev, [rk]: parsedBase.mode }));
+          if (parsedBase.baseRef) {
+            gitBaseRefByRootRef.current = {
+              ...gitBaseRefByRootRef.current,
+              [rk]: parsedBase.baseRef,
+            };
+            setGitBaseRefByRoot((prev) => ({ ...prev, [rk]: parsedBase.baseRef }));
+          }
+          void refreshGitChangesForRoot(r, parsedBase.mode, parsedBase.baseRef);
+        }
+        return;
+      }
+
       const targetPath = req?.path?.trim() || "";
       if (!targetPath) {
         pushToast("Unable to open target: missing file path", "error");
@@ -1651,15 +2171,28 @@ export default function App() {
         }
       }
 
-      const mode: ViewMode | undefined =
-        req.mode === "preview" || req.mode === "split" || req.mode === "source"
-          ? req.mode
-          : undefined;
       const line = req.line && req.line > 0 ? req.line : undefined;
       const fallbackRoot =
         req.rootPath?.trim() ||
         targetPath.replace(/[\\/][^\\/]+$/, "") ||
         targetPath;
+
+      if (!targetHost && (req.mode === "diff" || req.mode === "rich-diff")) {
+        const parsedBase = parseDeepLinkBase(req.base);
+        await openFileDiff(targetPath, fallbackRoot, {
+          gitMode: parsedBase.mode,
+          baseRef: parsedBase.baseRef,
+          preferredViewMode: req.mode === "rich-diff" ? "rich-diff" : "diff",
+          line,
+          preview: false,
+        });
+        return;
+      }
+
+      const mode: ViewMode | undefined =
+        req.mode === "preview" || req.mode === "split" || req.mode === "source"
+          ? req.mode
+          : undefined;
 
       await openFile(targetHost, targetPath, fallbackRoot, false, {
         mode,
@@ -1667,7 +2200,7 @@ export default function App() {
         toastOnError: true,
       });
     },
-    [openFile, pushToast]
+    [openFile, openFileDiff, pushToast, refreshGitChangesForRoot]
   );
 
   // Bootstrap torn-off secondary windows with their initial tab payload.
@@ -2131,13 +2664,16 @@ export default function App() {
           target.host ? `Saved ${target.name} (${target.host})` : `Saved ${target.name}`,
           "success"
         );
+        if (!target.host) {
+          scheduleGitRefresh();
+        }
       } catch (err) {
         pushToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, "error");
       } finally {
         savingTabIdsRef.current.delete(tabId);
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const reloadTabFromDisk = useCallback(
@@ -2186,11 +2722,26 @@ export default function App() {
               : t
           )
         );
+        if (!target.host && target.diff && target.diff.mode !== "compare") {
+          const effRoot =
+            target.rootPath || target.path.replace(/[\\/][^\\/]+$/, "");
+          void loadTabGitDiff(
+            tabId,
+            target.path,
+            effRoot,
+            target.diff.mode === "staged"
+              ? "staged"
+              : target.diff.mode === "branch"
+                ? "branch"
+                : "working",
+            target.diff.baseRef
+          );
+        }
       } catch (err) {
         pushToast(`Reload failed: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [pushToast]
+    [pushToast, loadTabGitDiff]
   );
 
   const updateTabScroll = useCallback((tabId: string, scrollX: number, scrollY: number) => {
@@ -2700,9 +3251,43 @@ export default function App() {
     });
   }, [activeTab]);
 
-  const changeViewMode = useCallback((tabId: string, mode: ViewMode) => {
-    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, viewMode: mode } : t)));
-  }, []);
+  const changeViewMode = useCallback(
+    (tabId: string, mode: ViewMode) => {
+      const cur = tabsRef.current.find((t) => t.id === tabId);
+      setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, viewMode: mode } : t)));
+      if ((mode === "diff" || mode === "rich-diff") && cur && !cur.host && cur.path && !cur.diff) {
+        const info = findGitInfoForPath(cur.path, cur.rootPath);
+        const effRoot = cur.rootPath || info?.repoRoot || cur.path.replace(/[\\/][^\\/]+$/, "");
+        const rk = scopedPathKey("", effRoot, osNameRef.current);
+        const gitMode = gitModeByRootRef.current[rk] ?? "working";
+        const baseRef = gitBaseRefByRootRef.current[rk] ?? info?.activeBaseRef ?? "";
+        void loadTabGitDiff(tabId, cur.path, effRoot, gitMode, baseRef);
+      }
+    },
+    [findGitInfoForPath, loadTabGitDiff]
+  );
+
+  const toggleTabDiffMode = useCallback(
+    (tabId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.host || !tab.path) return;
+      const isDiff = tab.viewMode === "diff" || tab.viewMode === "rich-diff";
+      if (isDiff) {
+        const s = settingsRef.current;
+        const normalMode: ViewMode =
+          tab.kind === "markdown"
+            ? (s.defaultMarkdownView as ViewMode)
+            : tab.kind === "html" || tab.kind === "svg"
+              ? (s.defaultHtmlView as ViewMode)
+              : defaultViewModeForKind(tab.kind);
+        changeViewMode(tabId, normalMode);
+        return;
+      }
+      const targetMode: ViewMode = tab.kind === "markdown" ? "rich-diff" : "diff";
+      changeViewMode(tabId, targetMode);
+    },
+    [changeViewMode]
+  );
 
   const cycleActiveViewMode = useCallback(() => {
     if (!activeTabId) return;
@@ -2710,7 +3295,15 @@ export default function App() {
     if (!tab) return;
     if (tab.kind === "markdown") {
       const next: ViewMode =
-        tab.viewMode === "preview" ? "split" : tab.viewMode === "split" ? "source" : "preview";
+        tab.viewMode === "rich-diff"
+          ? "diff"
+          : tab.viewMode === "diff"
+            ? "preview"
+            : tab.viewMode === "preview"
+              ? "split"
+              : tab.viewMode === "split"
+                ? "source"
+                : "preview";
       changeViewMode(tab.id, next);
     } else if (tab.kind === "html" || tab.kind === "svg") {
       changeViewMode(tab.id, tab.viewMode === "preview" ? "source" : "preview");
@@ -2792,7 +3385,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const handlePickFolderWorkspace = useCallback(async () => {
@@ -2820,7 +3413,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const handleCloseWorkspaceWindow = useCallback(async (workspaceId: string) => {
@@ -2842,7 +3435,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const handleRemoveWorkspace = useCallback(
@@ -2857,7 +3450,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const handleFocusMain = useCallback(async () => {
@@ -2922,7 +3515,7 @@ export default function App() {
         );
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const handleDownloadRemote = useCallback(
@@ -2937,7 +3530,7 @@ export default function App() {
         pushToast(`Download failed: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   const resolveSendTargetBlock = useCallback(
@@ -3036,6 +3629,110 @@ export default function App() {
     [resolveSendTargetBlock, pushToast]
   );
 
+  const handleSendSelectionToRex = useCallback(
+    async (anchor: SelectionAnchor, targetBlock?: TargetRexBlock) => {
+      const target =
+        targetBlock ?? resolveSendTargetBlock(anchor.host, anchor.path, anchor.rootPath);
+      if (!target) {
+        pushToast("No target Rex terminal block available", "error");
+        return;
+      }
+      const useMode = settingsRef.current.defaultRexPathFormat as "at" | "relative" | "absolute";
+      const effectiveRoot = target.host === anchor.host && target.cwd ? target.cwd : anchor.rootPath;
+      try {
+        const formattedPath = await FormatPathForRex(anchor.path, effectiveRoot, useMode);
+        const payload = formatSelectionPayload(formattedPath, anchor);
+        const suffix =
+          !payload.endsWith("\n") && settingsRef.current.appendTrailingSpaceOnSend ? " " : "";
+        await SendToBlock(target.host, target.sessionId, target.blockId, payload + suffix);
+        const targetPrefix = target.host ? `[${target.host}] ` : "";
+        const targetTitle = target.title || target.blockLabel;
+        pushToast(
+          `Sent selection from ${anchor.fileName} → ${targetPrefix}${targetTitle}`,
+          "success"
+        );
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [resolveSendTargetBlock, pushToast]
+  );
+
+  const handleAddReviewCommentDraft = useCallback((anchor: SelectionAnchor) => {
+    setPendingCommentDraft(anchor);
+  }, []);
+
+  const handleSubmitReviewComment = useCallback(
+    (anchor: SelectionAnchor, body: string) => {
+      const next: ReviewComment = {
+        id: `rc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        host: anchor.host,
+        path: anchor.path,
+        rootPath: anchor.rootPath,
+        fileName: anchor.fileName,
+        startLine: anchor.startLine,
+        endLine: anchor.endLine,
+        heading: anchor.heading,
+        page: anchor.page,
+        diffSide: anchor.diffSide,
+        diffBaseLabel: anchor.diffBaseLabel,
+        selectedText: anchor.selectedText,
+        body,
+        createdAt: Date.now(),
+      };
+      setReviewComments((prev) => [...prev, next]);
+      setPendingCommentDraft(null);
+      pushToast(`Queued review comment on ${anchor.fileName}`, "info");
+    },
+    [pushToast]
+  );
+
+  const handleSendReviewBatch = useCallback(
+    async (targetBlock: TargetRexBlock, clearAfter: boolean) => {
+      if (reviewComments.length === 0) return;
+      const useMode = settingsRef.current.defaultRexPathFormat as "at" | "relative" | "absolute";
+      try {
+        const formattedItems = await Promise.all(
+          reviewComments.map(async (comment) => {
+            const effectiveRoot =
+              targetBlock.host === comment.host && targetBlock.cwd
+                ? targetBlock.cwd
+                : comment.rootPath;
+            const formattedPath = await FormatPathForRex(comment.path, effectiveRoot, useMode);
+            return { comment, formattedPath };
+          })
+        );
+        const payload = formatReviewBatchPayload(formattedItems);
+        if (!payload) return;
+        await SendToBlock(targetBlock.host, targetBlock.sessionId, targetBlock.blockId, payload);
+        const targetPrefix = targetBlock.host ? `[${targetBlock.host}] ` : "";
+        const targetTitle = targetBlock.title || targetBlock.blockLabel;
+        pushToast(
+          `Sent ${reviewComments.length} review ${
+            reviewComments.length === 1 ? "comment" : "comments"
+          } → ${targetPrefix}${targetTitle}`,
+          "success"
+        );
+        if (clearAfter) {
+          setReviewComments([]);
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [reviewComments, pushToast]
+  );
+
+  const handleJumpToReviewComment = useCallback(
+    (comment: ReviewComment) => {
+      void openFile(comment.host, comment.path, comment.rootPath, false, {
+        line: comment.startLine,
+        preview: false,
+      });
+    },
+    [openFile]
+  );
+
   const handleCopyPath = useCallback(
     async (filePath: string, rootPath: string, mode: "at" | "relative" | "absolute") => {
       try {
@@ -3051,7 +3748,7 @@ export default function App() {
         pushToast("Clipboard copy failed", "error");
       }
     },
-    [pushToast]
+    [pushToast, scheduleGitRefresh]
   );
 
   // Unified command dispatcher for custom top-bar menus AND macOS native menu bar.
@@ -3273,6 +3970,31 @@ export default function App() {
       } else if (key === "t" && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         openNewTab();
+      } else if (key === "l" && e.shiftKey && !e.altKey) {
+        if (e.defaultPrevented) return;
+        const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
+        if (curTab && curTab.path && curTab.kind !== "newtab" && curTab.kind !== "web") {
+          e.preventDefault();
+          const selectedText = window.getSelection()?.toString() ?? "";
+          if (selectedText.trim()) {
+            const loc =
+              curTab.kind === "markdown"
+                ? mapMarkdownSelectionToLines(curTab.content, selectedText)
+                : {};
+            void handleSendSelectionToRex({
+              host: curTab.host,
+              path: curTab.path,
+              rootPath: curTab.rootPath,
+              fileName: curTab.name,
+              selectedText,
+              startLine: loc.startLine,
+              endLine: loc.endLine,
+              heading: loc.heading,
+            });
+          } else {
+            void handleSendToRex(curTab.host, curTab.path, curTab.rootPath);
+          }
+        }
       } else if (key === "l" && !e.shiftKey && !e.altKey) {
         const curTab = activeTabId ? tabsRef.current.find((t) => t.id === activeTabId) : null;
         if (curTab && isPreviewBrowserKind(curTab.kind) && curTab.viewMode !== "source") {
@@ -3346,6 +4068,8 @@ export default function App() {
     workspaceSwitcherOpen,
     openWorkspaceSwitcherPopover,
     handleFocusMain,
+    handleSendSelectionToRex,
+    handleSendToRex,
   ]);
 
   // Sidebar drag resize (works cleanly for both Left and Right docked positions, persists on mouseup).
@@ -3536,6 +4260,36 @@ export default function App() {
     return lastSet.length >= 2 && lastSet.some((id) => !openWorkspaceIds.has(id));
   }, [workspacesState.lastMultiWindowSet, openWorkspaceIds]);
 
+  const activeTabGitInfo = useMemo(() => {
+    if (!activeTab || activeTab.host || !activeTab.path) return null;
+    return findGitInfoForPath(activeTab.path, activeTab.rootPath);
+  }, [activeTab, findGitInfoForPath, gitChangesByRoot]);
+
+  const activeTabHasGitChanges = useMemo(() => {
+    if (!activeTab || activeTab.host || !activeTab.path) return false;
+    return Boolean(gitStatusByPath[scopedPathKey("", activeTab.path, rexState.os)]);
+  }, [activeTab, gitStatusByPath, rexState.os]);
+
+  const activeTabReviewComments = useMemo(() => {
+    if (!activeTab || !activeTab.path) return [];
+    const key = scopedPathKey(activeTab.host, activeTab.path, rexState.os);
+    return reviewComments.filter(
+      (c) => scopedPathKey(c.host, c.path, rexState.os) === key
+    );
+  }, [activeTab, reviewComments, rexState.os]);
+
+  const activeTabCompareTarget = useMemo<CompareAnchor | null>(() => {
+    if (!activeTab || !activeTab.path || activeTab.kind === "newtab" || activeTab.kind === "web") {
+      return null;
+    }
+    return {
+      host: activeTab.host,
+      path: activeTab.path,
+      rootPath: activeTab.rootPath,
+      name: activeTab.name,
+    };
+  }, [activeTab]);
+
   const sidebarElement = sidebarOpen ? (
     <Sidebar
       width={sidebarWidth}
@@ -3628,9 +4382,29 @@ export default function App() {
       onCollapseAllDirs={handleCollapseAllDirs}
       onAddManualFolder={() => void handleAddManualFolder()}
       onRemoveManualRoot={(p) => void handleRemoveManualRoot(p)}
-      onOpenQuickOpen={() => setQuickOpenOpen(true)}
       onTogglePinnedCollapsed={() =>
         updateSettings({ pinnedCollapsed: !settingsRef.current.pinnedCollapsed })
+      }
+      explorerViewMode={explorerViewMode}
+      onChangeExplorerViewMode={(mode) => {
+        setExplorerViewMode(mode);
+        if (mode === "changes") {
+          refreshAllGitChanges();
+        }
+      }}
+      gitChangesByRoot={gitChangesByRoot}
+      gitModeByRoot={gitModeByRoot}
+      gitBaseRefByRoot={gitBaseRefByRoot}
+      gitStatusByPath={gitStatusByPath}
+      onChangeGitModeForRoot={handleChangeGitModeForRoot}
+      onChangeGitBaseRefForRoot={handleChangeGitBaseRefForRoot}
+      onRefreshGitChanges={refreshAllGitChanges}
+      onSelectChangedFile={(repoRoot, file, gitMode, baseRef, persistent) =>
+        void openFileDiff(file.path, repoRoot, {
+          gitMode,
+          baseRef,
+          preview: !persistent,
+        })
       }
     />
   ) : null;
@@ -3707,6 +4481,8 @@ export default function App() {
               tabs={tabs}
               activeTabId={activeTabId}
               osName={rexState.os}
+              activeTabInGitRepo={Boolean(activeTabGitInfo?.isRepo)}
+              activeTabHasGitChanges={activeTabHasGitChanges}
               onSelectTab={(id) => setActiveTabId(id)}
               onNewTab={openNewTab}
               onPinTab={pinTab}
@@ -3729,6 +4505,7 @@ export default function App() {
                 });
               }}
               onChangeViewMode={changeViewMode}
+              onToggleDiffMode={toggleTabDiffMode}
               onSaveActive={() => activeTabId && void saveTab(activeTabId)}
             />
           )}
@@ -3766,10 +4543,12 @@ export default function App() {
             </div>
           )}
 
-          {/* Unified browser bar for all preview tabs & New Tab (never on code/binary/source view) */}
+          {/* Unified browser bar for all preview tabs & New Tab (never on code/binary/source/diff view) */}
           {activeTab &&
             isPreviewBrowserKind(activeTab.kind) &&
-            activeTab.viewMode !== "source" && (
+            activeTab.viewMode !== "source" &&
+            activeTab.viewMode !== "diff" &&
+            activeTab.viewMode !== "rich-diff" && (
               <BrowserBar
                 displayUrl={
                   activeTab.kind === "newtab"
@@ -3818,7 +4597,14 @@ export default function App() {
           <div className="flex-1 min-h-0 relative overflow-hidden">
             {/* Single stable slot for HTML/web preview so drilling into images/videos/PDF/markdown keeps the iframe mounted & hidden */}
             {(() => {
-              if (!activeTab || activeTab.loading || activeTab.error || activeTab.isTooLarge) {
+              if (
+                !activeTab ||
+                activeTab.loading ||
+                activeTab.error ||
+                activeTab.isTooLarge ||
+                activeTab.viewMode === "diff" ||
+                activeTab.viewMode === "rich-diff"
+              ) {
                 return null;
               }
               const isActiveHtmlOrWeb = activeTab.kind === "html" || activeTab.kind === "web";
@@ -3850,6 +4636,7 @@ export default function App() {
                   kind={slotKind}
                   host={slotHost}
                   filePath={slotPath}
+                  rootPath={isActiveHtmlOrWeb ? activeTab.rootPath : keptHtmlFrame!.rootPath}
                   fileName={slotName}
                   content={slotContent}
                   localUrl={slotLocalUrl}
@@ -3872,6 +4659,8 @@ export default function App() {
                   osName={rexState.os}
                   hasTargetRexBlock={availableBlocks.length > 0}
                   targetRexBlock={effectiveTargetBlock}
+                  availableBlocks={availableBlocks}
+                  reviewComments={activeTabReviewComments}
                   onToggleWordWrap={toggleWordWrap}
                   onCopyRelativePath={() =>
                     void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -3879,9 +4668,15 @@ export default function App() {
                   onCopyAbsolutePath={() =>
                     void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
                   }
-                  onSendToRex={(mode) =>
-                    void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                  onSendToRex={(targetBlock) =>
+                    void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, undefined, {
+                      targetBlock,
+                    })
                   }
+                  onSendSelectionToRex={(anchor, targetBlock) =>
+                    void handleSendSelectionToRex(anchor, targetBlock)
+                  }
+                  onAddReviewComment={handleAddReviewCommentDraft}
                   onBack={() => void navigateTabHistory(activeTab.id, -1)}
                   onForward={() => void navigateTabHistory(activeTab.id, 1)}
                   onChange={(val) => handleEditorChange(activeTab.id, val)}
@@ -4002,6 +4797,269 @@ export default function App() {
                   <div className="text-xs text-[var(--text-secondary)]">{activeTab.error}</div>
                 </div>
               </div>
+            ) : activeTab.viewMode === "diff" || activeTab.viewMode === "rich-diff" ? (
+              (() => {
+                const diff = activeTab.diff;
+                if (!diff || (diff.loading && !diff.originalContent && !diff.baseAssetUrl && !diff.modifiedContent)) {
+                  return (
+                    <div className="h-full flex items-center justify-center text-sm text-[var(--text-muted)]">
+                      Loading diff for {activeTab.name}...
+                    </div>
+                  );
+                }
+                if (diff.error) {
+                  return (
+                    <div className="h-full flex items-center justify-center p-6">
+                      <div className="rounded-xl bg-[var(--bg-panel)] border border-[var(--border-strong)] p-5 text-center space-y-2 max-w-md">
+                        <div className="text-sm font-medium text-[#ef4444]">
+                          Unable to load diff
+                        </div>
+                        <div className="text-xs text-[var(--text-secondary)]">{diff.error}</div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const effRoot =
+                  activeTab.rootPath ||
+                  activeTabGitInfo?.repoRoot ||
+                  activeTab.path.replace(/[\\/][^\\/]+$/, "");
+                const availableRefs = activeTabGitInfo?.availableRefs ?? [];
+                const handleDiffModeChange =
+                  diff.mode === "compare"
+                    ? undefined
+                    : (nextMode: "working" | "staged" | "branch") => {
+                        const nextRef =
+                          nextMode === "branch"
+                            ? diff.baseRef && diff.baseRef !== "HEAD"
+                              ? diff.baseRef
+                              : activeTabGitInfo?.defaultBaseRef || ""
+                            : "";
+                        void loadTabGitDiff(activeTab.id, activeTab.path, effRoot, nextMode, nextRef);
+                      };
+                const handleDiffRefChange =
+                  diff.mode === "compare"
+                    ? undefined
+                    : (nextRef: string) => {
+                        void loadTabGitDiff(activeTab.id, activeTab.path, effRoot, "branch", nextRef);
+                      };
+                const handleDiffRefresh =
+                  diff.mode === "compare"
+                    ? undefined
+                    : () => {
+                        void loadTabGitDiff(
+                          activeTab.id,
+                          activeTab.path,
+                          effRoot,
+                          diff.mode === "staged"
+                            ? "staged"
+                            : diff.mode === "branch"
+                              ? "branch"
+                              : "working",
+                          diff.baseRef
+                        );
+                      };
+
+                if (activeTab.kind === "image") {
+                  return (
+                    <ImageDiffViewer
+                      key={`img-diff-${activeTab.id}`}
+                      name={activeTab.name}
+                      baseUrl={diff.baseAssetUrl}
+                      workingUrl={diff.workingAssetUrl || activeTab.localUrl}
+                      originalExists={diff.originalExists}
+                      modifiedExists={diff.modifiedExists}
+                      mode={diff.mode}
+                      baseLabel={diff.baseLabel}
+                      activeBaseRef={diff.baseRef}
+                      availableRefs={availableRefs}
+                      compareName={diff.compareName}
+                      oldRelPath={diff.oldRelPath}
+                      reloadNonce={activeTab.reloadNonce}
+                      defaultCheckerboard={settings.imageCheckerboard}
+                      loading={diff.loading}
+                      onChangeMode={handleDiffModeChange}
+                      onChangeBaseRef={handleDiffRefChange}
+                      onRefresh={handleDiffRefresh}
+                    />
+                  );
+                }
+
+                if (
+                  (activeTab.kind === "html" || activeTab.kind === "svg") &&
+                  !htmlDiffAsSource[activeTab.id]
+                ) {
+                  return (
+                    <HtmlDiffViewer
+                      key={`html-diff-${activeTab.id}`}
+                      kind={activeTab.kind}
+                      name={activeTab.name}
+                      baseUrl={diff.baseAssetUrl}
+                      workingUrl={diff.workingAssetUrl || activeTab.localUrl}
+                      originalExists={diff.originalExists}
+                      modifiedExists={diff.modifiedExists}
+                      mode={diff.mode}
+                      baseLabel={diff.baseLabel}
+                      activeBaseRef={diff.baseRef}
+                      availableRefs={availableRefs}
+                      compareName={diff.compareName}
+                      oldRelPath={diff.oldRelPath}
+                      reloadNonce={activeTab.reloadNonce}
+                      defaultCheckerboard={settings.imageCheckerboard}
+                      loading={diff.loading}
+                      onChangeMode={handleDiffModeChange}
+                      onChangeBaseRef={handleDiffRefChange}
+                      onRefresh={handleDiffRefresh}
+                      onSwitchToSourceDiff={() =>
+                        setHtmlDiffAsSource((prev) => ({ ...prev, [activeTab.id]: true }))
+                      }
+                    />
+                  );
+                }
+
+                const liveModified =
+                  diff.readOnlyModified || diff.mode === "staged"
+                    ? diff.modifiedContent
+                    : activeTab.content;
+
+                if (activeTab.kind === "markdown" && activeTab.viewMode === "rich-diff") {
+                  return (
+                    <MarkdownDiffViewer
+                      key={`md-rich-diff-${activeTab.id}`}
+                      host={activeTab.host}
+                      filePath={activeTab.path}
+                      rootPath={activeTab.rootPath}
+                      fileName={activeTab.name}
+                      localUrl={activeTab.localUrl}
+                      original={diff.originalContent}
+                      modified={liveModified}
+                      mode={diff.mode}
+                      baseLabel={diff.baseLabel}
+                      activeBaseRef={diff.baseRef}
+                      availableRefs={availableRefs}
+                      compareName={diff.compareName}
+                      oldRelPath={diff.oldRelPath}
+                      loading={diff.loading}
+                      settings={settings}
+                      osName={rexState.os}
+                      hasTargetRexBlock={availableBlocks.length > 0}
+                      targetRexBlock={effectiveTargetBlock}
+                      availableBlocks={availableBlocks}
+                      onChangeMode={handleDiffModeChange}
+                      onChangeBaseRef={handleDiffRefChange}
+                      onRefresh={handleDiffRefresh}
+                      onSwitchToSourceDiff={() => changeViewMode(activeTab.id, "diff")}
+                      onCopyRelativePath={() =>
+                        void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
+                      }
+                      onCopyAbsolutePath={() =>
+                        void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
+                      }
+                      onSendToRex={(targetBlock) =>
+                        void handleSendToRex(
+                          activeTab.host,
+                          activeTab.path,
+                          activeTab.rootPath,
+                          undefined,
+                          { targetBlock }
+                        )
+                      }
+                      onSendSelectionToRex={(anchor, targetBlock) =>
+                        void handleSendSelectionToRex(anchor, targetBlock)
+                      }
+                      onAddReviewComment={handleAddReviewCommentDraft}
+                      onOpenRelativeLink={(href) =>
+                        void handleOpenRelativeLink(
+                          activeTab.id,
+                          activeTab.host,
+                          activeTab.path,
+                          activeTab.rootPath,
+                          href
+                        )
+                      }
+                      onOpenExternalLink={(href) => void OpenWithDefaultApp(href)}
+                    />
+                  );
+                }
+
+                if (diff.isBinary || diff.isTooLarge) {
+                  return (
+                    <BinaryView
+                      name={activeTab.name}
+                      path={activeTab.path}
+                      size={activeTab.size}
+                      isTooLarge={diff.isTooLarge}
+                      isRemote={!!activeTab.host}
+                      fileManagerLabel={rexState.fileManagerLabel || "Reveal in File Manager"}
+                      onReveal={() => void RevealInFileManager(activeTab.path)}
+                      onOpenDefault={() => void OpenWithDefaultApp(activeTab.path)}
+                      onDownloadRemote={() =>
+                        void handleDownloadRemote(activeTab.host, activeTab.path)
+                      }
+                    />
+                  );
+                }
+
+                return (
+                  <CodeDiffViewer
+                    key={`code-diff-${activeTab.id}-${diff.mode}-${diff.baseRefResolved}`}
+                    host={activeTab.host}
+                    filePath={activeTab.path}
+                    rootPath={activeTab.rootPath}
+                    fileName={activeTab.name}
+                    original={diff.originalContent}
+                    modified={liveModified}
+                    mode={diff.mode}
+                    baseLabel={diff.baseLabel}
+                    activeBaseRef={diff.baseRef}
+                    availableRefs={availableRefs}
+                    compareName={diff.compareName}
+                    oldRelPath={diff.oldRelPath}
+                    readOnly={diff.readOnlyModified}
+                    loading={diff.loading}
+                    settings={settings}
+                    isLightTheme={lightMode}
+                    osName={rexState.os}
+                    jumpToLine={activeTab.jumpToLine}
+                    jumpToLineNonce={activeTab.jumpToLineNonce}
+                    hasTargetRexBlock={availableBlocks.length > 0}
+                    targetRexBlock={effectiveTargetBlock}
+                    availableBlocks={availableBlocks}
+                    reviewComments={activeTabReviewComments}
+                    onChange={(val) => handleEditorChange(activeTab.id, val)}
+                    onSave={() => void saveTab(activeTab.id)}
+                    onChangeMode={handleDiffModeChange}
+                    onChangeBaseRef={handleDiffRefChange}
+                    onRefresh={
+                      activeTab.kind === "html" || activeTab.kind === "svg"
+                        ? () => {
+                            setHtmlDiffAsSource((prev) => ({ ...prev, [activeTab.id]: false }));
+                            handleDiffRefresh?.();
+                          }
+                        : handleDiffRefresh
+                    }
+                    onCopyRelativePath={() =>
+                      void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
+                    }
+                    onCopyAbsolutePath={() =>
+                      void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
+                    }
+                    onSendToRex={(targetBlock) =>
+                      void handleSendToRex(
+                        activeTab.host,
+                        activeTab.path,
+                        activeTab.rootPath,
+                        undefined,
+                        { targetBlock }
+                      )
+                    }
+                    onSendSelectionToRex={(anchor, targetBlock) =>
+                      void handleSendSelectionToRex(anchor, targetBlock)
+                    }
+                    onAddReviewComment={handleAddReviewCommentDraft}
+                  />
+                );
+              })()
             ) : activeTab.kind === "binary" || activeTab.isTooLarge ? (
               <BinaryView
                 name={activeTab.name}
@@ -4019,6 +5077,9 @@ export default function App() {
                 key={`${activeTab.id}::${activeTab.path}`}
                 content={activeTab.content}
                 fileName={activeTab.name}
+                host={activeTab.host}
+                filePath={activeTab.path}
+                rootPath={activeTab.rootPath}
                 localUrl={activeTab.localUrl}
                 viewMode={activeTab.viewMode}
                 settings={settings}
@@ -4031,6 +5092,8 @@ export default function App() {
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
                 targetRexBlock={effectiveTargetBlock}
+                availableBlocks={availableBlocks}
+                reviewComments={activeTabReviewComments}
                 onToggleWordWrap={toggleWordWrap}
                 onCopyRelativePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -4038,9 +5101,15 @@ export default function App() {
                 onCopyAbsolutePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
                 }
-                onSendToRex={(mode) =>
-                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                onSendToRex={(targetBlock) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, undefined, {
+                    targetBlock,
+                  })
                 }
+                onSendSelectionToRex={(anchor, targetBlock) =>
+                  void handleSendSelectionToRex(anchor, targetBlock)
+                }
+                onAddReviewComment={handleAddReviewCommentDraft}
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
                 onSave={() => void saveTab(activeTab.id)}
                 onChangeViewMode={(mode) => changeViewMode(activeTab.id, mode)}
@@ -4063,6 +5132,7 @@ export default function App() {
                 kind="svg"
                 host={activeTab.host}
                 filePath={activeTab.path}
+                rootPath={activeTab.rootPath}
                 fileName={activeTab.name}
                 content={activeTab.content}
                 localUrl={activeTab.localUrl}
@@ -4078,6 +5148,8 @@ export default function App() {
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
                 targetRexBlock={effectiveTargetBlock}
+                availableBlocks={availableBlocks}
+                reviewComments={activeTabReviewComments}
                 onToggleWordWrap={toggleWordWrap}
                 onCopyRelativePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -4085,9 +5157,15 @@ export default function App() {
                 onCopyAbsolutePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
                 }
-                onSendToRex={(mode) =>
-                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                onSendToRex={(targetBlock) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, undefined, {
+                    targetBlock,
+                  })
                 }
+                onSendSelectionToRex={(anchor, targetBlock) =>
+                  void handleSendSelectionToRex(anchor, targetBlock)
+                }
+                onAddReviewComment={handleAddReviewCommentDraft}
                 onBack={() => void navigateTabHistory(activeTab.id, -1)}
                 onForward={() => void navigateTabHistory(activeTab.id, 1)}
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
@@ -4105,11 +5183,28 @@ export default function App() {
             ) : activeTab.kind === "pdf" ? (
               <PdfViewer
                 key={`${activeTab.id}::${activeTab.path}`}
+                host={activeTab.host}
+                filePath={activeTab.path}
+                rootPath={activeTab.rootPath}
+                fileName={activeTab.name}
                 localUrl={activeTab.localUrl}
                 size={activeTab.size}
                 reloadNonce={activeTab.reloadNonce}
                 defaultRenderer={settings.defaultPdfRenderer as "pdfjs" | "native"}
                 isRemote={!!activeTab.host}
+                osName={rexState.os}
+                hasTargetRexBlock={availableBlocks.length > 0}
+                targetRexBlock={effectiveTargetBlock}
+                availableBlocks={availableBlocks}
+                onSendToRex={(targetBlock) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, undefined, {
+                    targetBlock,
+                  })
+                }
+                onSendSelectionToRex={(anchor, targetBlock) =>
+                  void handleSendSelectionToRex(anchor, targetBlock)
+                }
+                onAddReviewComment={handleAddReviewCommentDraft}
               />
             ) : activeTab.kind === "image" ||
               activeTab.kind === "video" ||
@@ -4129,6 +5224,9 @@ export default function App() {
                 key={`${activeTab.id}::${activeTab.path}`}
                 value={activeTab.content}
                 fileName={activeTab.name}
+                host={activeTab.host}
+                filePath={activeTab.path}
+                rootPath={activeTab.rootPath}
                 settings={settings}
                 isLightTheme={lightMode}
                 jumpToLine={activeTab.jumpToLine}
@@ -4136,6 +5234,8 @@ export default function App() {
                 osName={rexState.os}
                 hasTargetRexBlock={availableBlocks.length > 0}
                 targetRexBlock={effectiveTargetBlock}
+                availableBlocks={availableBlocks}
+                reviewComments={activeTabReviewComments}
                 onToggleWordWrap={toggleWordWrap}
                 onCopyRelativePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "relative")
@@ -4143,14 +5243,38 @@ export default function App() {
                 onCopyAbsolutePath={() =>
                   void handleCopyPath(activeTab.path, activeTab.rootPath, "absolute")
                 }
-                onSendToRex={(mode) =>
-                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, mode)
+                onSendToRex={(targetBlock) =>
+                  void handleSendToRex(activeTab.host, activeTab.path, activeTab.rootPath, undefined, {
+                    targetBlock,
+                  })
                 }
+                onSendSelectionToRex={(anchor, targetBlock) =>
+                  void handleSendSelectionToRex(anchor, targetBlock)
+                }
+                onAddReviewComment={handleAddReviewCommentDraft}
                 onChange={(val) => handleEditorChange(activeTab.id, val)}
                 onSave={() => void saveTab(activeTab.id)}
               />
             )}
           </div>
+
+          {/* Batched Inline Review Comments Queue Bar / Drawer */}
+          <ReviewQueueBar
+            comments={reviewComments}
+            availableBlocks={availableBlocks}
+            targetRexBlock={effectiveTargetBlock}
+            onJumpToComment={handleJumpToReviewComment}
+            onUpdateComment={(id, body) =>
+              setReviewComments((prev) => prev.map((c) => (c.id === id ? { ...c, body } : c)))
+            }
+            onDeleteComment={(id) =>
+              setReviewComments((prev) => prev.filter((c) => c.id !== id))
+            }
+            onClearAll={() => setReviewComments([])}
+            onSendReview={(targetBlock, clearAfter) =>
+              void handleSendReviewBatch(targetBlock, clearAfter)
+            }
+          />
         </main>
 
         {sidebarPos === "right" && (
@@ -4224,8 +5348,16 @@ export default function App() {
           )
         }
         defaultRexSubOpen={Boolean(contextMenu?.defaultRexSubOpen)}
+        compareAnchor={compareAnchor}
+        activeTabCompareTarget={activeTabCompareTarget}
         onClose={() => setContextMenu(null)}
         onOpen={(host, p, r, forceSrc) => void openFile(host, p, r, forceSrc)}
+        onOpenDiff={(p, r) => void openFileDiff(p, r, { preview: false })}
+        onSelectForCompare={(anchor) => {
+          setCompareAnchor(anchor);
+          pushToast(`Selected ${anchor.name} for compare`, "info");
+        }}
+        onCompareWith={(base, target) => void openCompareFiles(base, target)}
         onOpenInNewWindow={(host, p, r) => void openFileInNewWindow(host, p, r)}
         onSendToRex={(host, p, r, targetBlock) =>
           void handleSendToRex(host, p, r, undefined, { targetBlock })
@@ -4263,10 +5395,16 @@ export default function App() {
         hasTargetRexBlock={availableBlocks.length > 0}
         targetRexBlock={effectiveTargetBlock}
         availableBlocks={availableBlocks}
-        sessions={rexState.sessions ?? []}
+        compareAnchor={compareAnchor}
         onClose={() => setTabContextMenu(null)}
         onKeepOpen={pinTab}
         onMoveToNewWindow={(tabId) => void detachTabToNewWindow(tabId, 0, 0)}
+        onToggleDiffMode={toggleTabDiffMode}
+        onSelectForCompare={(anchor) => {
+          setCompareAnchor(anchor);
+          pushToast(`Selected ${anchor.name} for compare`, "info");
+        }}
+        onCompareWith={(base, target) => void openCompareFiles(base, target)}
         onCloseTab={closeTab}
         onCloseOthers={closeOtherTabs}
         onCloseToRight={closeTabsToRight}
@@ -4384,6 +5522,14 @@ export default function App() {
             theme: "",
           })
         }
+      />
+
+      {/* Inline Review Comment Composer Modal */}
+      <ReviewCommentComposer
+        draft={pendingCommentDraft}
+        osName={rexState.os}
+        onCancel={() => setPendingCommentDraft(null)}
+        onSubmit={handleSubmitReviewComment}
       />
 
       {/* File/Folder Create, Rename, Delete confirmation modal */}

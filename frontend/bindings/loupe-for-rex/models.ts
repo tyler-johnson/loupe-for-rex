@@ -257,6 +257,81 @@ export interface FileEntry {
     "isIgnored": boolean;
 }
 
+/**
+ * GitChangedFile describes a single modified, added, deleted, renamed, or untracked file
+ * in a local git repository or worktree.
+ */
+export interface GitChangedFile {
+    /**
+     * "M" | "A" | "D" | "R" | "?"
+     */
+    "status": string;
+    "path": string;
+    "relPath": string;
+    "oldRelPath"?: string;
+    "name": string;
+    "ext": string;
+    "kind": string;
+    "added": number;
+    "removed": number;
+    "isBinary": boolean;
+    "staged": boolean;
+    "unstaged": boolean;
+}
+
+/**
+ * GitChangesResult summarizes the repository / worktree metadata and changed files
+ * for the requested comparison mode (`working`, `staged`, or `branch`).
+ */
+export interface GitChangesResult {
+    "isRepo": boolean;
+    "repoRoot": string;
+    "gitCommonDir": string;
+    "isWorktree": boolean;
+    "branch": string;
+    "hasHead": boolean;
+
+    /**
+     * "working" | "staged" | "branch"
+     */
+    "mode": string;
+    "defaultBaseRef": string;
+    "activeBaseRef": string;
+    "activeBaseCommit": string;
+    "availableRefs": string[] | null;
+    "files": GitChangedFile[] | null;
+    "totalAdded": number;
+    "totalRemoved": number;
+    "error"?: string;
+}
+
+/**
+ * GitFileDiffContent holds original/base and modified/working (or staged) contents
+ * plus virtual `/__git__/` and `/__local__/` asset URLs for visual diff viewers.
+ */
+export interface GitFileDiffContent {
+    "repoRoot": string;
+    "filePath": string;
+    "relPath": string;
+    "oldRelPath"?: string;
+    "name": string;
+    "ext": string;
+    "kind": string;
+    "mode": string;
+    "baseRef": string;
+    "baseRefResolved": string;
+    "baseLabel": string;
+    "originalContent": string;
+    "modifiedContent": string;
+    "originalExists": boolean;
+    "modifiedExists": boolean;
+    "isBinary": boolean;
+    "isTooLarge": boolean;
+    "baseAssetUrl": string;
+    "workingAssetUrl": string;
+    "readOnlyModified": boolean;
+}
+
 export interface ManualRoot {
     "rootId": string;
     "path": string;
@@ -268,14 +343,23 @@ export interface ManualRoot {
  * CLI arguments, OS file/URL launch, or Rex terminal url_clicked events.
  */
 export interface OpenTargetRequest {
+    /**
+     * "" | "open" | "changes"
+     */
+    "action"?: string;
     "host": string;
     "path": string;
     "rootPath": string;
 
     /**
-     * "preview" | "split" | "source" | ""
+     * "preview" | "split" | "source" | "diff" | "rich-diff" | ""
      */
     "mode": string;
+
+    /**
+     * "head" | "staged" | "branch" | <git-ref>
+     */
+    "base"?: string;
     "line": number;
     "blockId": string;
     "sessionId": string;

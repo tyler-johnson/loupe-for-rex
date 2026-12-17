@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -8,9 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -149,6 +153,10 @@ func (rr *RootRegistry) isWithinAnyRegisteredRoot(targetPath string) bool {
 func LocalAssetMiddleware(registry *RootRegistry, rex *RexService, remoteCache *RemoteCache) application.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, gitAssetPrefix) {
+				serveGitAsset(w, r, registry)
+				return
+			}
 			if strings.HasPrefix(r.URL.Path, remoteAssetPrefix) {
 				serveRemoteAsset(w, r, rex, remoteCache)
 				return
@@ -384,7 +392,153 @@ func serveRemoteAsset(w http.ResponseWriter, r *http.Request, rex *RexService, r
 	http.ServeContent(w, r, remoteBaseName(remotePath), info.ModTime(), file)
 }
 
-func detectLocalContentType(filePath string, file *os.File) string {
+func serveGitAsset(w http.ResponseWriter, r *http.Request, registry *RootRegistry) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if registry == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	// Check raw/escaped URL path for encoded traversal or NUL bytes before segment parsing.
+	escapedPath := r.URL.EscapedPath()
+	rawToCheck := r.URL.RawPath
+	if rawToCheck == "" {
+		rawToCheck = escapedPath
+	}
+	if nullByte, traversal := hasTraversalOrNull(rawToCheck); nullByte {
+		http.NotFound(w, r)
+		return
+	} else if traversal {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if nullByte, traversal := hasTraversalOrNull(r.URL.Path); nullByte {
+		http.NotFound(w, r)
+		return
+	} else if traversal {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	trimmed := strings.TrimPrefix(escapedPath, gitAssetPrefix)
+	slash1 := strings.IndexByte(trimmed, '/')
+	if slash1 <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	rootIDRaw := trimmed[:slash1]
+	rest := trimmed[slash1+1:]
+	slash2 := strings.IndexByte(rest, '/')
+	if slash2 <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	refRaw := rest[:slash2]
+	relRaw := rest[slash2+1:]
+
+	rootID, err := url.PathUnescape(rootIDRaw)
+	if err != nil || rootID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	ref, err := url.PathUnescape(refRaw)
+	if err != nil || !isSafeGitRef(ref) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	trailingSlash := strings.HasSuffix(relRaw, "/")
+	if relRaw == "" && !trailingSlash {
+		http.NotFound(w, r)
+		return
+	}
+
+	rawSegs := strings.Split(relRaw, "/")
+	decodedSegs := make([]string, 0, len(rawSegs))
+	for _, seg := range rawSegs {
+		if seg == "" {
+			continue
+		}
+		dec, decErr := url.PathUnescape(seg)
+		if decErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.ContainsRune(dec, '\x00') {
+			http.NotFound(w, r)
+			return
+		}
+		if dec == ".." || strings.ContainsAny(dec, `/\`) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if dec != "." {
+			decodedSegs = append(decodedSegs, dec)
+		}
+	}
+	if len(decodedSegs) == 0 {
+		if trailingSlash {
+			decodedSegs = []string{"index.html"}
+			trailingSlash = false
+		} else {
+			http.NotFound(w, r)
+			return
+		}
+	}
+
+	relPath, validRel := validateGitRelPath(strings.Join(decodedSegs, "/"))
+	if !validRel {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	rootPath, ok := registry.GetRootPath(rootID)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), gitCmdTimeout)
+	defer cancel()
+
+	data, servedRel, found, err := loadGitBlobForMiddleware(ctx, rootPath, ref, relPath, trailingSlash)
+	if err != nil || !found {
+		http.NotFound(w, r)
+		return
+	}
+
+	contentType := detectContentTypeByPathAndBytes(servedRel, data)
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	ext := strings.ToLower(path.Ext(servedRel))
+	if isInlineAssetExt(ext) {
+		w.Header().Set("Content-Disposition", "inline")
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	http.ServeContent(w, r, path.Base(servedRel), time.Time{}, bytes.NewReader(data))
+}
+
+func detectContentTypeByPathAndBytes(filePath string, data []byte) string {
+	if ct := detectContentTypeByExt(filePath); ct != "" {
+		return ct
+	}
+	if len(data) == 0 {
+		return "application/octet-stream"
+	}
+	sample := data
+	if len(sample) > 512 {
+		sample = sample[:512]
+	}
+	return http.DetectContentType(sample)
+}
+
+func detectContentTypeByExt(filePath string) string {
 	ext := strings.ToLower(filepath.Ext(filePath))
 	switch ext {
 	case ".html", ".htm":
@@ -444,9 +598,15 @@ func detectLocalContentType(filePath string, file *os.File) string {
 	case ".md", ".mdx", ".txt":
 		return "text/plain; charset=utf-8"
 	}
-
 	if byExt := mime.TypeByExtension(ext); byExt != "" {
 		return byExt
+	}
+	return ""
+}
+
+func detectLocalContentType(filePath string, file *os.File) string {
+	if ct := detectContentTypeByExt(filePath); ct != "" {
+		return ct
 	}
 
 	// Sniff first 512 bytes and rewind so http.ServeContent reads from byte 0.

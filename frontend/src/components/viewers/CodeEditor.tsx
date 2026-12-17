@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { EditorState, Compartment } from "@codemirror/state";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditorState, Compartment, RangeSetBuilder } from "@codemirror/state";
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
+  GutterMarker,
+  ViewPlugin,
+  type ViewUpdate,
+  gutter,
   keymap,
   lineNumbers,
   highlightActiveLine,
@@ -27,10 +33,10 @@ import {
   Copy,
   FileCode2,
   MessageSquareCode,
+  MessageSquarePlus,
   Replace,
   Scissors,
   Search,
-  Send,
   TextSelect,
   WrapText,
 } from "lucide-react";
@@ -48,18 +54,26 @@ import {
   runInputEditAction,
   unregisterEditorView,
 } from "../../lib/editActions";
-import type { TargetRexBlock } from "../../types";
-import { AgentIcon } from "../AgentIcon";
+import type { ReviewComment, SelectionAnchor, TargetRexBlock } from "../../types";
 import { MenuPopup, type PopupMenuEntry } from "../MenuPopup";
+import { buildSendToRexPopupEntry } from "../SendToRexMenu";
+import { SelectionPill } from "../SelectionPill";
 
 export interface EditorFileContextProps {
+  host?: string;
+  filePath?: string;
+  rootPath?: string;
   osName?: string;
   hasTargetRexBlock?: boolean;
   targetRexBlock?: TargetRexBlock | null;
+  availableBlocks?: TargetRexBlock[];
+  reviewComments?: ReviewComment[];
   onToggleWordWrap?: () => void;
   onCopyRelativePath?: () => void;
   onCopyAbsolutePath?: () => void;
-  onSendToRex?: (mode: "at" | "relative" | "absolute") => void;
+  onSendToRex?: (targetBlock: TargetRexBlock) => void;
+  onSendSelectionToRex?: (anchor: SelectionAnchor, targetBlock: TargetRexBlock) => void;
+  onAddReviewComment?: (anchor: SelectionAnchor) => void;
 }
 
 interface CodeEditorProps extends EditorFileContextProps {
@@ -80,6 +94,7 @@ type EditorContextMenuState =
       x: number;
       y: number;
       hasSelection: boolean;
+      anchor?: SelectionAnchor;
     }
   | {
       kind: "input";
@@ -88,6 +103,81 @@ type EditorContextMenuState =
       input: HTMLInputElement | HTMLTextAreaElement;
       hasSelection: boolean;
     };
+
+class EditorCommentGutterMarker extends GutterMarker {
+  constructor(
+    private readonly lineNo: number,
+    private readonly hasComment: boolean,
+    private readonly onClickLine: (lineNo: number) => void
+  ) {
+    super();
+  }
+
+  toDOM() {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `loupe-gutter-plus${this.hasComment ? " has-comment" : ""}`;
+    btn.title = `Add review comment on line ${this.lineNo}`;
+    btn.textContent = this.hasComment ? "•" : "+";
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onClickLine(this.lineNo);
+    });
+    return btn;
+  }
+
+  eq(other: GutterMarker): boolean {
+    return (
+      other instanceof EditorCommentGutterMarker &&
+      other.lineNo === this.lineNo &&
+      other.hasComment === this.hasComment
+    );
+  }
+}
+
+const patchAddLineDeco = Decoration.line({ class: "loupe-patch-add" });
+const patchDelLineDeco = Decoration.line({ class: "loupe-patch-del" });
+const patchHunkLineDeco = Decoration.line({ class: "loupe-patch-hunk" });
+
+function buildPatchLineDecorations(view: EditorView): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const { from, to } of view.visibleRanges) {
+    let pos = from;
+    while (pos <= to) {
+      const line = view.state.doc.lineAt(pos);
+      const text = line.text;
+      if (text.startsWith("@@")) {
+        builder.add(line.from, line.from, patchHunkLineDeco);
+      } else if (text.startsWith("+") && !text.startsWith("+++")) {
+        builder.add(line.from, line.from, patchAddLineDeco);
+      } else if (text.startsWith("-") && !text.startsWith("---")) {
+        builder.add(line.from, line.from, patchDelLineDeco);
+      }
+      pos = line.to + 1;
+    }
+  }
+  return builder.finish();
+}
+
+const patchDiffLinePlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildPatchLineDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = buildPatchLineDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
 
 function buildLoupeChromeTheme(isLight: boolean) {
   return EditorView.theme(
@@ -159,6 +249,9 @@ function buildDynamicEditorExtensions(settings: AppSettings, isLight: boolean) {
 export function CodeEditor({
   value,
   fileName,
+  host = "",
+  filePath = "",
+  rootPath = "",
   settings,
   isLightTheme,
   readOnly = false,
@@ -167,10 +260,14 @@ export function CodeEditor({
   osName = "",
   hasTargetRexBlock = false,
   targetRexBlock = null,
+  availableBlocks = [],
+  reviewComments = [],
   onToggleWordWrap,
   onCopyRelativePath,
   onCopyAbsolutePath,
   onSendToRex,
+  onSendSelectionToRex,
+  onAddReviewComment,
   onChange,
   onSave,
 }: CodeEditorProps) {
@@ -179,15 +276,69 @@ export function CodeEditor({
   const langCompartmentRef = useRef(new Compartment());
   const readOnlyCompartmentRef = useRef(new Compartment());
   const settingsCompartmentRef = useRef(new Compartment());
+  const patchCompartmentRef = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
+  const onSendSelectionRef = useRef(onSendSelectionToRex);
+  const onAddReviewCommentRef = useRef(onAddReviewComment);
+  const targetBlockRef = useRef(targetRexBlock);
   const suppressChangeRef = useRef(false);
   const lastAppliedJumpNonceRef = useRef<number>(0);
 
   const [ctxMenu, setCtxMenu] = useState<EditorContextMenuState | null>(null);
+  const [pill, setPill] = useState<{ x: number; y: number; anchor: SelectionAnchor } | null>(null);
 
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
+  onSendSelectionRef.current = onSendSelectionToRex;
+  onAddReviewCommentRef.current = onAddReviewComment;
+  targetBlockRef.current = targetRexBlock;
+
+  const commentedLinesSet = useMemo(() => {
+    const s = new Set<number>();
+    for (const c of reviewComments) {
+      if (c.startLine && c.startLine > 0) s.add(c.startLine);
+    }
+    return s;
+  }, [reviewComments]);
+  const commentedLinesRef = useRef(commentedLinesSet);
+  commentedLinesRef.current = commentedLinesSet;
+
+  const buildAnchor = useCallback(
+    (view: EditorView, explicitLine?: number): SelectionAnchor | undefined => {
+      if (!filePath) return undefined;
+      const sel = view.state.selection.main;
+      if (!explicitLine && sel.from !== sel.to) {
+        const startLine = view.state.doc.lineAt(sel.from).number;
+        const endPos = sel.to > sel.from ? sel.to - 1 : sel.to;
+        const endLine = view.state.doc.lineAt(endPos).number;
+        return {
+          host,
+          path: filePath,
+          rootPath,
+          fileName,
+          selectedText: view.state.sliceDoc(sel.from, sel.to),
+          startLine,
+          endLine,
+        };
+      }
+      const lineNum = explicitLine ?? view.state.doc.lineAt(sel.head).number;
+      const clamped = Math.max(1, Math.min(lineNum, view.state.doc.lines));
+      const lineObj = view.state.doc.line(clamped);
+      return {
+        host,
+        path: filePath,
+        rootPath,
+        fileName,
+        selectedText: lineObj.text,
+        startLine: clamped,
+        endLine: clamped,
+      };
+    },
+    [host, filePath, rootPath, fileName]
+  );
+  const buildAnchorRef = useRef(buildAnchor);
+  buildAnchorRef.current = buildAnchor;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -209,7 +360,41 @@ export function CodeEditor({
         preventDefault: true,
         run: (view) => openReplaceInView(view),
       },
+      {
+        key: "Mod-Shift-l",
+        preventDefault: true,
+        run: (view) => {
+          const block = targetBlockRef.current;
+          const sendSel = onSendSelectionRef.current;
+          if (!block || !sendSel) return false;
+          const anchor = buildAnchorRef.current(view);
+          if (!anchor) return false;
+          sendSel(anchor, block);
+          return true;
+        },
+      },
     ]);
+
+    const commentGutterExt = gutter({
+      class: "cm-loupe-comment-gutter",
+      lineMarker(view, line) {
+        if (!onAddReviewCommentRef.current) return null;
+        const lineNo = view.state.doc.lineAt(line.from).number;
+        return new EditorCommentGutterMarker(
+          lineNo,
+          commentedLinesRef.current.has(lineNo),
+          (ln) => {
+            const anchor = buildAnchorRef.current(view, ln);
+            if (anchor) onAddReviewCommentRef.current?.(anchor);
+          }
+        );
+      },
+      initialSpacer() {
+        return new EditorCommentGutterMarker(0, false, () => {});
+      },
+    });
+
+    const isPatchFile = /\.(diff|patch)$/i.test(fileName);
 
     const state = EditorState.create({
       doc: value,
@@ -221,7 +406,9 @@ export function CodeEditor({
         indentOnInput(),
         bracketMatching(),
         highlightSelectionMatches(),
+        commentGutterExt,
         langCompartmentRef.current.of([]),
+        patchCompartmentRef.current.of(isPatchFile ? patchDiffLinePlugin : []),
         readOnlyCompartmentRef.current.of(EditorState.readOnly.of(readOnly)),
         settingsCompartmentRef.current.of(buildDynamicEditorExtensions(settings, isLightTheme)),
         customKeymap,
@@ -239,6 +426,32 @@ export function CodeEditor({
           },
           mousedown: (_event, view) => {
             markEditorViewActive(view);
+            setPill(null);
+          },
+          mouseup: (event, view) => {
+            window.requestAnimationFrame(() => {
+              const sel = view.state.selection.main;
+              if (sel.from === sel.to || !onSendSelectionRef.current) {
+                setPill(null);
+                return;
+              }
+              const text = view.state.sliceDoc(sel.from, sel.to);
+              if (!text.trim()) {
+                setPill(null);
+                return;
+              }
+              const anchor = buildAnchorRef.current(view);
+              if (!anchor) {
+                setPill(null);
+                return;
+              }
+              const coords = view.coordsAtPos(sel.to);
+              setPill({
+                x: coords ? (coords.left + coords.right) / 2 : event.clientX,
+                y: coords ? coords.top : event.clientY,
+                anchor,
+              });
+            });
           },
         }),
         EditorView.updateListener.of((update) => {
@@ -269,13 +482,20 @@ export function CodeEditor({
 
   // Dynamically load & apply grammar from @codemirror/language-data (100+ languages).
   useEffect(() => {
+    const view = viewRef.current;
+    if (view) {
+      const isPatchFile = /\.(diff|patch)$/i.test(fileName);
+      view.dispatch({
+        effects: patchCompartmentRef.current.reconfigure(isPatchFile ? patchDiffLinePlugin : []),
+      });
+    }
     let cancelled = false;
     loadLanguageForFile(fileName)
       .then((resolved) => {
         if (cancelled) return;
-        const view = viewRef.current;
-        if (!view) return;
-        view.dispatch({
+        const curView = viewRef.current;
+        if (!curView) return;
+        curView.dispatch({
           effects: langCompartmentRef.current.reconfigure(resolved.extension),
         });
       })
@@ -475,8 +695,19 @@ export function CodeEditor({
       });
     }
 
-    if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex) {
+    if (onCopyRelativePath || onCopyAbsolutePath || onSendToRex || onSendSelectionToRex || onAddReviewComment) {
       items.push({ type: "separator" });
+      if (onAddReviewComment && ctxMenu.anchor) {
+        const anchor = ctxMenu.anchor;
+        items.push({
+          type: "item",
+          label: ctxMenu.hasSelection
+            ? "Add Review Comment on Selection"
+            : `Add Review Comment on Line ${anchor.startLine ?? 1}`,
+          icon: <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent)]" />,
+          onSelect: () => onAddReviewComment(anchor),
+        });
+      }
       if (onCopyRelativePath) {
         items.push({
           type: "item",
@@ -493,55 +724,38 @@ export function CodeEditor({
           onSelect: onCopyAbsolutePath,
         });
       }
-      if (onSendToRex) {
-        const targetTitle = targetRexBlock
-          ? targetRexBlock.title || targetRexBlock.blockLabel
-          : "";
-        const targetSession = targetRexBlock
-          ? targetRexBlock.host
-            ? `${targetRexBlock.host} / ${targetRexBlock.sessionLabel}`
-            : targetRexBlock.sessionLabel
-          : "";
-        const sendSubmenu: PopupMenuEntry[] = [
-          ...(targetRexBlock
-            ? [
-                {
-                  type: "header" as const,
-                  label: targetTitle,
-                  sublabel: targetSession,
-                  title: `${targetTitle} · ${targetSession}`,
-                  icon: <AgentIcon app={targetRexBlock.app} className="w-3.5 h-3.5 shrink-0" />,
-                },
-                { type: "separator" as const },
-              ]
-            : []),
-          {
-            type: "item",
-            label: "@relative/path",
-            monoLabel: true,
-            accentLabel: true,
-            onSelect: () => onSendToRex("at"),
-          },
-          {
-            type: "item",
-            label: "relative/path",
-            monoLabel: true,
-            onSelect: () => onSendToRex("relative"),
-          },
-          {
-            type: "item",
-            label: "absolute/path",
-            monoLabel: true,
-            onSelect: () => onSendToRex("absolute"),
-          },
-        ];
-        items.push({
-          type: "item",
-          label: "Send to Rex",
-          icon: <Send className="w-3.5 h-3.5 text-[var(--accent)]" />,
-          disabled: !hasTargetRexBlock,
-          submenu: sendSubmenu,
-        });
+      if (ctxMenu.hasSelection && onSendSelectionToRex && ctxMenu.anchor) {
+        const anchor = ctxMenu.anchor;
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            label: "Send Selection to Rex",
+            onSelectBlock: (block) => onSendSelectionToRex(anchor, block),
+          })
+        );
+      } else if (onSendSelectionToRex && ctxMenu.anchor && ctxMenu.anchor.startLine) {
+        const anchor = ctxMenu.anchor;
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            label: `Send Line :L${anchor.startLine} to Rex`,
+            onSelectBlock: (block) =>
+              onSendSelectionToRex({ ...anchor, selectedText: "" }, block),
+          })
+        );
+      } else if (onSendToRex) {
+        items.push(
+          buildSendToRexPopupEntry({
+            availableBlocks,
+            targetRexBlock,
+            hasTargetRexBlock,
+            onSelectBlock: onSendToRex,
+          })
+        );
       }
     }
 
@@ -553,10 +767,13 @@ export function CodeEditor({
     settings.wordWrap,
     hasTargetRexBlock,
     targetRexBlock,
+    availableBlocks,
     onToggleWordWrap,
     onCopyRelativePath,
     onCopyAbsolutePath,
     onSendToRex,
+    onSendSelectionToRex,
+    onAddReviewComment,
   ]);
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -578,11 +795,21 @@ export function CodeEditor({
     }
 
     markEditorViewActive(view);
+    setPill(null);
+    const hasSel = hasEditorSelection(view);
+    let explicitLine: number | undefined;
+    if (!hasSel) {
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      if (pos !== null) {
+        explicitLine = view.state.doc.lineAt(pos).number;
+      }
+    }
     setCtxMenu({
       kind: "editor",
       x: e.clientX,
       y: e.clientY,
-      hasSelection: hasEditorSelection(view),
+      hasSelection: hasSel,
+      anchor: buildAnchor(view, explicitLine),
     });
   };
 
@@ -592,6 +819,19 @@ export function CodeEditor({
       onContextMenu={handleContextMenu}
       className="w-full h-full overflow-hidden"
     >
+      {pill && onSendSelectionToRex && onAddReviewComment && (
+        <SelectionPill
+          x={pill.x}
+          y={pill.y}
+          anchor={pill.anchor}
+          availableBlocks={availableBlocks}
+          targetRexBlock={targetRexBlock}
+          hasTargetRexBlock={hasTargetRexBlock}
+          onSendSelection={onSendSelectionToRex}
+          onAddComment={onAddReviewComment}
+          onDismiss={() => setPill(null)}
+        />
+      )}
       {ctxMenu && (
         <MenuPopup
           x={ctxMenu.x}
