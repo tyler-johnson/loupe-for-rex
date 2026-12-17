@@ -98,13 +98,13 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       NUMERIC_VERSION: ${{ needs.prepare.outputs.numeric_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -224,7 +224,7 @@ jobs:
           Compress-Archive -Path "$stage/*" -DestinationPath "dist-artifacts/Loupe-for-Rex-$env:RELEASE_VERSION-windows-arm64-portable.zip" -Force
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist-artifacts/*
@@ -243,13 +243,13 @@ jobs:
       CGO_LDFLAGS: "-mmacosx-version-min=12.0"
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -414,7 +414,7 @@ jobs:
           security delete-keychain "$KEYCHAIN_PATH" || true
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: dist-artifacts/*
@@ -428,7 +428,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux build and packaging dependencies (GTK4 / WebKitGTK 6.0 / X11)
         run: |
@@ -453,11 +453,11 @@ jobs:
             imagemagick
           sudo mkdir -p /usr/lib/x86_64-linux-gnu/gtk-4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -536,7 +536,7 @@ jobs:
           rm -rf "$STAGE_DIR"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: dist-artifacts/*
@@ -552,10 +552,10 @@ jobs:
       SHOULD_PUBLISH: ${{ needs.prepare.outputs.publish }}
       IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: release-assets
@@ -570,7 +570,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload combined release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Loupe-for-Rex-${{ needs.prepare.outputs.version }}-all-platforms
           path: release-assets/*
@@ -625,7 +625,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: needs.prepare.outputs.publish == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}
