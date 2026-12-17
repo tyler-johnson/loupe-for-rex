@@ -951,7 +951,7 @@ export function Sidebar({
         <div
           role="tablist"
           aria-label="Sidebar views"
-          className="h-[42px] flex items-stretch bg-[var(--bg-base)]/80 border-b border-[var(--border-subtle)] shrink-0"
+          className="h-[38px] flex items-stretch bg-[var(--bg-base)]/80 border-b border-[var(--border-subtle)] shrink-0"
         >
           {/* Files tab */}
           <button
@@ -961,13 +961,13 @@ export function Sidebar({
             aria-label="Files"
             title="Explorer (Files)"
             onClick={() => onChangeExplorerViewMode("files")}
-            className={`relative w-[48px] flex items-center justify-center transition-colors cursor-pointer ${
+            className={`relative w-[44px] flex items-center justify-center transition-colors cursor-pointer ${
               !isChangesView
-                ? "h-[43px] -mt-px -mb-px bg-[var(--bg-surface)] text-[var(--text-heading)] rounded-tr-[9px] border-t border-r border-[var(--border-subtle)] z-10"
+                ? "h-[39px] -mt-px -mb-px bg-[var(--bg-surface)] text-[var(--text-heading)] rounded-tr-[9px] border-t border-r border-[var(--border-subtle)] z-10"
                 : "h-full text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/45"
             }`}
           >
-            <Files className="w-[20px] h-[20px]" strokeWidth={1.65} />
+            <Files className="w-[18px] h-[18px]" strokeWidth={1.65} />
             {!isChangesView && (
               <svg
                 aria-hidden="true"
@@ -1006,15 +1006,15 @@ export function Sidebar({
                 : "Source Control (Changes)"
             }
             onClick={() => onChangeExplorerViewMode("changes")}
-            className={`relative w-[48px] flex items-center justify-center transition-colors cursor-pointer ${
+            className={`relative w-[44px] flex items-center justify-center transition-colors cursor-pointer ${
               isChangesView
-                ? "h-[43px] -mt-px -mb-px bg-[var(--bg-surface)] text-[var(--text-heading)] rounded-t-[9px] border-t border-l border-r border-[var(--border-subtle)] z-10"
+                ? "h-[39px] -mt-px -mb-px bg-[var(--bg-surface)] text-[var(--text-heading)] rounded-t-[9px] border-t border-l border-r border-[var(--border-subtle)] z-10"
                 : "h-full text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-hover)]/45"
             }`}
           >
-            <GitBranch className="w-[20px] h-[20px]" strokeWidth={1.65} />
+            <GitBranch className="w-[18px] h-[18px]" strokeWidth={1.65} />
             {totalGitChangedCount > 0 && (
-              <span className="absolute bottom-[6px] right-[6px] min-w-[17px] h-[17px] px-1 rounded-full bg-[var(--accent)] text-[var(--bg-base)] font-mono text-[10px] font-bold leading-[17px] flex items-center justify-center shadow-sm">
+              <span className="absolute bottom-[5px] right-[5px] min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--accent)] text-[var(--bg-base)] font-mono text-[9.5px] font-bold leading-[15px] flex items-center justify-center shadow-sm">
                 {totalGitChangedCount > 99 ? "99+" : totalGitChangedCount}
               </span>
             )}
